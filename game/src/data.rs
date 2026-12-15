@@ -345,8 +345,9 @@ pub const ENGINE_SHIP_KEYS: &[&str] = &["extends", "model", "geometry", "fuel", 
 /// Not retail: the gun keys of `guns.json` the engine adds (`beam`, a beam gun; `icon`, `display_name`, `lob_cursor`, `lob_marker`,
 /// whose defaults come from the gun's name and its bullet, #257). Checked like `ENGINE_SHIP_KEYS`.
 pub const ENGINE_GUN_KEYS: &[&str] = &["beam", "icon", "display_name", "lob_cursor", "lob_marker"];
-/// Not retail: the bullet keys of `bullets.json` the engine adds (`cluster`, a bullet that splits in flight, #257).
-pub const ENGINE_BULLET_KEYS: &[&str] = &["cluster"];
+/// Not retail: the bullet keys of `bullets.json` the engine adds (`cluster`, a bullet that splits in flight; `detonate`, a shell the
+/// player may set off early; #257).
+pub const ENGINE_BULLET_KEYS: &[&str] = &["cluster", "detonate"];
 
 /// Not retail: a beam gun's `beam` block in `guns.json` (for mods). The gun's bullet supplies the damage table (one tick's damage)
 /// and the impact effect; `SoundName` plays once when the charge starts, so one sound can carry the charge and the beam.
@@ -440,6 +441,16 @@ pub struct BulletDef {
     /// How it splits in flight, one entry per separation (key `cluster`; without it, a `kind` `NovaMortar` bullet's one retail
     /// separation, [`Separation::nova`], else none). `combat::shells` sets each off once.
     pub cluster: Vec<Separation>,
+    /// Not retail: the player may set the shell off early by clicking its bank's icon while it flies (key `detonate`, #257); it bursts
+    /// where it is (`combat::fuse`).
+    pub detonate: bool,
+}
+
+impl BulletDef {
+    /// The player may set a shell of it off early (`combat::fuse`): it has `detonate`, or a `cluster` entry with `manual`.
+    pub fn manual(&self) -> bool {
+        self.detonate || self.cluster.iter().any(|s| s.manual)
+    }
 }
 
 /// One separation of a cluster bullet (`BulletDef::cluster`): where in flight it goes off, the children it spawns and how they fly.
@@ -461,7 +472,7 @@ pub struct Separation {
     pub effect: Option<String>,
     pub sound: Option<(String, f32, f32)>,
     pub aim: ClusterAim,
-    /// The player may set it off early (#257 step 7; read and not yet used).
+    /// The player may set it off early, by clicking the firing bank's icon while the shell flies (`combat::fuse`).
     pub manual: bool,
 }
 
@@ -1047,6 +1058,7 @@ mod legacy {
             mine: b["mine"].is_object(),
             lob_art: None,
             cluster: vec![],
+            detonate: false,
             net: b["net"].as_object().map(|n| (n["duration"].as_f64().unwrap_or(0.0) as f32, n["dissipated"].as_f64().unwrap_or(0.0) as f32)),
             hit_fx: b["hit_fx"].as_str().map(String::from),
             bullet_fx: b["bullet_fx"].as_str().map(String::from),

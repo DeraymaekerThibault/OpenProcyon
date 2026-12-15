@@ -123,6 +123,7 @@ struct GunSnap {
     recharge: f32,
     armed: bool,
     volley: bool,
+    detonate: bool,
     icon: String,
 }
 
@@ -278,6 +279,7 @@ struct Sources<'w, 's> {
     speed: Option<Res<'w, crate::panels::SpeedControl>>,
     head: Res<'w, crate::panels::HeadState>,
     armed: Option<Res<'w, combat::ArmedBank>>,
+    fused: Option<Res<'w, combat::FusedBanks>>,
     #[allow(clippy::type_complexity)]
     player: Query<
         'w,
@@ -421,6 +423,7 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
             recharge: gauge(crate::panels::Gauge::Recharge(bank)),
             armed: src.armed.as_ref().is_some_and(|a| a.0 == Some(bank)),
             volley: volley == Some(bank),
+            detonate: src.fused.as_ref().is_some_and(|f| f.0.contains(&bank)),
             icon: combat::gun_icon(&src.lib, guns.gun(first)),
         })
         .collect();
@@ -528,6 +531,7 @@ impl Snap {
             Flag::GunOutOfRange => gun(&|g| g.state == Some(BankState::OutOfRange)),
             Flag::GunArmed => gun(&|g| g.armed),
             Flag::GunVolley => gun(&|g| g.volley),
+            Flag::GunDetonate => gun(&|g| g.detonate),
             Flag::RowSelected => row(&|r| r.selected),
             Flag::RowDocking => row(&|r| r.status == "Docking"),
             Flag::RowBoarding => row(&|r| r.status == "Boarding"),

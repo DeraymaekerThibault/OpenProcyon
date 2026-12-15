@@ -752,7 +752,7 @@ pub fn hud_input(
     mut focus: HudFocus,
     guns: Query<(&GunButton, &Interaction)>,
     lib: Res<Library>,
-    mut armed: ResMut<combat::ArmedBank>,
+    (mut armed, fused): (ResMut<combat::ArmedBank>, Option<Res<combat::FusedBanks>>),
     visible: Query<&Visibility, With<HudRoot>>,
     mut orders: crate::commands::Orders,
 ) {
@@ -803,10 +803,15 @@ pub fn hud_input(
     if click && focus.fleets.as_ref().is_none_or(|f| f.direct()) {
         // Clicking an indirect bank's icon arms it (again to disarm); the next map click is its shot. Arming is the player's own
         // input state; dropping a shot not fired yet is an order. Clicking any other bank's icon fires that bank once at the ship's
-        // target (the manual: "a bank icon fires only that bank", docs/re/hud.md).
+        // target (the manual: "a bank icon fires only that bank", docs/re/hud.md). Not retail: while the bank has a shell in
+        // flight the player may set off (`combat::fuse`), the click sets it off instead.
         let (me, ship, equipped, _) = *ship;
         let class = &lib.classes[ship.class];
         for (GunButton(bank), _) in guns.iter().filter(|(_, i)| crate::pointer::over(i)) {
+            if fused.as_ref().is_some_and(|f| f.0.contains(bank)) {
+                orders.send(crate::commands::Kind::Detonate { ship: me, bank: *bank });
+                continue;
+            }
             let indirect = class.mounts.iter().enumerate().any(|(i, m)| m.bank == *bank && combat::is_indirect(&lib, equipped.map_or(m.gun.as_str(), |g| g.gun(i))));
             armed.0 = if indirect && armed.0 != Some(*bank) { Some(*bank) } else { None };
             orders.send(crate::commands::Kind::Lob { ship: me, shot: None });
@@ -944,6 +949,12 @@ fn speed_button(
 /// Test fixture shared with the views' tests (they live in the binary, where `cfg(test)` library code is invisible).
 #[doc(hidden)]
 pub fn input_app() -> (App, Entity) {
+    input_app_with(Library::load(crate::assets_dir()))
+}
+
+/// `input_app` with the library `lib`.
+#[doc(hidden)]
+pub fn input_app_with(lib: Library) -> (App, Entity) {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .init_resource::<ButtonInput<KeyCode>>()
@@ -954,7 +965,7 @@ pub fn input_app() -> (App, Entity) {
         .init_resource::<combat::ArmedBank>()
         .init_resource::<crate::commands::Outbox>()
         .init_resource::<crate::commands::Clock>()
-        .insert_resource(Library::load(crate::assets_dir()))
+        .insert_resource(lib)
         .insert_resource(Toggles { weapons: true, names: true })
         .insert_resource(crate::Orbit { yaw: 0.0, pitch: 0.5, dist: 50.0, focus: Some(Entity::PLACEHOLDER) })
         .add_systems(Update, hud_input);
@@ -1342,6 +1353,32 @@ pub mod tests {
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyX);
         app.update();
         assert!(panic(&mut app));
+    }
+
+    /// Not retail: a click on a bank's icon sets off that bank's shells while it has one in flight to set off
+    /// (`combat::FusedBanks`); otherwise it fires the bank once, as before.
+    #[test]
+    #[allow(deprecated)] // Interaction, see pointer.rs
+    fn a_bank_click_sets_off_its_shells_while_it_has_one_and_fires_once_otherwise() {
+        use crate::commands::Kind;
+        let lib = Library { classes: vec![crate::data::Class::bare("Test")], guns: default(), bullets: default(), names: default(), clips: default() };
+        let (mut app, _) = input_app_with(lib);
+        app.init_resource::<combat::FusedBanks>();
+        app.world_mut().spawn((GunButton(2), Interaction::Pressed));
+        let me = app.world_mut().query_filtered::<Entity, With<PlayerShip>>().single(app.world()).unwrap();
+        let click = |app: &mut App, fused: Vec<usize>| {
+            app.world_mut().resource_mut::<combat::FusedBanks>().0 = fused;
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mouse.release(MouseButton::Left);
+            mouse.clear();
+            mouse.press(MouseButton::Left);
+            app.update();
+            std::mem::take(&mut app.world_mut().resource_mut::<crate::commands::Outbox>().0).into_iter().map(|c| c.kind).collect::<Vec<_>>()
+        };
+        let fire = vec![Kind::Lob { ship: me, shot: None }, Kind::FireBank { ship: me, bank: 2 }];
+        assert_eq!(click(&mut app, vec![]), fire, "no shell to set off: the bank fires once");
+        assert_eq!(click(&mut app, vec![1, 2]), [Kind::Detonate { ship: me, bank: 2 }], "the bank's shells go off, and it does not fire");
+        assert_eq!(click(&mut app, vec![3]), fire, "another bank's shells: the click is the old one");
     }
 
     #[test]

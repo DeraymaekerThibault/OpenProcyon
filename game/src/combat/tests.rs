@@ -1974,6 +1974,71 @@ fn cluster_separations_go_off_once_each_and_keep_the_parent_only_when_asked() {
     assert!(last[0].0.distance(last[1].0) > 0.5 && parent_at(&last[0]).distance(parent_at(&last[1])) < 1e-4, "{last:?}");
 }
 
+/// Not retail: the player's detonation order (`commands::Kind::Detonate`) sets off, in the next step, the fused shells of the
+/// command ship's clicked bank: a `manual` separation goes off once (not again on a second click, nor at its own time), a `detonate`
+/// bullet bursts where it is; another bank's shell flies on, and an order for a ship the player does not command sets nothing off.
+#[test]
+fn a_detonation_order_sets_off_the_clicked_banks_shells_once() {
+    use crate::commands::{Kind, PlayerId};
+    let bullet = |extra: serde_json::Value| {
+        let mut b = serde_json::json!({"lifetime": 5.0, "impact_vol": 1.0, "impact_max": 600.0, "impact_snd": {}, "damage": {}});
+        b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        bullet_def(&b)
+    };
+    let manual = serde_json::json!({"cluster": [{"bullet": "Child", "count": 3, "at": {"time": 0.1}, "manual": true, "sound": "Split", "effect": ""}]});
+    let bullets = std::collections::HashMap::from([
+        ("Child".to_string(), bullet(serde_json::json!({}))),
+        ("Split".to_string(), bullet(manual)),
+        ("Boom".to_string(), bullet(serde_json::json!({"detonate": true}))),
+    ]);
+    let lib = Library { classes: vec![], guns: Default::default(), bullets, names: Default::default(), clips: Default::default() };
+    let mut app = App::new();
+    app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+        .init_resource::<Time>()
+        .init_resource::<FxLib>()
+        .insert_resource(SimRng::new(7))
+        .init_resource::<crate::scenario::Difficulty>()
+        .add_message::<Sfx>()
+        .add_message::<Hit>()
+        .add_message::<Destroyed>()
+        .add_message::<Detonate>()
+        .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
+        .add_message::<crate::decals::Scar>()
+        .add_systems(Update, (crate::tick_start, shells).chain());
+    let (me, captain, _) = crate::commands::tests::fleet(&mut app);
+    let shell = |bullet: &str, shooter: Entity| Shell { vel: Vec3::NEG_Z * 10.0, ..test_shell(&lib, bullet, shooter) };
+    let at = Transform::from_translation(Vec3::Y * 500.0);
+    let split = app.world_mut().spawn((shell("Split", me), Fuse::new(2), at)).id();
+    let boom = app.world_mut().spawn((shell("Boom", me), Fuse::new(2), at)).id();
+    let other = app.world_mut().spawn((shell("Split", me), Fuse::new(3), at)).id();
+    let theirs = app.world_mut().spawn((shell("Boom", captain), Fuse::new(2), at)).id();
+    app.insert_resource(lib);
+    let step = |app: &mut App, order: Option<Kind>| {
+        if let Some(kind) = order {
+            crate::commands::apply(app.world_mut(), PlayerId(0), &kind);
+        }
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.033));
+        app.update();
+        let shoots = app.world_mut().resource_mut::<Messages<Shoot>>().drain().count();
+        let bursts: Vec<Vec3> = app.world_mut().resource_mut::<Messages<Detonate>>().drain().map(|d| d.at).collect();
+        let sounds: Vec<String> = app.world_mut().resource_mut::<Messages<Sfx>>().drain().map(|m| m.name).collect();
+        (shoots, bursts, sounds)
+    };
+    assert_eq!(step(&mut app, None), (0, vec![], vec![]), "no order: nothing goes off");
+    assert_eq!(step(&mut app, Some(Kind::Detonate { ship: captain, bank: 2 })), (0, vec![], vec![]), "a captain's shells are not the player's to set off");
+    let alive = |app: &App, e: Entity| app.world().get_entity(e).is_ok_and(|e| !e.contains::<crate::battle::Removed>());
+    let (shoots, bursts, sounds) = step(&mut app, Some(Kind::Detonate { ship: me, bank: 2 }));
+    assert_eq!((shoots, sounds), (3, vec!["Split".to_string()]), "the manual separation goes off once, on the order's step");
+    assert_eq!(bursts.len(), 1, "the detonate shell bursts");
+    assert!(bursts[0].y == 500.0 && bursts[0].z < 0.0, "where it is: {bursts:?}");
+    assert!(!alive(&app, split) && !alive(&app, boom), "both are gone");
+    assert!(alive(&app, other) && alive(&app, theirs), "another bank's shell and another ship's fly on");
+    assert_eq!(step(&mut app, Some(Kind::Detonate { ship: me, bank: 2 })), (0, vec![], vec![]), "nothing left of the bank to set off");
+    let (shoots, ..) = step(&mut app, None);
+    assert_eq!(shoots, 3, "the other bank's shell splits at its own time (0.1 s)");
+}
+
 #[test]
 #[ignore = "needs imported assets"]
 fn an_expiring_torpedo_plays_its_impact_and_a_shell_does_not() {

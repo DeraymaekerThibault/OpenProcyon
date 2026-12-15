@@ -390,6 +390,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 |---|---|---|---|
 | Beam guns: charge, then a held beam that burns ships | a `beam` block on a gun in `data/weapons/guns.json` | simulation | `game/src/combat/beam.rs`, `game/src/data.rs`, `game/src/data/weapons.rs` |
 | Cluster bullets: a shell that splits in flight, as often as the data says, into any bullet (the original's only split is the Nova mortar's, which now runs on the same data) | a `cluster` list on a bullet in `data/weapons/bullets.json` | simulation | `game/src/combat/lob.rs`, `game/src/data.rs`, `game/src/data/weapons.rs` |
+| Manual detonation: the player sets a shell off in flight by clicking its bank's icon, which pulses while it can (#257) | `detonate` on a bullet, or `manual` on a `cluster` entry, in `data/weapons/bullets.json` | simulation | `game/src/combat/fuse.rs`, `game/src/combat/shells.rs`, `game/src/commands.rs`, `game/src/panels.rs`, `game/src/hud_layout.rs`, `content/data/hud/retail.json` |
 | A gun's icon, shown name and lob cursor and marker as keys (without them: from the gun's name and its bullet, as before) | the keys `icon`, `display_name`, `lob_cursor`, `lob_marker` on a gun in `data/weapons/guns.json` | presentation | `game/src/data.rs`, `game/src/data/weapons.rs` |
 | Mission rule extensions (`OP ` Types, `Is Active`, self-completing tasks, `victory`) | the keys in `mission.json` / `script.json` | simulation | `game/src/rules/eval/schema.rs`, `game/src/rules/check.rs` |
 | Mission rules that act on ships and the world (`OP Board Ship`, `OP Abandon Ship`, `OP Teleport`, `OP Spawn Ship`, `OP Follow Group`, `OP Place Mines`, `OP Etherium Current`, the campaign counters) | the `OP ` Types in a rule, and a custom mission's `mines` in `map.json` | simulation | `game/src/boarding.rs`, `game/src/boarding/order.rs`, `game/src/boarding/fight.rs`, `game/src/lifeboats.rs`, `game/src/combat/gunnery.rs`, `game/src/environment.rs`, `game/src/campaign.rs`, `game/src/helm.rs`, `game/src/helm/steer.rs`, `game/src/scenario/spawn.rs`, `game/src/rules/systems.rs`, `game/src/rules/systems/apply.rs`, `game/src/rules/systems/mission_ai.rs` |
@@ -900,13 +901,28 @@ default), `aim` (`path`, the default: on along the parent's path; `down`: straig
 straight line at the firing ship's target, at the parent's speed and with no gravity; `lob`: on a 45-degree arc to the firing
 ship's target, bursting at its height, for a shell under gravity only; the target is the one the firing ship holds when the shell
 splits, a hostile ship or island the battle shows; without one, or with no arc that reaches it, `target` and `lob` fly on along the path)
-and `manual` (read, not used yet). The children keep the parent's side, firer, ricochet factor and gravity, and (unless they aim at
+and `manual` (default `false`; `true`: the player may also set this separation off early, see "Manual detonation" below). The children keep the parent's side, firer, ricochet factor and gravity, and (unless they aim at
 the target) its aim point, so lobbed children burst where a lob shell would. A value of the wrong type stops the game at launch with
 an error naming the bullet. Every rule here but the Nova mortar's is the engine's own (PROVISIONAL). A canister shot:
 
 ```json
 {"Bullet_Canister": {"extends": "Bullet_CannonBall_Heavy",
   "cluster": [{"bullet": "Bullet_CannonBall_Light", "count": 7, "shape": "fan", "angle": 0.15, "at": {"time": 0.3}, "sound": ""}]}}
+```
+
+**Manual detonation (not retail).** The player may set a shell off while it flies by clicking the icon of the bank that fired it, if
+its bullet has `"detonate": true` (the shell bursts where it is, as a lobbed shell landing: its impact sound and `hit_fx`, then its
+`blast` or gravity well; a plain shell does no damage) or a `cluster` entry with `"manual": true` (that separation goes off at once,
+and still goes off at its own `at` if the player does not). A click sets off every shell in flight that a gun of that bank of the
+player's command ship fired and that still has something to set off; while the bank has one, its icon pulses (`item.detonate` in
+the HUD layout) and a click on it does only that, not its usual single volley or arming; otherwise the click is the usual one. A
+separation's children and an island's shells cannot be set off, and computer captains never do it. The click is an order like the
+others: it reaches every machine of a network match and goes into a recording (`Detonate`). Every rule here is the engine's own
+(PROVISIONAL). A Nova mortar the player bursts by hand:
+
+```json
+{"Bullet_NovaMortar_Manual": {"extends": "Bullet_NovaMortar",
+  "cluster": [{"bullet": "Bullet_NovaMortar_Secondary", "count": 5, "angle": 0.1, "manual": true}]}}
 ```
 
 **Mounting and buying.** A ship's `guns.<mount>` has `gun` (a key of the merged `guns.json`); `arc_deg` (the width of the firing arc

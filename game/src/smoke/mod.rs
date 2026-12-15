@@ -54,7 +54,7 @@ macro_rules! scripts {
 
 scripts! {
     Animals => "animals", Asteroid => "asteroid", Board => "board", BriefingSkip => "briefing-skip",
-    Cloak => "cloak", Commands => "commands", Console => "console", ConsoleView => "console-view", Course => "course", CurrentM3 => "current-m3", Damage => "damage", Defeat => "defeat", EndToMenu => "end-to-menu", ReportOffer => "report-offer",
+    Cloak => "cloak", Commands => "commands", Detonate => "detonate", Console => "console", ConsoleView => "console-view", Course => "course", CurrentM3 => "current-m3", Damage => "damage", Defeat => "defeat", EndToMenu => "end-to-menu", ReportOffer => "report-offer",
     Dock => "dock", DockClick => "dock-click", DockMenu => "dock-menu",
     Fleet => "fleet", FleetPrimary => "fleet-primary", FleetCrew => "fleet-crew", FleetArms => "fleet-arms", FleetProfile => "fleet-profile", FleetProfileCrew => "fleet-profile-crew", FleetProfileArms => "fleet-profile-arms", FleetShips => "fleet-ships",
     Fire => "fire", FxTest => "fxtest", HudParts => "hud-parts", HuntM3 => "hunt-m3", Impacts => "impacts",
@@ -91,6 +91,7 @@ pub fn plugin(app: &mut App) {
                 animals,
                 stormflash,
                 allstop,
+                detonate,
                 fire,
                 impacts,
                 console,
@@ -786,6 +787,60 @@ fn relay_option(
         error!("relay-option: {why}");
         exit.write(crate::exit::app_exit(1));
         *step = 9;
+    }
+}
+
+/// `--script detonate --mod <a mod whose heavy or medium cannon shells the player may set off>` (#257, an engine extension): auto fire on and
+/// the nearest enemy targeted (again every 5 s), and half a second after a bank of the player's ship first has a shell in flight to
+/// set off, a click on its icon (`Kind::Detonate`, through the order path). PASS once the bank has no such shell left (the order went
+/// off on its tick); exit 1 if none was set off within 300 s of game time.
+fn detonate(
+    cfg: Res<Config>,
+    loading: Option<Res<crate::loading::Loading>>,
+    time: Res<Time>,
+    fused: Res<crate::combat::FusedBanks>,
+    me: Query<(Entity, &crate::Ship, &Transform), With<crate::PlayerShip>>,
+    ships: Query<(Entity, &crate::Ship, &crate::combat::Health, &Transform)>,
+    mut orders: crate::commands::Orders,
+    (mut clock, mut seen, mut sent): (Local<f32>, Local<Option<(usize, f32)>>, Local<Option<usize>>),
+    mut exit: MessageWriter<AppExit>,
+) {
+    use crate::commands::Kind;
+    if cfg.script != Some(Script::Detonate) || loading.is_some() {
+        return;
+    }
+    let Ok((e, ship, tf)) = me.single() else { return };
+    let before = *clock;
+    *clock += time.delta_secs();
+    if before == 0.0 {
+        orders.send(Kind::AutoFire { ship: e, on: true });
+    }
+    if (before / 5.0).floor() != (*clock / 5.0).floor() || before == 0.0 {
+        let enemy = ships
+            .iter()
+            .filter(|(_, s, h, _)| s.side != ship.side && !h.destroyed)
+            .min_by(|a, b| a.3.translation.distance_squared(tf.translation).total_cmp(&b.3.translation.distance_squared(tf.translation)));
+        orders.send(Kind::Target { ship: e, target: enemy.map(|x| x.0), spot: None });
+    }
+    match (*sent, *seen) {
+        (Some(bank), _) if !fused.0.contains(&bank) => {
+            info!("detonate: PASS bank {bank}'s shells were set off");
+            exit.write(AppExit::Success);
+            *sent = Some(usize::MAX);
+        }
+        (Some(_), _) => {}
+        (None, None) => *seen = fused.0.first().map(|b| (*b, *clock)),
+        (None, Some((bank, at))) if *clock >= at + 0.5 => {
+            info!("detonate: bank {bank} has a shell in flight, clicking its icon");
+            orders.send(Kind::Detonate { ship: e, bank });
+            *sent = Some(bank);
+        }
+        (None, Some(_)) => {}
+    }
+    if sent.is_none() && *clock > 300.0 {
+        error!("detonate: no bank had a shell to set off in 300 s");
+        exit.write(crate::exit::app_exit(1));
+        *sent = Some(usize::MAX);
     }
 }
 

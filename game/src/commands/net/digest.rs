@@ -495,6 +495,7 @@ fn bullet(h: &mut H, b: &BulletDef) {
         torpedo,
         mine,
         cluster,
+        detonate,
         // Looks: the default lob art of a gun that fires it.
         lob_art: _,
         // Looks: the model, effects, sounds and scars.
@@ -532,6 +533,7 @@ fn bullet(h: &mut H, b: &BulletDef) {
     h.b(*torpedo);
     h.b(*mine);
     h.list(cluster, separation);
+    h.b(*detonate);
 }
 
 /// A cluster separation: what it spawns, when and how they fly. Its effect and sound are looks.

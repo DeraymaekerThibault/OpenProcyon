@@ -21,7 +21,7 @@
 //!
 //! Routed so far: engine orders, target picks, move, course and cancel orders, the right-click menu's Stop, Hold, Cloak, Dock,
 //! Tow, Board and Grapple, Backspace's dock and grapple cancels, the Fleet Commands (formations, attack, cease fire), P,
-//! panic fire, indirect (lob) shots, a gun-bank click's single volley and auto fire. The other orders still change the battle directly and are not in a recording yet
+//! panic fire, indirect (lob) shots, a gun-bank click's single volley, auto fire and a click that sets shells off (`Detonate`). The other orders still change the battle directly and are not in a recording yet
 //! (later PRs, one group each). PROVISIONAL: the file format (version 2; version 1, without the skirmish setup, still reads).
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -221,6 +221,9 @@ pub enum Kind {
     FireBank { ship: Entity, bank: usize },
     /// Not retail: the command ship's auto fire on or off (`combat::ManualFire::auto`; off by default).
     AutoFire { ship: Entity, on: bool },
+    /// Not retail: a click on the icon of a bank with a shell in flight the player may set off: those shells of the command
+    /// ship's bank go off in their next step (`combat::fuse`, #257).
+    Detonate { ship: Entity, bank: usize },
     /// A press on player `with`'s alliance icon in the player list (`alliance::apply_alliance`): offer, withdraw, accept or break.
     Alliance { with: PlayerId },
 }
@@ -247,7 +250,8 @@ impl Kind {
             | Kind::PanicFire { ship }
             | Kind::Lob { ship, .. }
             | Kind::FireBank { ship, .. }
-            | Kind::AutoFire { ship, .. } => Some(ship),
+            | Kind::AutoFire { ship, .. }
+            | Kind::Detonate { ship, .. } => Some(ship),
             Kind::Formation { .. } | Kind::FleetAttack | Kind::CeaseFire | Kind::Alliance { .. } => None,
         }
     }
@@ -410,6 +414,11 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
                 && let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship)
             {
                 f.auto = on;
+            }
+        }
+        Kind::Detonate { ship, bank } => {
+            if direct(world, ship, player) {
+                crate::combat::fuse::light(world, ship, bank);
             }
         }
         Kind::Engine { ship, engine } => {
@@ -894,6 +903,10 @@ pub enum Saved {
         ship: NetId,
         on: bool,
     },
+    Detonate {
+        ship: NetId,
+        bank: usize,
+    },
     /// The other player, by lobby slot.
     Alliance {
         with: PlayerId,
@@ -1035,6 +1048,7 @@ impl Saved {
             Kind::Lob { ship, shot } => Saved::Lob { ship: id(ship)?, shot: shot.map(|(bank, at)| (bank, game_axes(at))) },
             Kind::FireBank { ship, bank } => Saved::FireBank { ship: id(ship)?, bank },
             Kind::AutoFire { ship, on } => Saved::AutoFire { ship: id(ship)?, on },
+            Kind::Detonate { ship, bank } => Saved::Detonate { ship: id(ship)?, bank },
             Kind::Alliance { with } => Saved::Alliance { with },
         })
     }
@@ -1070,6 +1084,7 @@ impl Saved {
             Saved::Lob { ship, shot } => Kind::Lob { ship: ship.find(world)?, shot: shot.map(|(bank, at)| (bank, bevy_axes(at))) },
             Saved::FireBank { ship, bank } => Kind::FireBank { ship: ship.find(world)?, bank },
             Saved::AutoFire { ship, on } => Kind::AutoFire { ship: ship.find(world)?, on },
+            Saved::Detonate { ship, bank } => Kind::Detonate { ship: ship.find(world)?, bank },
             Saved::Alliance { with } => Kind::Alliance { with },
         })
     }

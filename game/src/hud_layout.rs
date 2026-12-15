@@ -1079,6 +1079,8 @@ pub enum Flag {
     GunOutOfRange,
     GunArmed,
     GunVolley,
+    /// Not retail: the bank has a shell in flight a click on its icon sets off (`combat::FusedBanks`, #257).
+    GunDetonate,
     RowSelected,
     RowDocking,
     RowBoarding,
@@ -1164,6 +1166,7 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("item.out_of_range", Flag::GunOutOfRange, &[S::Gun]),
     ("item.armed", Flag::GunArmed, &[S::Gun]),
     ("item.volley", Flag::GunVolley, &[S::Gun]),
+    ("item.detonate", Flag::GunDetonate, &[S::Gun]),
     ("item.selected", Flag::RowSelected, &[S::Fleet]),
     ("item.docking", Flag::RowDocking, &[S::Fleet]),
     ("item.boarding", Flag::RowBoarding, &[S::Fleet]),

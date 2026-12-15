@@ -496,13 +496,14 @@ pub(super) fn shells(
     // Shells pass through lifeboats (no weapon-vs-lifeboat response is registered in the original; PROVISIONAL, docs/re/lifeboats.md §2.4).
     mut ships: ShipTargets,
     mut detonate: MessageWriter<Detonate>,
-    (mut dragons, mut scars, mut shoot, land, tethers, mut tethered): (
+    (mut dragons, mut scars, mut shoot, land, tethers, mut tethered, mut fuses): (
         Query<(&crate::dragons::Dragon, &mut Health), (Without<Ship>, Without<ArmedBase>)>,
         MessageWriter<crate::decals::Scar>,
         MessageWriter<Shoot>,
         Query<(Entity, &crate::collision::Obstacle, Option<&Visibility>), (Without<Shell>, Without<Ship>, Without<Asteroid>)>,
         Query<&Tether>,
         MessageWriter<Tethered>,
+        Query<&mut super::Fuse>,
     ),
 ) {
     let dt = time.delta_secs();
@@ -519,11 +520,14 @@ pub(super) fn shells(
         // Climbing before this step's gravity: a separation at the apex goes off the step it starts to fall.
         let rising = s.vel.y > 0.0;
         s.vel.y -= s.gravity * dt;
+        // Not retail: the player's order to set it off (`fuse`), once, in this step.
+        let lit = fuses.get_mut(e).ok().is_some_and(|mut f| f.lit && std::mem::take(&mut f.lit));
         // A cluster bullet's separations, each once (the Nova mortar's: at the top of its arc into five secondaries, each a star
-        // blast when it comes down, with a flash). The parent is gone after any that does not keep it.
+        // blast when it comes down, with a flash), a `manual` one also when the player sets it off. The parent is gone after any that
+        // does not keep it.
         let mut spent = false;
         for (i, sep) in bd.cluster.iter().enumerate() {
-            if s.split & (1 << i) != 0 || !lob::separates(sep, rising, s.vel.y, s.age, p0, s.aim) {
+            if s.split & (1 << i) != 0 || !((lit && sep.manual) || lob::separates(sep, rising, s.vel.y, s.age, p0, s.aim)) {
                 continue;
             }
             s.split |= 1 << i;
@@ -549,6 +553,13 @@ pub(super) fn shells(
                 shoot.write(Shoot { bullet: sep.bullet.clone(), from, vel, side, shooter, target: child_target, gravity, aim, ricochet, tether: None });
             }
             spent |= !sep.keep_parent;
+        }
+        // Not retail: a `detonate` bullet set off bursts where it is, as a lob shell landing (a warning shot only vanishes).
+        if !spent && lit && bd.detonate {
+            if !s.harmless {
+                detonate.write(Detonate { bullet: s.bullet.clone(), at: p0, shooter: Some(s.shooter), owner: Some(s.side) });
+            }
+            spent = true;
         }
         if spent {
             crate::queue_removal(&mut commands, e);
