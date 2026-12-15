@@ -582,6 +582,13 @@ pub(super) struct BulletDoc {
     #[serde(default)]
     #[schemars(title = "Cluster", extend("x-group" = "Payload"))]
     cluster: Option<Vec<SeparationDoc>>,
+    /// Not retail: the player may set the shell off early by clicking its bank's icon while it flies (#257): it bursts where it is,
+    /// as a lobbed shell landing (its impact sound and effect, then its `blast` or gravity well; a plain shell does no damage). Only
+    /// the player's own command ship's shells, fired by its guns (not a separation's children). A value of the wrong type stops the
+    /// load.
+    #[serde(default)]
+    #[schemars(title = "Detonate on click", extend("default" = false, "x-group" = "Payload"))]
+    detonate: Option<bool>,
 }
 
 /// The most separations a bullet's `cluster` list may hold (each shell keeps one bit per separation that went off).
@@ -648,7 +655,8 @@ pub(super) struct SeparationDoc {
     #[serde(default)]
     #[schemars(title = "Aim", extend("default" = "path"))]
     aim: Option<ClusterAim>,
-    /// The player may set this separation off early (not yet used: #257 step 7).
+    /// The player may set this separation off early, by clicking the firing bank's icon while the shell flies (only the player's
+    /// own command ship's shells, fired by its guns).
     #[serde(default)]
     #[schemars(title = "Manual", extend("default" = false))]
     manual: Option<bool>,
@@ -761,6 +769,7 @@ impl BulletDoc {
             ricochet_snd: self.ricochet_snd.map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default(),
             damage,
             cluster,
+            detonate: self.detonate.unwrap_or(false),
         })
     }
 }

@@ -1176,7 +1176,9 @@ mod tests {
         // without the flag, a gun does not lob: the published `false`
         assert!(!b(guns, "Is Lobbing Gun"));
         let bullet = json!({"lifetime": 1, "impact_vol": 1, "impact_max": 1, "impact_snd": {}, "damage": {}});
-        assert_eq!(crate::data::bullet_from_value("B", bullet).unwrap().hitpoints, f(bullets, "hitpoints"));
+        let def = crate::data::bullet_from_value("B", bullet).unwrap();
+        assert_eq!(def.hitpoints, f(bullets, "hitpoints"));
+        assert_eq!(def.detonate, b(bullets, "detonate"), "not set off by a click unless asked");
         // no required key has a default, and nothing else publishes a number or flag the loader does not use
         let mut with: Vec<String> = vec![];
         for (entry, file) in [(guns, "data/weapons/guns.json"), (bullets, "data/weapons/bullets.json")] {
@@ -1189,7 +1191,7 @@ mod tests {
             }
         }
         with.sort();
-        assert_eq!(with.len(), 11, "{with:?}");
+        assert_eq!(with.len(), 12, "{with:?}");
     }
 
     #[test]

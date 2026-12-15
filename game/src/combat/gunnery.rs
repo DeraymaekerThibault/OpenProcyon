@@ -786,6 +786,7 @@ pub(super) fn fire(
                         harmless: mission.is_some_and(|ms| ms.warning_shots),
                         ricochet: band(gun, distance, gun.ricochet),
                         ours: table.friendly(ship.side),
+                        bank: Some(mount.bank),
                     };
                     launch_shell(
                         &mut commands,
@@ -887,6 +888,8 @@ pub(super) struct Launch {
     pub(super) ricochet: f32,
     /// Fired from the local player's side of the alliance table (`alliance::Viewer`): drawn as friendly shells. Presentation only.
     pub(super) ours: bool,
+    /// The firing ship's bank: a shell the player may set off early carries it (`fuse::Fuse`); None for an island's.
+    pub(super) bank: Option<usize>,
 }
 
 /// A muzzle's world pose from the simulation's own transforms: the gun parts' local poses up to the ship or base (`root`, its pose this
@@ -967,6 +970,9 @@ pub(super) fn launch_shell(
             stf,
         ))
         .id();
+    if let Some(bank) = shot.bank.filter(|_| b.manual()) {
+        commands.entity(shell).insert(super::Fuse::new(bank));
+    }
     if let Some((name, vol, max)) = &b.travel_snd {
         commands.entity(shell).insert(crate::audio::Travel { name: name.clone(), vol: *vol, max: *max });
     }

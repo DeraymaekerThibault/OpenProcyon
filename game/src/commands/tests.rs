@@ -492,6 +492,7 @@ fn a_command_keeps_its_meaning_through_the_file() {
         Kind::Lob { ship: me, shot: None },
         Kind::FireBank { ship: me, bank: 4 },
         Kind::AutoFire { ship: me, on: false },
+        Kind::Detonate { ship: me, bank: 5 },
         Kind::Alliance { with: PlayerId(2) },
     ];
     for kind in kinds {

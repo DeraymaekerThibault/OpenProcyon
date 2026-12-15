@@ -2,8 +2,8 @@
 //! as the keys and clicks do, including one sent while the battle is paused, so a recording of the run has something to replay.
 //! Every human whose orders come from this machine gets the same list, each order sent as that player (#369 phase 2 E): in a lobby
 //! with two humans, the second's orders are the script's, as a peer's would arrive; in a replay with `--as-player N`, only N's.
-//! The last step presses another player's alliance icon (#369 phase 3 D): two humans pressing each other's ally on a free-for-all
-//! map; on a team map the press is dropped.
+//! Step 22 presses another player's alliance icon (#369 phase 3 D): two humans pressing each other's ally on a free-for-all
+//! map; on a team map the press is dropped. The last sets off bank 0's shells (none with the retail weapons).
 use crate::commands::{Commander, Engine, Kind, Orders, PlayerId, Players, Replay};
 use crate::interpolate::{Interp, tick_pose};
 use crate::{EngineOrder, Ship};
@@ -39,7 +39,7 @@ pub fn orders(
     p.time += vtime.delta_secs();
     let due = |t: f32| p.time >= t;
     // The step's clock and pause actions, once a frame; then the step's order for each live command ship.
-    let at_time = [1.0, 4.0, 8.0, 0.0, 0.0, 14.0, 20.0, 26.0, 32.0, 36.0, 38.0, 44.0, 48.0, 52.0, 54.0, 58.0, 60.0, 64.0, 68.0, 70.0, 71.0, 76.0, 78.0];
+    let at_time = [1.0, 4.0, 8.0, 0.0, 0.0, 14.0, 20.0, 26.0, 32.0, 36.0, 38.0, 44.0, 48.0, 52.0, 54.0, 58.0, 60.0, 64.0, 68.0, 70.0, 71.0, 76.0, 78.0, 80.0];
     // In a match the battle does not pause (#369 phase 3 F): the paused steps' orders go out on running frames and land on a tick.
     let pausable = crate::gametime::pausable(players.as_deref());
     match p.step {
@@ -114,6 +114,9 @@ fn order(step: usize, me: Entity, at: &Transform, enemy: Option<Entity>) -> Opti
         19 => Some(Kind::Target { ship: me, target: enemy, spot: None }),
         20 => Some(Kind::FleetAttack),
         21 => Some(Kind::PanicFire { ship: me }),
+        // A click that sets off a bank's shells (#257, an engine extension): with the retail weapons there are none, so it only travels the
+        // order path (recording, replay, a match's exchange).
+        23 => Some(Kind::Detonate { ship: me, bank: 0 }),
         _ => None,
     }
 }
