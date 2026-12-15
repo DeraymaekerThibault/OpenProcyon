@@ -57,7 +57,8 @@
 //!   mission's `arms_pool`, mines, dragons, `OP Place Mines`, entries extending it, `data/ai/weapons.json`): what deleting or renaming
 //!   it breaks.
 //! - [`gun_mount`] / [`GunMount`] / [`is_fixed_mount`]: a gun's mount class and whether the Arms screen can swap it.
-//! - [`lobby_check`] / [`LobbyCheck`]: whether the skirmish lobby lists a map, its rows, and why it cannot start.
+//! - [`lobby_check_folder`] / [`lobby_check`] / [`LobbyCheck`]: whether a map is a campaign map, whether the skirmish lobby lists it
+//!   (its folder's `mission.json` counts), its rows, and why it cannot start.
 //! - [`Race`]: the fleet types, their `race` numbers in a map (`Race::from_twt` / `twt`) and the ship `race` names
 //!   (`Race::class_name` / `from_class`); `Race::PLAYABLE` are the fleet races.
 //! - [`shown_ship_name`]: the name the menus show for a ship class; [`RETAIL_STRING_PREFIX`] / [`mod_string_id`]: string ids for a
@@ -123,7 +124,7 @@ pub use templates::{Expansion, Parameter, Template, expand_template, templates};
 /// The keys of a gun entry that name a bullet, as the loader reads them.
 pub use crate::data::BULLET_KEYS;
 pub use crate::data::{GunMount, gun_mount, is_fixed_mount};
-pub use crate::menu::{LobbyCheck, lobby_check, shown_ship_name};
+pub use crate::menu::{LobbyCheck, lobby_check, lobby_check_folder, shown_ship_name};
 pub use crate::scenario::{ClassKind, Race, SceneryKind};
 pub use scenery_types::{SceneryType, is_armed, scenery_types};
 pub use weapon_users::{WeaponTable, WeaponUse, WeaponUseKind, weapon_users_among};
@@ -708,7 +709,14 @@ mod tests {
         assert!(lobby_check(&ffa).opponent && lobby_check(&ffa).problems.is_empty());
         // a campaign map is not listed (#939; `skirmish` is no longer read): rows are read, no reasons
         let unlisted = lobby_check(&json!({"campaign": true, "skirmish": true, "players": []}));
-        assert!(!unlisted.listed && unlisted.problems.is_empty());
+        assert!(!unlisted.listed && unlisted.campaign && unlisted.problems.is_empty());
+        // the folder's mission.json (#1041): without `campaign` it makes a campaign map; with or without, the lobby never lists it
+        let plain = json!({"players": [{"playable": true}, {"playable": true}]});
+        let (map_only, mission) = (lobby_check_folder(&plain, false), lobby_check_folder(&plain, true));
+        assert!(map_only.listed && !map_only.campaign && map_only == lobby_check(&plain));
+        assert!(!mission.listed && mission.campaign && mission.problems.is_empty());
+        let not_campaign = lobby_check_folder(&json!({"campaign": false, "players": []}), true);
+        assert!(!not_campaign.listed && !not_campaign.campaign && not_campaign.problems.is_empty());
     }
 
     #[test]

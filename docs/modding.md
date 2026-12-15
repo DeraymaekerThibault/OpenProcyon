@@ -210,9 +210,9 @@ tables name and every ship class that is scenery, with its kind, scenes, the `sc
 tables it has an entry in, its whole resolved `class_kind` and whether it is armed (has guns and an armed kind); `is_armed(root, type, class)` is that last answer for a `ship.json` value the tool
 holds, saved or not); `class_tables()` (the per-class tables, below);
 `gun_mount(entry)` (a gun's `Mount Type` normalised, its class Heavy / Medium / Light / Fixed, and whether the Arms screen can swap
-it: not `Non-Selectable`, not point defence); `lobby_check(map)` (whether the skirmish lobby lists a map, its rows, whether an
+it: not `Non-Selectable`, not point defence); `lobby_check_folder(map, mission)` (whether a map is a campaign map, given whether its folder has a `mission.json`, whether the skirmish lobby lists it, its rows, whether an
 opponent can be opened, the historical map's rows without ships, and every reason a listed map cannot start, located; the rules
-`--check-mod` reports); `Race` (the fleet types: `twt()` / `from_twt(n)` for a map's `race` number, `class_name()` /
+`--check-mod` reports; `lobby_check(map)` is it for a folder without a `mission.json`); `Race` (the fleet types: `twt()` / `from_twt(n)` for a map's `race` number, `class_name()` /
 `from_class(name)` for a ship's `race`, `Race::PLAYABLE` the fleet races; `ship.json` `race` has no `enum` in the schema, since the
 retail ships also use `Civilian` and an empty race and the readers fall back for any other); `shown_ship_name(id, display_name,
 strings)` (the name the menus show); `mod_string_id(mod_id, key)` and `RETAIL_STRING_PREFIX` (below, "Strings and names");
