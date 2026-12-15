@@ -332,7 +332,8 @@ pub fn blasts(
             }
         }
         for (pe, mut shell, ptf) in crate::scenario::in_spawn_order(&spawn_order, shells.iter_mut(), |x| x.0) {
-            if shell.payload.blast.is_some() {
+            // A blast shell is not struck by blasts; a mine that also carries one is (#257).
+            if shell.payload.blast.is_some() && shell.payload.mine.is_none() {
                 continue;
             }
             let Some(f) = passed(ptf.translation) else { continue };

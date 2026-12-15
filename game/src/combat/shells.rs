@@ -811,9 +811,10 @@ pub(super) fn shells(
             crate::queue_removal(&mut commands, e);
             continue;
         }
-        // A gravity charge bursts on the hull it strikes, a Nova is spent there (star mortars hit, then burst, below); warning shots
-        // splash harmlessly.
-        if let (Some((_, k, at)), true) = (best, s.harmless || s.payload.nova || s.payload.grav.is_some()) {
+        // A gravity charge (a gravity well its only payload) bursts on the hull it strikes, a Nova is spent there (star mortars hit,
+        // then burst, below; so does a well carried with a blast or by a mine, #257); warning shots splash harmlessly.
+        let charge = s.payload.grav.is_some() && s.payload.blast.is_none() && s.payload.mine.is_none();
+        if let (Some((_, k, at)), true) = (best, s.harmless || s.payload.nova || charge) {
             if s.harmless {
                 // A warning shot glances off: the bullet's ricochet sound for the struck material.
                 let material = best_ship.and_then(|si| ships.get(si).ok()).map(|x| lib.classes[x.2.class].sections[k].material.clone()).unwrap_or_default();
@@ -836,7 +837,7 @@ pub(super) fn shells(
                 tethered.write(Tethered { tether: t.0, victim: se, at });
             }
             hit_fx(&mut commands, &fxl, bd, at, s.vel, Some((se, stf)), surface);
-            if s.payload.blast.is_some() {
+            if s.payload.bursts() {
                 detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some(s.side) });
             }
             crate::queue_removal(&mut commands, e);

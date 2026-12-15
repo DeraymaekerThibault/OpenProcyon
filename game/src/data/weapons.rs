@@ -598,7 +598,7 @@ pub(super) struct BulletDoc {
     #[schemars(title = "Gravity well", extend("x-group" = "Payload"))]
     gravity: Option<GravityDoc>,
     /// Not retail: a repair shell (#257): hit points it restores to the struck section of a friendly ship (its own side's or an
-    /// ally's), by material like `damage`: `[lower, upper]`, one roll rounded to whole points, never above the section's maximum; a
+    /// ally's), by the six materials of `damage` (another key stops the load): `[lower, upper]`, one roll rounded to whole points, never above the section's maximum; a
     /// destroyed section stays down. On any ship it does no damage: on a hostile hull it is only spent (its impact sound and effect),
     /// as on a friendly one, with no net and no burst there. Elsewhere it acts as its other keys say. Computer captains never fire a
     /// gun whose bullet repairs. A value of the wrong type stops the load.
@@ -609,6 +609,7 @@ pub(super) struct BulletDoc {
 
 /// Not retail: a bullet's `gravity` block (#257). Read strictly.
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct GravityDoc {
     /// The well's radius.
     #[schemars(title = "Radius")]
@@ -766,6 +767,9 @@ impl BulletDoc {
                 table
                     .into_iter()
                     .map(|(material, r)| match r[..] {
+                        _ if !crate::combat::MATERIALS.contains(&material.as_str()) => {
+                            Err(format!("bullet {name:?}: repair.{material} is not a material ({})", crate::combat::MATERIALS.join(", ")))
+                        }
                         [lo, hi] if lo.is_finite() && hi.is_finite() && 0.0 <= lo && lo <= hi => Ok((material, [lo as f32, hi as f32])),
                         _ => Err(format!("bullet {name:?}: repair.{material} must be [lower, upper], 0 <= lower <= upper, not {r:?}")),
                     })
@@ -810,9 +814,11 @@ impl BulletDoc {
 
 /// A bullet's payload from its `kind` and its `blast`, `mine` and `gravity` blocks: every block acts (#257 step 5). The `blast` block is
 /// a gravity well with `kind` `GravCharge` and no `gravity` block (the original's data), is not read with `kind` `NovaMortar`, and is a
-/// blast otherwise. Every retail bullet has one block at most, so it resolves to one payload, exactly as before (PROVISIONAL: the
+/// blast otherwise; with `mine`, `kind` is not read (as before). Every retail bullet has one block at most, so it resolves to one payload, exactly as before (PROVISIONAL: the
 /// order the parts of a combined payload act in is ours: mine, then on the burst a blast sphere, then a gravity well).
 fn payload(name: &str, kind: &str, blast: Option<BlastDoc>, mine: Option<MineDoc>, gravity: Option<GravityDoc>) -> Result<Payload, String> {
+    // A mine's `kind` is not read, as before.
+    let kind = if mine.is_some() { "" } else { kind };
     let n = |v: Option<f64>| v.unwrap_or(BLOCK_NUMBER) as f32;
     // The original's gravity charge: its `blast` block is the well (missing: all 0).
     let charge = kind == "GravCharge" && gravity.is_none();
@@ -1460,11 +1466,21 @@ mod tests {
             "with `gravity`, a gravity charge's blast block is a blast"
         );
         assert_eq!(p(json!({"kind": "GravCharge", "blast": {"radius": 9, "duration": 1, "magnitude": 7}})).unwrap(), Payload { grav: well(9.0, 1.0, 7.0), ..default() });
-        assert_eq!(p(json!({"kind": "NovaMortar", "blast": {"radius": 9}, "mine": {"sight": 50, "speed": 20}})).unwrap(), Payload { mine, nova: true, ..default() });
+        assert_eq!(p(json!({"kind": "NovaMortar", "blast": {"radius": 9}})).unwrap(), Payload { nova: true, ..default() }, "a Nova does not read its blast");
+        assert_eq!(
+            p(json!({"kind": "GravCharge", "blast": {"radius": 9, "duration": 1}, "mine": {"sight": 50, "speed": 20}})).unwrap(),
+            Payload { blast, mine, ..default() },
+            "a mine's kind is not read"
+        );
+        assert_eq!(p(json!({"kind": "NovaMortar", "mine": {"sight": 50, "speed": 20}})).unwrap(), Payload { mine, ..default() });
         assert_eq!(p(json!({"mine": {"sight": 50, "speed": 20}, "gravity": {"radius": 1, "duration": 2}})).unwrap(), Payload { mine, grav: well(1.0, 2.0, 40000.0), ..default() });
-        for bad in
-            [json!({"gravity": 5}), json!({"gravity": {"radius": 1}}), json!({"gravity": {"radius": "big", "duration": 1}}), json!({"gravity": {"radius": -1, "duration": 1}})]
-        {
+        for bad in [
+            json!({"gravity": 5}),
+            json!({"gravity": {"radius": 1}}),
+            json!({"gravity": {"radius": "big", "duration": 1}}),
+            json!({"gravity": {"radius": -1, "duration": 1}}),
+            json!({"gravity": {"radius": 1, "duration": 1, "magnitud": 5}}),
+        ] {
             let e = p(bad.clone()).expect_err(&bad.to_string());
             assert!(e.contains("Bullet_Mix"), "{e}");
         }
@@ -1482,6 +1498,8 @@ mod tests {
             json!({"repair": {"Wood": [5, 10, 1]}}),
             json!({"repair": {"Wood": [10, 5]}}),
             json!({"repair": {"Wood": [-1, 5]}}),
+            json!({"repair": {"wood": [5, 10]}}),
+            json!({"repair": {"Hull Wood": [5, 10]}}),
         ] {
             let e = r(bad.clone()).expect_err(&bad.to_string());
             assert!(e.contains("Bullet_Mend"), "{e}");

@@ -915,16 +915,19 @@ an error naming the bullet. Every rule here but the Nova mortar's is the engine'
 **Combined payloads and repair shells (not retail, #257).** Every payload block of a bullet acts, so one bullet may carry several:
 `mine` (it drifts toward ships and bursts on contact), `blast` (a blast sphere where it bursts), `gravity` (a gravity well where it
 bursts: `radius` and `duration` required, `magnitude` default 40000, as a gravity charge's) and `net` (on a direct hit). Each acts
-as it does alone: a mine with a `blast` bursts with a blast sphere on the hull it strikes; a shell with a `blast` and a `gravity`
-well leaves both where it lands (a shell with a gravity well bursts on a hull without a direct hit, as a gravity charge does). The
-original's data still reads as before: with `kind` `GravCharge` and no `gravity`, the `blast` block is the gravity well; with
-`kind` `NovaMortar` it is not read; with `gravity` it is a blast whatever the `kind`. Before, a `blast` beside a `mine` was ignored.
-`repair` makes a healing shell: `{material: [lower, upper]}` keyed like `damage`, one roll (rounded) restored to the struck section
+as it does alone: a mine with a `blast` strikes the hull it meets, then bursts with a blast sphere there (and blasts still wear it
+down, as any mine); a shell with a `blast` and a `gravity` well leaves both where it bursts. A shell whose only payload is a gravity
+well bursts on a hull without a direct hit, as a gravity charge does; with a `blast` or a `mine` too, it strikes first, then
+bursts. The original's data still reads as before: with `kind` `GravCharge` and no `gravity`, the `blast` block is the gravity
+well; with `kind` `NovaMortar` it is not read; with `gravity` it is a blast whatever the `kind`; a bullet with `mine` ignores its
+`kind`. Before, a `blast` beside a `mine` was ignored.
+`repair` makes a healing shell: `{material: [lower, upper]}` keyed by the six materials of `damage` (another key stops the
+load), one roll (rounded) restored to the struck section
 of a ship of its own side or an ally's, never above the section's maximum; a destroyed section stays down and the core is not mended
 (as the crew's repairs). On any ship it does no damage: on a hostile hull it is spent with its impact sound and effect and does
 nothing else, and on a friendly one it heals and is spent the same way (no net, no burst on a hull). Elsewhere (land, islands,
 rocks) it acts as its other keys say, its `damage` included. A computer captain never fires a gun whose bullet repairs, nor does an
-island tower; the player fires one as any gun. A value of the wrong type stops the game at launch with an error naming the bullet.
+island tower; the player fires one as any gun. A beam gun's repair bullet does no damage (a beam passes through friendly ships). A value of the wrong type stops the game at launch with an error naming the bullet.
 Every rule here is the engine's own (PROVISIONAL). A mine that bursts into a blast, and a mending shot:
 
 ```json

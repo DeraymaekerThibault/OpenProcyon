@@ -1146,6 +1146,13 @@ mod weapons_equivalence {
             if b.get("detonate").is_some() {
                 new.detonate = old.detonate;
             }
+            // So are `gravity` and `repair`, and the untyped reader let `mine` win over `blast` (#257 step 5).
+            if b.get("gravity").is_some() || (b.get("mine").is_some() && b.get("blast").is_some()) {
+                new.payload = old.payload;
+            }
+            if b.get("repair").is_some() {
+                new.repair = old.repair.clone();
+            }
             assert_eq!(new, old, "{what}: bullet {name}");
         }
     }
