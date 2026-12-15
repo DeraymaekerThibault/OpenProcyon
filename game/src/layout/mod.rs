@@ -421,7 +421,7 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
             recharge: gauge(crate::panels::Gauge::Recharge(bank)),
             armed: src.armed.as_ref().is_some_and(|a| a.0 == Some(bank)),
             volley: volley == Some(bank),
-            icon: combat::gun_icon(guns.gun(first)),
+            icon: combat::gun_icon(&src.lib, guns.gun(first)),
         })
         .collect();
     s.fleet.clone_from(&src.fleet.rows);

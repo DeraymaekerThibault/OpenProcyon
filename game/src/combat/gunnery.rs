@@ -695,7 +695,7 @@ pub(super) fn fire(
                         shot_fired |= on_shot;
                         state.request.fired();
                         let target = gun_target.map(|t| t.entity).filter(|e| *e != Entity::PLACEHOLDER);
-                        fired.write(Fired { shooter: me, target, bullet: gun.bullet.clone(), torpedo: gun.bullet_torpedo, mine: gun.bullet_family.is_mine() });
+                        fired.write(Fired { shooter: me, target, bullet: gun.bullet.clone(), torpedo: gun.bullet_torpedo, mine: gun.bullet_mine });
                         if let Some((n, vol, max)) = &gun.sound {
                             sfx.write(Sfx { name: n.clone(), at: Some(origin), vol: *vol, max: *max });
                         }
@@ -756,7 +756,7 @@ pub(super) fn fire(
                 state.rock_ask = false;
                 if !gun.point_defense {
                     let target = gun_target.map(|t| t.entity).filter(|e| *e != Entity::PLACEHOLDER);
-                    fired.write(Fired { shooter: me, target, bullet: gun.bullet.clone(), torpedo: gun.bullet_torpedo, mine: gun.bullet_family.is_mine() });
+                    fired.write(Fired { shooter: me, target, bullet: gun.bullet.clone(), torpedo: gun.bullet_torpedo, mine: gun.bullet_mine });
                 }
                 // Decoded: the gunner shortens only a torpedo launcher's wait (all other guns reload at their authored time).
                 let cut = if gun.torpedo_launcher { gunner_reload_cut(posts, &lib, class, mount.bank) } else { 0.0 };

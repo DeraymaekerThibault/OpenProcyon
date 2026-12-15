@@ -60,51 +60,31 @@ pub fn turn_factor(c: &Class, h: &Health) -> f32 {
     1.0 - loss(c, h, |s| s.turn)
 }
 
+/// An indirect gun: the player arms its bank and clicks the sea to fire it, and an island tower lobs it at its target
+/// (`GunDef::indirect`: it lobs or lays mines).
 pub fn is_indirect(lib: &Library, gun: &str) -> bool {
-    lib.family(gun).is_indirect()
-}
-
-/// The lob weapons that have a targeting cursor; the discriminant indexes the cursor and marker art.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LobKind {
-    GravCharge = 0,
-    NovaMortar = 1,
-    StarMortar = 2,
-}
-impl LobKind {
-    pub fn index(self) -> usize {
-        self as usize
-    }
-}
-
-/// Lob weapon of a bullet (None: not a lob weapon with a targeting cursor).
-pub fn lob_kind(bullet: GunFamily) -> Option<LobKind> {
-    match bullet {
-        GunFamily::GravCharge => Some(LobKind::GravCharge),
-        GunFamily::NovaMortar => Some(LobKind::NovaMortar),
-        GunFamily::StarMortar => Some(LobKind::StarMortar),
-        _ => None,
-    }
+    lib.guns.get(gun).is_some_and(|g| g.indirect)
 }
 
 /// The armed lob bank's aim under the mouse (docs/re/gunnery.md "Lob targeting cursor"); None when not armed or no ground point.
 #[derive(Resource, Default)]
 pub struct LobAim(pub Option<LobAimed>);
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LobAimed {
-    pub kind: LobKind,
+    /// The bank's gun (its `lob_cursor` and `lob_marker` art).
+    pub gun: String,
     pub solution: bool,
     pub point: Vec3,
 }
 impl LobAimed {
-    /// The hud.hdt cursor sprite (retail draws the plain move arrow for all six).
-    pub fn cursor(&self) -> &'static str {
-        const C: [[&str; 2]; 3] = [
-            ["Cursor_PrimaryShip_SetLobTarget_GravCharge", "Cursor_PrimaryShip_SetLobTarget_GravCharge_HAS_NO_FIRING_SOLUTION"],
-            ["Cursor_PrimaryShip_SetLobTarget_NovaMortar", "Cursor_PrimaryShip_SetLobTarget_NovaMortar_HAS_NO_FIRING_SOLUTION"],
-            ["Cursor_PrimaryShip_SetLobTarget_StarMortar", "Cursor_PrimaryShip_SetLobTarget_StarMortar_HAS_NO_FIRING_SOLUTION"],
-        ];
-        C[self.kind.index()][!self.solution as usize]
+    /// The cursor sprite: the gun's `lob_cursor`, with or without a firing solution (retail draws the plain move arrow for all six of
+    /// its own). None when the gun has no lob cursor.
+    pub fn cursor<'a>(&self, lib: &'a Library) -> Option<&'a str> {
+        lib.guns.get(&self.gun)?.lob_cursor.as_ref().map(|c| c[!self.solution as usize].as_str())
+    }
+    /// The marker model on the sea: the gun's `lob_marker`, with or without a firing solution.
+    pub fn marker<'a>(&self, lib: &'a Library) -> Option<&'a str> {
+        lib.guns.get(&self.gun)?.lob_marker.as_ref().map(|c| c[!self.solution as usize].as_str())
     }
 }
 
@@ -175,32 +155,9 @@ pub fn bank_recharge(lib: &Library, g: &GunStates, c: &Class, h: &Health, bank: 
     live_guns(g, c, h, bank).map(|s| if s.cooldown <= 0.0 { 1.0 } else { 1.0 - s.cooldown / lib.guns[&s.gun].reload.max(0.01) }).reduce(f32::min).unwrap_or(0.0).clamp(0.0, 1.0)
 }
 
-/// HUD icon name for a gun definition name (e.g. Gun_CannonBall_Med -> WeaponBar_GunIcon_Cannon_Medium).
-pub fn gun_icon(g: &str) -> String {
-    let size = if g.contains("Heavy") {
-        "Heavy"
-    } else if g.contains("Light") {
-        "Light"
-    } else {
-        "Medium"
-    };
-    let dual = if g.contains("Dual") { "Dual_" } else { "" };
-    let kind = match g {
-        _ if g.contains("Harpoon") => "Harpoon".into(),
-        _ if g.contains("GravCharge") => "GravityCharge".into(),
-        _ if g.contains("EnergyNet") => "EnergyNetLauncher".into(),
-        _ if g.contains("Gattling") => "GattlingGun".into(),
-        _ if g.contains("ArcturianFire") => "FireLauncher".into(),
-        _ if g.contains("NovaMortar") => "NovaMortar".into(),
-        _ if g.contains("StarMortar") => "StarMortar".into(),
-        _ if g.contains("StarMine") => "StarMine".into(),
-        _ if g.contains("Torpedo") => "Torpedo".into(),
-        _ if g.contains("Lancer") => format!("Lancer_{dual}{size}"),
-        _ if g.contains("Plasma") => format!("PlasmaGun_{dual}{size}"),
-        _ if g.contains("Carronade") => format!("Carronaid_{}", if size == "Medium" { "Mediuam" } else { size }), // sic: retail typo
-        _ => format!("Cannon_{size}"),
-    };
-    format!("WeaponBar_GunIcon_{kind}")
+/// The weapon-bar and Arms-screen icon of gun `gun`: its `icon` (`GunDef::icon`); for a name with no gun, what the name gives.
+pub fn gun_icon(lib: &Library, gun: &str) -> String {
+    lib.guns.get(gun).map_or_else(|| crate::data::default_icon(gun), |g| g.icon.clone())
 }
 
 pub fn guns_ready(g: &GunStates, c: &Class, h: &Health) -> (usize, usize) {

@@ -207,10 +207,15 @@ fields keep their retail names inside `physics`, `Mass`, `MaxThrust`, ...; the o
 them), `engine` keys have no retail counterpart and exist for mods (`ENGINE_SHIP_KEYS` in `game/src/data.rs`). The full list of
 engine extensions, with what switches each on, is "Engine extensions (not retail)" in `docs/modding.md`.
 
-Gun entries in `data/weapons/guns.json` are retail apart from one engine key, `beam` (a beam gun, `ENGINE_GUN_KEYS` in
-`game/src/data.rs`; its fields are in "A new weapon" in `docs/modding.md`). A gun or bullet entry may also carry the merge keys
-`extends` (another entry of the same file, laid under this one when the merged table is read), `set` and `unset`; they are dropped before the
-entry is read, like a file's (an optional addition to format 1: without them nothing changes).
+Gun entries in `data/weapons/guns.json` are retail apart from five engine keys (`ENGINE_GUN_KEYS` in `game/src/data.rs`; all are
+in "A new weapon" in `docs/modding.md`): `beam` (a beam gun), and, optional additions to format 1 whose absence gives what a gun
+showed before (#257), `icon` (a HUD sprite; default from the gun's name), `display_name` (the Arms screen's name; default the name
+without `Gun_`), `lob_cursor` (two HUD sprites) and `lob_marker` (two models; both default from the gun's bullet). A gun or bullet
+entry may also carry the merge keys `extends` (another entry of the same file, laid under this one when the merged table is read),
+`set` and `unset`; they are dropped before the entry is read, like a file's (an optional addition to format 1: without them nothing
+changes). Behaviour comes from keys; for an entry with no parent that leaves a key out, the default is the name rule of before
+(PROVISIONAL, `docs/modding.md` "A new weapon"). An entry that `extends` another gets that entry's behaviour, whatever its own name:
+its name-rule defaults (and its `icon`) come from the name at the root of its chain, never its own; its `display_name` stays its own.
 
 | Key | Source | Type | Required | Default when missing |
 |---|---|---|---|---|
@@ -250,9 +255,9 @@ entry is read, like a file's (an optional addition to format 1: without them not
 The published ship schema (`authoring::schemas`, `--dump-schemas`) marks each key the engine fills in when `ship.json` leaves it out with
 `"x-default-from"`, on the key and, where the engine fills a part of an entry, on that part (`guns` `pos`, `rot`, `bank`, `parent_layer`;
 `engines` `pos`, `rot`, `fx`, `parent_layer`; `physics` `MinExtents`, ...). One table in `game/src/data/ships.rs` (`SHIP_FILLS`) says
-which, and a test keeps the schema equal to it. The guns schema uses the same annotation for the one gun key the loader derives
-when it is left out (`Can Be Fired While Cloaked`, from the bullet; the table `GUN_FILLS` in `game/src/data/weapons.rs`), and such a
-key carries no `default`; every other missing gun or bullet key is a fixed value, published
+which, and a test keeps the schema equal to it. The guns schema uses the same annotation for the gun keys the loader derives
+when they are left out (`Can Be Fired While Cloaked`, `lob_cursor` and `lob_marker` from the bullet, `icon` and `display_name` from the
+gun's name; the table `GUN_FILLS` in `game/src/data/weapons.rs`), and such a key carries no `default`; every other missing gun or bullet key is a fixed value, published
 as the key's `default` from the constant the loader uses (ricochet factors 0, `SoundVolume` 1, `SoundMaxDistance` 600, `LobAngle`
 0.785, a bullet's `hitpoints` 1, the four gun flags `false`), or is needed and has no default. Every property of the ship, guns and bullets schemas also has `"x-origin"`, the *Source*
 column above: `retail` or `engine`. The entry of the guns and bullets schemas carries `"x-required-new"`, a list of the fields a new entry must set (dotted: `visual.pivot`); it is an annotation, not JSON Schema `required`, because the entries of a mod are merged key by key and a change to a retail entry needs none. The ship schema has the same list on its root (PROVISIONAL, `SHIP_REQUIRED_NEW` in `game/src/data/ships.rs`): `race`, `core_hp`, `points`, `physics.*`, for a ship that extends nothing.
@@ -269,7 +274,8 @@ game would use instead, not as a value to rely on.
 | `hull` | the model's node, else the hull's ends or vital centre | `tow`, `homing` |
 | `weapon_panel` | the weapon-panel slot nearest the gun on the generated outline | a gun's `bank` |
 | `ship_id` | the ship's id (its folder name): the shown name made from it, the HUD icon art named after it, cloaking only for an id containing `Submersible` | `display_name`, `icon`, `cloakable` |
-| `bullet` | the gun's own bullet (`BulletTypeName_Primary`): `true` for a torpedo or `Bullet_Gattling` | `guns.json` `Can Be Fired While Cloaked` |
+| `bullet` | the gun's own bullet (`BulletTypeName_Primary`): `true` for a bullet named like the retail torpedo (`Bullet_Torpedo...`) or `Bullet_Gattling`; the retail lob cursor and marker of its payload (a gravity charge's, a Nova mortar's, a star mortar's for any other `blast`; none otherwise) | `guns.json` `Can Be Fired While Cloaked`, `lob_cursor`, `lob_marker` |
+| `gun_name` | the gun's name (its key in `guns.json`): the icon of the weapon it names (sized by `Heavy` / `Light` and `Dual`), the shown name without `Gun_`; an entry that `extends` another takes the icon from the name at the root of its chain | `guns.json` `icon`, `display_name` |
 
 ## Fields that name another thing
 
@@ -289,9 +295,9 @@ marker in it.
 | `bullet` | a key of `data/weapons/bullets.json` | a gun's `BulletTypeName_Primary` and `_Secondary` (`NoBulletType`: none); a bullet entry's `extends`; `map.json` `mines[].type` |
 | `effect` | an effect: `fx/<name>.json` | `ship.json` `explosion_fx`, `repair_fx`, a section's `destruct.fx` and `debris_fx`, an engine's and a wake's `fx`; a gun's `MuzzleFlashEffect`; a bullet's `hit_fx`, `bullet_fx`; `map.json` a nebula's `cloud`, `storm` and `meteors` `effect` (`EFFECT`: none) |
 | `sound` | a sound: `<name>.ogg` in a sound folder of the game or a mod (for a speech line also `maps/<id>/speech/`) | `ship.json` `engine_snd`; a gun's `SoundName`; a bullet's `impact_snd`, `ricochet_snd`; `map.json` `music`; `mission.json` `journal_music`, `handoff_music`; `media.json` `speech.*.file` |
-| `model` | a model under `models/` (any folder), by its file name; a field whose values end in `.glb` writes the extension | `ship.json` `scene`, a section's `debris.model`; a gun's `visual.base`, `visual.barrel`; a bullet's `glb`; `map.json` `objects[].scene` |
+| `model` | a model under `models/` (any folder), by its file name; a field whose values end in `.glb` writes the extension | `ship.json` `scene`, a section's `debris.model`; a gun's `visual.base`, `visual.barrel`, `lob_marker`; a bullet's `glb`; `map.json` `objects[].scene` |
 | `sky` | a sky, as `map.json` `sky` describes it | `map.json` `sky` |
-| `sprite` | a HUD sprite: a folder of `hud/sprites/` | `media.json` `speech.*.face` (a talking head) |
+| `sprite` | a HUD sprite: a folder of `hud/sprites/` | `media.json` `speech.*.face` (a talking head); a gun's `icon`, `lob_cursor` |
 | `ship_icon` | a ship's HUD icon: a folder `ShipBar_ShipIcon_<art>` of `hud/sprites/`, written whole; the weapon bar uses `WeaponBar_ShipIcon_<art>` of the same art | `ship.json` `icon` |
 | `race` | a race by name: `Navy`, `Pirate`, `Procyon`, `Civilian` (empty or `None`: none) | `ship.json` `race`; a gun's `Exclusion Race` |
 | `fleet_type` | a fleet type by number: 0 Navy, 2 Pirate, 3 Procyon, 4 open (other numbers unverified, PROVISIONAL) | `map.json` `players[].race`, `teams[].race` |

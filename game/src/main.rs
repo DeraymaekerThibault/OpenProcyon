@@ -42,7 +42,7 @@ mod tests {
         at(&mut app, Vec2::new(640.0, 360.0));
         app.update();
         assert_eq!(seen(&mut app), Some("drawn"), "the battle's own pointer");
-        let attack = (openprocyon::hud_layout::cursor_sprite("attack").unwrap(), Vec2::new(640.0, 100.0));
+        let attack = (std::borrow::Cow::Borrowed(openprocyon::hud_layout::cursor_sprite("attack").unwrap()), Vec2::new(640.0, 100.0));
 
         // The match ends badly: Connection Lost and the match's offer above it, over the battle.
         let states = || [("ready", Sending::Ready), ("failed", Sending::Failed("no relay answered".into())), ("sent", Sending::Sent("x".into()))];
@@ -55,7 +55,7 @@ mod tests {
             app.insert_resource(match_offer);
             for (rect, label, _) in list {
                 // The frame before, the pointer hovered a ship under the panel.
-                app.insert_resource(crate::options_menu::HoverCursor(Some(attack)));
+                app.insert_resource(crate::options_menu::HoverCursor(Some(attack.clone())));
                 app.world_mut().query_filtered::<&mut CursorOptions, With<PrimaryWindow>>().single_mut(app.world_mut()).unwrap().visible = false;
                 let p = canvas_to_window(app.world().get::<Window>(win).unwrap(), Vec2::new(rect[0] + rect[2], rect[1] + rect[3]) / 2.0);
                 at(&mut app, p);

@@ -23,8 +23,8 @@ pub use ships::{
 pub(crate) use ships::{hit_layers, mount_rotation, ship_models};
 pub(crate) use weapons::lenient;
 pub use weapons::{
-    BULLET_KEYS, BULLETS, ENTRY_EXTENDS, GUN_FILLS, GUNS, GunMount, bullet_from_value, extend_entries, gun_from_value, gun_mount, is_fixed_mount, mount_class, normal_mount_type,
-    resolve_entries, try_load_weapons,
+    BULLET_KEYS, BULLETS, ENTRY_EXTENDS, GUN_FILLS, GUNS, GunMount, bullet_from_entry, bullet_from_value, default_display_name, default_icon, default_lob_art, extend_entries,
+    gun_from_entry, gun_from_value, gun_mount, is_fixed_mount, link_bullets, mount_class, normal_mount_type, resolve_entries, rule_names, try_load_weapons,
 };
 
 /// The JSON schemas of the files a modder writes, by file name (`ship.schema.json`, ...): `ship.json`, `guns.json`, `bullets.json`,
@@ -273,72 +273,6 @@ impl FromWorld for AsteroidDefs {
     }
 }
 
-/// The retail torpedo bullet (WOT `BulletTypeName_Primary`); aiming, launch and crew calls treat it specially.
-pub const TORPEDO_BULLET: &str = "Bullet_Torpedo";
-
-/// Whether `bullet` is a torpedo. One rule for every caller: the name starts with `TORPEDO_BULLET`. The retail data has exactly one
-/// such bullet (`Bullet_Torpedo`), so an exact match and a prefix match give the same answer on it; the prefix also takes a mod's
-/// `Bullet_Torpedo_Heavy`-style variants.
-pub fn is_torpedo_bullet(bullet: &str) -> bool {
-    bullet.starts_with(TORPEDO_BULLET)
-}
-
-/// The weapon family a gun or bullet name stands for, read once from the name (`Gun_Harpoon_Light`, `Bullet_NovaMortar`...). Names
-/// that carry two families resolve in the order of the variants; the retail names carry one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GunFamily {
-    Harpoon,
-    GravCharge,
-    EnergyNet,
-    Gattling,
-    ArcturianFire,
-    NovaMortar,
-    StarMortar,
-    StarMine,
-    Torpedo,
-    Lancer,
-    Plasma,
-    Carronade,
-    /// Any other name with "Mortar" in it (a mod's).
-    Mortar,
-    /// Any other name with "Mine" in it (a mod's).
-    Mine,
-    /// Cannonballs, and every name that is none of the above.
-    Cannon,
-}
-
-impl GunFamily {
-    pub fn of(name: &str) -> Self {
-        const NAMES: [(&str, GunFamily); 14] = [
-            ("Harpoon", GunFamily::Harpoon),
-            ("GravCharge", GunFamily::GravCharge),
-            ("EnergyNet", GunFamily::EnergyNet),
-            ("Gattling", GunFamily::Gattling),
-            ("ArcturianFire", GunFamily::ArcturianFire),
-            ("NovaMortar", GunFamily::NovaMortar),
-            ("StarMortar", GunFamily::StarMortar),
-            ("StarMine", GunFamily::StarMine),
-            ("Torpedo", GunFamily::Torpedo),
-            ("Lancer", GunFamily::Lancer),
-            ("Plasma", GunFamily::Plasma),
-            ("Carronade", GunFamily::Carronade),
-            ("Mortar", GunFamily::Mortar),
-            ("Mine", GunFamily::Mine),
-        ];
-        NAMES.iter().find(|(n, _)| name.contains(n)).map_or(GunFamily::Cannon, |(_, f)| *f)
-    }
-
-    /// Lobbed or laid rather than aimed: mortars, mines and gravity charges.
-    pub fn is_indirect(self) -> bool {
-        matches!(self, Self::GravCharge | Self::NovaMortar | Self::StarMortar | Self::Mortar | Self::StarMine | Self::Mine)
-    }
-
-    /// A mine: a star mine or any other mine.
-    pub fn is_mine(self) -> bool {
-        matches!(self, Self::StarMine | Self::Mine)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct GunDef {
     pub mount_type: Option<String>,
@@ -360,12 +294,30 @@ pub struct GunDef {
     pub bullet: String,
     /// The second bullet (`BulletTypeName_Secondary`): a harpoon gun's grappling harpoon.
     pub secondary: Option<String>,
-    /// Read once at load from the gun's name (`load_weapons`); `Cannon` for a def built without a name.
-    pub family: GunFamily,
-    /// Read once at load from `bullet`.
-    pub bullet_family: GunFamily,
-    /// `is_torpedo_bullet(bullet)`, read once at load.
+    /// `bullet` is a torpedo (`BulletDef::torpedo`): its shells launch level and lead their target, and the crew calls "torpedoes
+    /// away". Read from the bullet table at load (`try_load_weapons`); false for a gun read on its own (`gun_from_value`).
     pub bullet_torpedo: bool,
+    /// `bullet` is a mine (`BulletDef::mine`): the crew says nothing when it fires. Read like `bullet_torpedo`.
+    pub bullet_mine: bool,
+    /// Indirect: the player arms its bank and clicks the sea to fire it, an island tower lobs it. `Is Lobbing Gun`, or for a gun
+    /// without the key its name (or its root's, an `extends` variant's) is a mortar, mine or gravity charge (PROVISIONAL name rule);
+    /// and any gun whose bullet lays mines (`link_bullets`).
+    pub indirect: bool,
+    /// A harpoon gun, which grapples: it has a `BulletTypeName_Secondary` (the grappling harpoon), or for a gun without the key its
+    /// name (or its root's) says Harpoon (PROVISIONAL name rule).
+    pub grapple: bool,
+    /// Not retail: the HUD and Arms-screen icon, a `hud.hdt` sprite name (key `icon`; default from the gun's name, an `extends`
+    /// child's from its parent).
+    pub icon: String,
+    /// Not retail: the name the Arms screen shows (key `display_name`; default the gun's name without `Gun_`, `_` read as spaces).
+    pub display_name: String,
+    /// Not retail: the armed bank's cursor over the sea, with and without a firing solution (key `lob_cursor`, two `hud.hdt` sprite
+    /// names). Default from the gun's bullet (`try_load_weapons`): the retail cursors of a gravity charge, a Nova mortar or a blast;
+    /// for a bullet with none of these payloads, its name's (`BulletDef::lob_art`); None otherwise (no lob cursor is drawn).
+    pub lob_cursor: Option<[String; 2]>,
+    /// Not retail: the armed bank's marker on the sea, with and without a firing solution (key `lob_marker`, two model names).
+    /// Default like `lob_cursor`.
+    pub lob_marker: Option<[String; 2]>,
     pub base: Option<String>,   // glb of the turning base
     pub barrel: Option<String>, // glb of the pitching barrel
     pub pivot: Vec3,            // barrel pivot in the base frame
@@ -390,8 +342,9 @@ pub struct GunDef {
 /// `engine`). Every other key the ship loader reads carries a retail value. `tests/test_extensions.py` keeps this list, the loader
 /// and the docs in step.
 pub const ENGINE_SHIP_KEYS: &[&str] = &["extends", "model", "geometry", "fuel", "crew_nodes", "lights", "tow", "homing", "boarding", "kind", "takes_owner", "armed"];
-/// Not retail: the gun keys of `guns.json` the engine adds (`beam`, a beam gun). Checked like `ENGINE_SHIP_KEYS`.
-pub const ENGINE_GUN_KEYS: &[&str] = &["beam"];
+/// Not retail: the gun keys of `guns.json` the engine adds (`beam`, a beam gun; `icon`, `display_name`, `lob_cursor`, `lob_marker`,
+/// whose defaults come from the gun's name and its bullet, #257). Checked like `ENGINE_SHIP_KEYS`.
+pub const ENGINE_GUN_KEYS: &[&str] = &["beam", "icon", "display_name", "lob_cursor", "lob_marker"];
 
 /// Not retail: a beam gun's `beam` block in `guns.json` (for mods). The gun's bullet supplies the damage table (one tick's damage)
 /// and the impact effect; `SoundName` plays once when the charge starts, so one sound can carry the charge and the beam.
@@ -485,10 +438,16 @@ pub struct BulletDef {
     pub decal: Option<u8>,
     /// Energy net: a hit slows the ship for `duration` seconds, thrust and top speed x (1 - `dissipated`); nets stack.
     pub net: Option<(f32, f32)>,
-    /// Read once at load from the bullet's name (`load_weapons`); `Cannon` for a def built without a name.
-    pub family: GunFamily,
-    /// `is_torpedo_bullet(name)`, read once at load.
+    /// A torpedo: the bullet has a `physics` block (guided flight), or for a bullet without one its name (or its root's, an `extends`
+    /// variant's) starts with `Bullet_Torpedo` (PROVISIONAL name rule). Point defence shoots at it, currents push it, it goes off at
+    /// its lifetime's end and its hits are logged.
     pub torpedo: bool,
+    /// A mine: its payload is a mine, or for a bullet without a `mine` block its name (or its root's) says Mine (PROVISIONAL name
+    /// rule). The crew says nothing when a gun fires it.
+    pub mine: bool,
+    /// The default lob cursor and marker of a gun that fires it (`default_lob_art` of its payload, else what a gravity charge, Nova
+    /// or star mortar name gives); with and without a firing solution each.
+    pub lob_art: Option<([String; 2], [String; 2])>,
 }
 #[derive(Clone)]
 pub struct Mount {
@@ -689,10 +648,6 @@ pub struct Library {
     pub clips: crate::clips::Clips,
 }
 impl Library {
-    /// The family of the gun fitted under `gun` (its def's field, read at load). A name with no def (a test's) is parsed on the spot.
-    pub fn family(&self, gun: &str) -> GunFamily {
-        self.guns.get(gun).map_or_else(|| GunFamily::of(gun), |g| g.family)
-    }
     /// What the map object type `ty` is: its class's resolved kind, or for a type with no class (most scenery, the wrecks) the
     /// name rule (`scenario::ClassKind`).
     pub fn kind_of(&self, ty: &str) -> crate::scenario::ClassKind {
@@ -879,7 +834,9 @@ mod legacy {
         defs
     }
 
-    pub fn gun_def(g: &Value) -> GunDef {
+    /// `name` gives the defaults of `icon` and `display_name`; the bullet's part (`link_bullets`) is not filled.
+    pub fn gun_def(name: &str, g: &Value) -> GunDef {
+        let pair = |v: &Value| serde_json::from_value::<[String; 2]>(v.clone()).ok();
         GunDef {
             mount_type: g["Mount Type"].as_str().map(normal_mount_type),
             points: g["Victory Point Cost"].as_u64().and_then(|v| u32::try_from(v).ok()),
@@ -897,9 +854,14 @@ mod legacy {
             gravity: g["BulletAffectedByGravity"].as_bool().unwrap(),
             bullet: g["BulletTypeName_Primary"].as_str().unwrap().into(),
             secondary: g["BulletTypeName_Secondary"].as_str().filter(|b| *b != "NoBulletType").map(String::from),
-            family: GunFamily::Cannon,
-            bullet_family: GunFamily::of(g["BulletTypeName_Primary"].as_str().unwrap()),
-            bullet_torpedo: is_torpedo_bullet(g["BulletTypeName_Primary"].as_str().unwrap()),
+            bullet_torpedo: false,
+            bullet_mine: false,
+            indirect: g["Is Lobbing Gun"].as_bool().unwrap_or_else(|| !name.contains("Harpoon") && ["GravCharge", "Mortar", "Mine"].iter().any(|n| name.contains(n))),
+            grapple: g["BulletTypeName_Secondary"].as_str().map_or(name.contains("Harpoon"), |b| b != "NoBulletType"),
+            icon: g["icon"].as_str().map_or_else(|| weapons::default_icon(name), String::from),
+            display_name: g["display_name"].as_str().map_or_else(|| weapons::default_display_name(name), String::from),
+            lob_cursor: pair(&g["lob_cursor"]),
+            lob_marker: pair(&g["lob_marker"]),
             base: g["visual"]["base"].as_str().map(String::from),
             barrel: g["visual"]["barrel"].as_str().map(String::from),
             pivot: conv_v(&g["visual"]["pivot"]),
@@ -915,13 +877,47 @@ mod legacy {
             lob: (g["Is Lobbing Gun"] == true).then(|| g["LobAngle"].as_f64().unwrap_or(0.785) as f32),
             cloak_fire: g["Can Be Fired While Cloaked"].as_bool().unwrap_or_else(|| {
                 let b = g["BulletTypeName_Primary"].as_str().unwrap_or_default();
-                is_torpedo_bullet(b) || b == "Bullet_Gattling"
+                b.starts_with("Bullet_Torpedo") || b == "Bullet_Gattling"
             }),
             beam: BeamDef::from_json(&g["beam"]),
         }
     }
 
-    pub fn bullet_def(b: &Value) -> BulletDef {
+    /// `name` gives the name-rule defaults (torpedo, mine, lob art) of a bullet without the data key.
+    pub fn bullet_def(name: &str, b: &Value) -> BulletDef {
+        let mut def = bullet_def_keys(b);
+        def.torpedo |= name.starts_with("Bullet_Torpedo");
+        const ORDER: [&str; 14] = [
+            "Harpoon",
+            "GravCharge",
+            "EnergyNet",
+            "Gattling",
+            "ArcturianFire",
+            "NovaMortar",
+            "StarMortar",
+            "StarMine",
+            "Torpedo",
+            "Lancer",
+            "Plasma",
+            "Carronade",
+            "Mortar",
+            "Mine",
+        ];
+        let family = ORDER.into_iter().find(|n| name.contains(n));
+        def.mine |= matches!(family, Some("StarMine" | "Mine"));
+        def.lob_art = crate::data::default_lob_art(&def.payload);
+        if def.lob_art.is_none() {
+            def.lob_art = crate::data::default_lob_art(&match family.unwrap_or_default() {
+                "GravCharge" => Payload::Grav { radius: 0.0, duration: 0.0, magnitude: 0.0 },
+                "NovaMortar" => Payload::Nova,
+                "StarMortar" => Payload::Blast { radius: 0.0, duration: 0.0 },
+                _ => Payload::Shell,
+            });
+        }
+        def
+    }
+
+    fn bullet_def_keys(b: &Value) -> BulletDef {
         let physics = b["physics"].as_object().map(|p| {
             let get = |key: &str| p[key].as_f64().unwrap_or(f64::NAN) as f32;
             let physics = Physics {
@@ -952,8 +948,9 @@ mod legacy {
                 .iter()
                 .map(|(m, v)| (m.clone(), v.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect()))
                 .collect(),
-            family: GunFamily::Cannon,
-            torpedo: false,
+            torpedo: physics.is_some(),
+            mine: b["mine"].is_object(),
+            lob_art: None,
             net: b["net"].as_object().map(|n| (n["duration"].as_f64().unwrap_or(0.0) as f32, n["dissipated"].as_f64().unwrap_or(0.0) as f32)),
             hit_fx: b["hit_fx"].as_str().map(String::from),
             bullet_fx: b["bullet_fx"].as_str().map(String::from),
@@ -990,11 +987,11 @@ mod weapons_equivalence {
     /// Both readers on every entry of the two tables.
     fn assert_alike(guns: &serde_json::Map<String, Value>, bullets: &serde_json::Map<String, Value>, what: &str) {
         for (name, g) in guns {
-            let old = GunDef { family: GunFamily::of(name), ..legacy::gun_def(g) };
+            let old = legacy::gun_def(name, g);
             assert_eq!(weapons::gun_from_value(name, g.clone()).unwrap_or_else(|e| panic!("{what}: {e}")), old, "{what}: gun {name}");
         }
         for (name, b) in bullets {
-            let old = BulletDef { family: GunFamily::of(name), torpedo: is_torpedo_bullet(name), ..legacy::bullet_def(b) };
+            let old = legacy::bullet_def(name, b);
             assert_eq!(weapons::bullet_from_value(name, b.clone()).unwrap_or_else(|e| panic!("{what}: {e}")), old, "{what}: bullet {name}");
         }
     }
@@ -1148,67 +1145,6 @@ mod tests {
         assert_eq!(conv(1.0, 2.0, 3.0), Vec3::new(1.0, 3.0, -2.0));
         assert_eq!(crate::game_to_bevy(&serde_json::json!([1.0, 2.0, 3.0])), conv(1.0, 2.0, 3.0));
         assert_eq!(crate::game_to_bevy(&serde_json::json!([1.0])), Vec3::new(1.0, 0.0, 0.0), "missing components read as 0");
-    }
-}
-
-#[cfg(test)]
-mod gun_family_tests {
-    use super::{GunFamily::*, *};
-
-    #[test]
-    fn names_parse_to_their_family() {
-        for (name, family) in [
-            ("Gun_Harpoon_Light_2Deck", Harpoon),
-            ("Gun_GravCharge_Med", GravCharge),
-            ("Gun_EnergyNet_Med", EnergyNet),
-            ("Gun_Gattling_Light", Gattling),
-            ("Gun_ArcturianFire_Heavy", ArcturianFire),
-            ("Bullet_NovaMortar_Secondary", NovaMortar),
-            ("Gun_StarMortar", StarMortar),
-            ("Gun_StarMine_Med", StarMine),
-            ("Bullet_Torpedo", Torpedo),
-            ("Gun_IC_LancerDualMed_DestroyerFront", Lancer),
-            ("Gun_Plasma_Heavy", Plasma),
-            ("Gun_Carronade_Med", Carronade),
-            ("Gun_Mortar_Mod", Mortar),
-            ("Bullet_Mine2", Mine),
-            ("Gun_CannonBall_Med", Cannon),
-            ("Gun_Volcano", Cannon),
-        ] {
-            assert_eq!(GunFamily::of(name), family, "{name}");
-        }
-        assert!(GunFamily::of("Gun_NovaMortar").is_indirect() && GunFamily::of("Bullet_Mine2").is_indirect() && !GunFamily::of("Gun_Torpedo").is_indirect());
-        assert!(GunFamily::of("Bullet_StarMine_Med").is_mine() && !GunFamily::of("Bullet_StarMortar").is_mine());
-    }
-
-    #[test]
-    fn a_torpedo_bullet_is_a_name_starting_with_the_retail_torpedo() {
-        assert!(is_torpedo_bullet("Bullet_Torpedo") && is_torpedo_bullet("Bullet_Torpedo_Heavy"));
-        assert!(!is_torpedo_bullet("Bullet_CannonBall_Med") && !is_torpedo_bullet("Gun_Torpedo"));
-    }
-
-    /// The name rules the families replaced, kept here to prove the enum answers alike on every gun and bullet of the imported data.
-    #[test]
-    #[ignore = "needs imported assets"]
-    fn the_families_agree_with_the_substring_rules_on_every_retail_name() {
-        let (guns, bullets) = load_weapons(crate::assets_dir());
-        for name in guns.keys() {
-            let old = name.contains("Mortar") || name.contains("Mine") || name.contains("GravCharge");
-            assert_eq!(GunFamily::of(name).is_indirect(), old, "{name}");
-            assert_eq!(GunFamily::of(name) == Harpoon, name.contains("Harpoon"), "{name}");
-            assert_eq!(guns[name].family, GunFamily::of(name), "{name}: stored at load");
-            assert_eq!(guns[name].bullet_family.is_mine(), guns[name].bullet.contains("Mine"), "{name}");
-            assert_eq!(guns[name].bullet_torpedo, guns[name].bullet == TORPEDO_BULLET, "{name}");
-        }
-        for name in bullets.keys() {
-            assert_eq!(GunFamily::of(name).is_mine(), name.contains("Mine"), "{name}");
-            assert_eq!((bullets[name].family, bullets[name].torpedo), (GunFamily::of(name), is_torpedo_bullet(name)), "{name}: stored at load");
-            // torpedo: the two checks the code used to mix
-            assert_eq!(is_torpedo_bullet(name), name == TORPEDO_BULLET, "{name}");
-        }
-        for g in guns.values() {
-            assert_eq!(is_torpedo_bullet(&g.bullet), g.bullet == TORPEDO_BULLET, "{}", g.bullet);
-        }
     }
 }
 

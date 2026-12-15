@@ -389,6 +389,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Extension | Gate | Changes | Code |
 |---|---|---|---|
 | Beam guns: charge, then a held beam that burns ships | a `beam` block on a gun in `data/weapons/guns.json` | simulation | `game/src/combat/beam.rs`, `game/src/data.rs`, `game/src/data/weapons.rs` |
+| A gun's icon, shown name and lob cursor and marker as keys (without them: from the gun's name and its bullet, as before) | the keys `icon`, `display_name`, `lob_cursor`, `lob_marker` on a gun in `data/weapons/guns.json` | presentation | `game/src/data.rs`, `game/src/data/weapons.rs` |
 | Mission rule extensions (`OP ` Types, `Is Active`, self-completing tasks, `victory`) | the keys in `mission.json` / `script.json` | simulation | `game/src/rules/eval/schema.rs`, `game/src/rules/check.rs` |
 | Mission rules that act on ships and the world (`OP Board Ship`, `OP Abandon Ship`, `OP Teleport`, `OP Spawn Ship`, `OP Follow Group`, `OP Place Mines`, `OP Etherium Current`, the campaign counters) | the `OP ` Types in a rule, and a custom mission's `mines` in `map.json` | simulation | `game/src/boarding.rs`, `game/src/boarding/order.rs`, `game/src/boarding/fight.rs`, `game/src/lifeboats.rs`, `game/src/combat/gunnery.rs`, `game/src/environment.rs`, `game/src/campaign.rs`, `game/src/helm.rs`, `game/src/helm/steer.rs`, `game/src/scenario/spawn.rs`, `game/src/rules/systems.rs`, `game/src/rules/systems/apply.rs`, `game/src/rules/systems/mission_ai.rs` |
 | `OP Fade` (the picture fades to black and back) | the `OP Fade` Type in a mission rule | presentation | `game/src/rules/systems/presentation.rs`, `game/src/layout/messages.rs` |
@@ -821,8 +822,10 @@ and in `ships/<Id>/ship.json` (`Forward_Mount` is an empty node of that name in 
 retail one or a mod's) and give only what differs: `{"Gun_Spark_Long": {"extends": "Gun_Spark_Light", "MaximumRange_Range": 320.0}}`.
 The merge is the one an `extends` file gets (objects key by key, arrays and values replace, then the entry's own `set` pointers, such
 as `"/visual/muzzles/0"`, then its `unset` pointers; `extends`, `set` and `unset` are dropped). It runs when the game reads the merged table, after every mod's file is
-merged in, so the parent may come from any layer and a later mod's change to the parent reaches the variant too; chains work. The
-entry's own name still decides its weapon family (a name with `Mortar` in it is a mortar, whatever its parent). An unknown parent, or
+merged in, so the parent may come from any layer and a later mod's change to the parent reaches the variant too; chains work. A
+variant behaves as its parent whatever its own name: "based on the Nova mortar" is a Nova mortar, lob, cursor and icon included.
+Where an entry with no parent leaves a key out, its name decides as it always has (the name rules below, PROVISIONAL); a variant
+takes those from the name at the root of its chain, never its own, and only its shown name (`display_name`) is its own. An unknown parent, or
 a circle, stops the game at launch (`data/weapons/guns.json: entry "Gun_X" extends unknown entry 'Gun_Y'`); `--check-mod` reports it
 at the entry's `extends`, and `authoring::read_resolved` (a file) or `authoring::resolve_doc` (an unsaved document) reads the table as the game does (PROVISIONAL spelling, like `set`).
 
@@ -837,25 +840,46 @@ missing key (`--check-mod` reports each missing key at its place): `MuzzleSpeed`
 `true` / `false`; true makes the shell drop, with a gravity computed from `MuzzleSpeed` and the maximum range), the four turret keys
 (`HorizontalRotationSpeed`, `VerticalRotationSpeed` in rad/s, `VerticalMinAngle`, `VerticalMaxAngle` in rad), `BulletTypeName_Primary`
 (a key of `bullets.json`), and `visual.pivot` and `visual.muzzles` (a list of points; a shell leaves each muzzle). Optional:
-`BulletTypeName_Secondary` (a key of `bullets.json`: the grappling harpoon a harpoon gun fires for a Grapple; without one it fires its
-first bullet), `MuzzleFlashEffect`, `SoundName` / `SoundVolume` (default 1) / `SoundMaxDistance` (600), `Is PointDefense Gun`,
-`Is TorpedoLauncher Gun`, `Is Lobbing Gun` with `LobAngle` (a fixed high arc), `Can Be Fired While Cloaked`,
+`BulletTypeName_Secondary` (a key of `bullets.json`: the grappling harpoon; a gun with one is a harpoon gun, which fires it for a
+Grapple; `NoBulletType`: none; without the key, a gun whose name contains `Harpoon` is one), `MuzzleFlashEffect`, `SoundName` /
+`SoundVolume` (default 1) / `SoundMaxDistance` (600), `Is PointDefense Gun`, `Is TorpedoLauncher Gun`, `Is Lobbing Gun` with
+`LobAngle` (a fixed high arc; the player arms the bank and clicks the sea to fire it, as for a gun whose bullet lays mines; without
+the key, a gun whose name contains `Mortar`, `Mine` or `GravCharge` arms the same way but fires on its usual arc),
+`Can Be Fired While Cloaked` (default: `true` when the bullet's name starts with `Bullet_Torpedo` or is `Bullet_Gattling`),
 `CalculateAccuracyDeviationDuringBurst`, the three `*_RicochetFactor` keys, and `visual.base` / `visual.barrel` (GLB file names,
 found by name anywhere under `models/`, so keep them unique). `pivot` is where the barrel pitches and `muzzles` are the shell origins,
 in game axes (x starboard, y forward, z up) in the base's frame; the barrel mesh is authored in the same frame, not about the pivot.
 A retail gun's `visual` block in your import is a worked example. What is drawn for a gun with neither `base` nor `barrel` is not
 tried (PROVISIONAL).
 
+Four optional keys (not retail) say how a gun looks on the HUD; without them it gets what its name and bullet give, as the retail
+guns do. `icon`: the weapon-bar and Arms-screen icon, a HUD sprite (`hud/sprites/<name>/`), default the art of the weapon the gun's
+name contains (`Gun_Lancer_Heavy` shows `WeaponBar_GunIcon_Lancer_Heavy`, an unknown name a cannon's). `display_name`: the name on
+the Arms screen, default the gun's name without `Gun_`, `_` read as spaces. `lob_cursor`: the pointer over the sea while the bank is
+armed, two HUD sprites, `[with a firing solution, without]`; `lob_marker`: the model laid on the sea where it will fire, two model
+file names the same way, with their `.glb` (found by name under `models/`). Both default to the retail art of the bullet's payload (a
+gravity charge's, a Nova mortar's, a star mortar's for any other `blast`; for a bullet without such a payload, what its name says by
+the same words, the name rule); a gun with no lob cursor arms with the usual pointer, and
+one with no marker lays none. A cursor sprite of your own is drawn at its size, centred on the pointer (PROVISIONAL); one the art set
+lacks shows the plain pointer. A value of the wrong shape (a string where a pair is needed) stops the game at launch with an error
+naming the gun. `{"lob_cursor": ["Cursor_Spark", "Cursor_Spark_NoSolution"], "lob_marker": ["Spark_Target.glb",
+"Spark_Target_NoSolution.glb"]}` with your own `hud/sprites/Cursor_Spark/...` and models.
+
 **Bullet keys.** Required: `lifetime` (seconds; a shell older than this is removed), `impact_vol`, `impact_max` (the impact sounds'
 volume and maximum distance), `impact_snd` (an object, may be `{}`) and `damage`. `damage` is keyed by the six materials `Wood`,
 `Reinforced`, `Iron`, `Cloth`, `Stone`, `Dragon`, each a list of five numbers; the engine reads the first two as the low and high of
-the roll per hit (PROVISIONAL: a search of `combat/` finds no use of the other three), and a material you leave out takes 0 damage. A
+the roll per hit, the third as the chance of a critical, the fourth as the chance to start a fire and the fifth as the fire's
+starting strength; a material you leave out takes 0 damage. A
 section's material string picks its key by the first of those words it contains (else `Wood`). Optional: `hitpoints`, `hit_fx` (the
 impact effect), `bullet_fx` (an effect that rides the shell; with neither `bullet_fx` nor `glb` the shell is a small placeholder
 sphere), `glb` (the shell's model, a name under `models/`), `impact_snd` lists per material (one is picked at random),
 `ricochet_snd` (`{material: sound}`), `travel_snd` (`[sound, volume, max distance]`, a loop while the shell flies), `decal`
-(`Small`, `Medium`, `Large`), `physics` (a guided shell, as the torpedoes have) and the payload keys `blast` (`radius`, `duration`),
-`mine`, `net` and `kind` (`NovaMortar`, `GravCharge`); read the retail bullets that use them.
+(`Small`, `Medium`, `Large`), `physics` (a guided shell: a bullet with it is a torpedo, so it is launched level and leads its
+target, point defence shoots at it, currents push it and it goes off at the end of its lifetime; without it, a bullet whose name
+starts with `Bullet_Torpedo` is a torpedo that flies straight) and the payload keys `blast` (`radius`, `duration`), `mine` (point
+defence shoots at a mine too, and the gun that fires it lays mines; without it, the crew still says nothing when a bullet whose name
+contains `Mine` is fired), `net` and `kind` (`NovaMortar`, `GravCharge`); read the retail bullets that use them. These name rules
+(PROVISIONAL) apply only to an entry with no parent that leaves the key out, so give the key and the name does not matter.
 
 **Mounting and buying.** A ship's `guns.<mount>` has `gun` (a key of the merged `guns.json`); `arc_deg` (the width of the firing arc
 centred on the mount's heading: the engine allows the gun to fire up to half of it to either side; gun arcs are PROVISIONAL);

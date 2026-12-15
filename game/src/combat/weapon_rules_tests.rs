@@ -1,16 +1,15 @@
-//! #257 step 1, the safety net for data-driven weapons. Two tests over every retail gun and bullet and every `mods/` weapon file:
+//! #257, the safety net for data-driven weapons. Tests over every retail gun and bullet and every `mods/` weapon file:
 //!
-//! - `name_rules_against_data_keys`: where a weapon's name decides behaviour, whether the data key that could decide it instead
-//!   says the same. The places where they disagree are listed in `KNOWN_DISAGREEMENTS`, the input of step 2.
 //! - `resolved_behaviour_is_unchanged`: each entry's behaviour as the engine resolves it, compared with a frozen copy of the rules
-//!   of 2026-12 (`frozen`) computed from the same JSON at test time. No weapon table is copied here (hard rule 1): only names and
-//!   constants the engine already holds; a later step that moves a rule to data must keep this test passing for retail. Do not edit `frozen` to make a change pass: a retail difference is
-//!   a behaviour change. Entries with an `extends` parent are the one planned exception (step 2: they inherit the parent's behaviour).
+//!   of 2026-12 (`frozen`, when a weapon's name decided much of it) computed from the same JSON at test time. No weapon table is
+//!   copied here (hard rule 1): only names and constants the engine already holds; a step that moves a rule to data must keep this
+//!   test passing for retail. Do not edit `frozen` to make a change pass: a retail difference is a behaviour change. The planned
+//!   exceptions: entries with an `extends` parent (step 2: they inherit the parent's behaviour), and `CHANGED` (step 2, where name
+//!   and data disagreed on retail and play cannot tell).
+//! - `name_fallbacks_never_apply_to_retail`: the name rules left for a gun that leaves its key out are never used by retail.
 //!
 //! Left out: name rules outside play. The Arms screen's swap rule for a gun with no `Mount Type` (`crew_arms::fitting::family`,
 //! checked below to be unused by retail, which writes the key on every gun) and the dev smokes' gun filters (`smoke/`).
-
-use std::collections::BTreeSet;
 
 use bevy::prelude::Vec3;
 use serde_json::{Map, Value};
@@ -58,8 +57,9 @@ fn tables() -> Option<Vec<Tables>> {
 
 /// The library the engine builds from `t` (no ship classes).
 fn library(t: &Tables) -> Library {
-    let guns = t.guns.iter().map(|(n, v)| (n.clone(), gun_from_value(n, v.clone()).unwrap_or_else(|e| panic!("{}: {e}", t.label)))).collect();
+    let mut guns = t.guns.iter().map(|(n, v)| (n.clone(), gun_from_value(n, v.clone()).unwrap_or_else(|e| panic!("{}: {e}", t.label)))).collect();
     let bullets = t.bullets.iter().map(|(n, v)| (n.clone(), bullet_from_value(n, v.clone()).unwrap_or_else(|e| panic!("{}: {e}", t.label)))).collect();
+    crate::data::link_bullets(&mut guns, &bullets);
     Library { classes: vec![], guns, bullets, names: default(), clips: default() }
 }
 
@@ -82,8 +82,9 @@ struct GunBehaviour {
     mine_callout: bool,
     /// The mine-laying routine fires it (its bullet's payload is a mine).
     lays_mines: bool,
-    /// The lob cursor and marker art of its bank.
-    lob_cursor: Option<LobKind>,
+    /// The lob cursor and marker art of its bank (with a firing solution, then without).
+    lob_cursor: Option<[String; 2]>,
+    lob_marker: Option<[String; 2]>,
     /// A click on its bank's icon fires it once.
     bank_click_fires: bool,
     /// Panic fire fires it.
@@ -131,12 +132,13 @@ fn live_gun(lib: &Library, name: &str) -> GunBehaviour {
         torpedo_launcher: g.torpedo_launcher,
         cloak_fire: g.cloak_fire,
         torpedo: g.bullet_torpedo,
-        mine_callout: g.bullet_family.is_mine(),
+        mine_callout: g.bullet_mine,
         lays_mines,
-        lob_cursor: lob_kind(g.bullet_family),
+        lob_cursor: g.lob_cursor.clone(),
+        lob_marker: g.lob_marker.clone(),
         bank_click_fires: gunnery::bank_click_fires(g, indirect, lays_mines),
         panic_fires: gunnery::panic_fires(g, lays_mines),
-        icon: gun_icon(name),
+        icon: gun_icon(lib, name),
     }
 }
 
@@ -210,15 +212,21 @@ mod frozen {
             torpedo: torpedo(bullet),
             mine_callout: is_mine(bullet),
             lays_mines,
-            lob_cursor: match family(bullet) {
-                "GravCharge" => Some(LobKind::GravCharge),
-                "NovaMortar" => Some(LobKind::NovaMortar),
-                "StarMortar" => Some(LobKind::StarMortar),
-                _ => None,
-            },
+            lob_cursor: lob_art(bullet).map(|(c, _)| [format!("Cursor_PrimaryShip_SetLobTarget_{c}"), format!("Cursor_PrimaryShip_SetLobTarget_{c}_HAS_NO_FIRING_SOLUTION")]),
+            lob_marker: lob_art(bullet).map(|(_, m)| [format!("LOBTARGET_{m}.glb"), format!("LOBTARGET_{m}_HAS_NO_FIRING_SOLUTION.glb")]),
             bank_click_fires: !indirect(name) && !point_defense && !lays_mines,
             panic_fires: lob.is_none() && !point_defense && !lays_mines,
             icon: icon(name),
+        }
+    }
+
+    /// The lob cursor and marker art a bullet's family has.
+    fn lob_art(bullet: &str) -> Option<(&'static str, &'static str)> {
+        match family(bullet) {
+            "GravCharge" => Some(("GravCharge", "GRAVCHARGE")),
+            "NovaMortar" => Some(("NovaMortar", "NOVAMORTAR")),
+            "StarMortar" => Some(("StarMortar", "STARMORTAR")),
+            _ => None,
         }
     }
 
@@ -280,6 +288,25 @@ mod frozen {
     }
 }
 
+/// Retail guns whose resolved behaviour step 2 changed on purpose, where the name and the data disagreed. The island volcano's gun
+/// lobs (`Is Lobbing Gun`) under a name of no lobbing family: it is now indirect, so a bank of it would arm instead of firing on a
+/// click, with the star mortar's cursor and marker (its bullet is a blast). Play cannot tell: only island classes mount it (checked
+/// below), and an island tower reads `Is Lobbing Gun` the same way as before.
+const CHANGED: &[&str] = &["Gun_Volcano"];
+
+/// The ship classes of the import that mount gun `gun`.
+fn mounted_by(gun: &str) -> Vec<String> {
+    let ships = crate::assets_dir().join("ships");
+    let mut out = vec![];
+    for dir in std::fs::read_dir(ships).unwrap().flatten() {
+        let Some(ship) = try_json(&dir.path().join("ship.json")) else { continue };
+        if ship["guns"].as_object().is_some_and(|g| g.values().any(|m| m["gun"] == gun)) {
+            out.push(dir.file_name().to_string_lossy().into_owned());
+        }
+    }
+    out
+}
+
 #[test]
 #[ignore = "needs imported assets"]
 fn resolved_behaviour_is_unchanged() {
@@ -291,7 +318,14 @@ fn resolved_behaviour_is_unchanged() {
     for t in &all {
         let lib = library(t);
         for (name, g) in &t.guns {
-            let (live, frozen) = (live_gun(&lib, name), frozen::gun(name, g, &t.bullets));
+            let (live, mut frozen) = (live_gun(&lib, name), frozen::gun(name, g, &t.bullets));
+            if t.label == "retail" && CHANGED.contains(&name.as_str()) {
+                assert!(live.lob.is_some() && live.indirect && !frozen.indirect && !live.bank_click_fires, "{name}: {live:?}");
+                let by = mounted_by(name);
+                assert!(!by.is_empty() && by.iter().all(|c| c.starts_with("Island_")), "{name} is mounted by {by:?}");
+                (frozen.indirect, frozen.bank_click_fires, frozen.lob_cursor, frozen.lob_marker) =
+                    (live.indirect, live.bank_click_fires, live.lob_cursor.clone(), live.lob_marker.clone());
+            }
             if live != frozen {
                 differ.push(format!("{}: gun {name}\n  now    {live:?}\n  before {frozen:?}", t.label));
             }
@@ -306,97 +340,16 @@ fn resolved_behaviour_is_unchanged() {
     assert!(differ.is_empty(), "{} weapon(s) behave differently:\n{}", differ.len(), differ.join("\n"));
 }
 
-/// A rule where the name decides and a data key could: (rule id, what the name says, what the data says).
-type Check = (&'static str, bool, bool);
-
-/// The name rules of a gun next to the data keys that could replace them.
-fn gun_checks(lib: &Library, name: &str) -> Vec<Check> {
-    let g = &lib.guns[name];
-    let b = &lib.bullets[&g.bullet];
-    let lays_mines = matches!(b.payload, Payload::Mine { .. });
-    let grappling = g.secondary.as_ref().and_then(|s| lib.bullets.get(s)).is_some();
-    vec![
-        // The player's arm-then-click flow and an island tower's use of the gun (name) against `Is Lobbing Gun` or a mine bullet.
-        ("indirect-vs-lob-or-mine", is_indirect(lib, name), g.lob.is_some() || lays_mines),
-        // Grappling (name) against a second bullet (`BulletTypeName_Secondary`, the grappling harpoon).
-        ("harpoon-vs-secondary", crate::boarding::fires_harpoon(lib, name), grappling),
-        // Level launch, torpedo lead and the "torpedoes away" callout (bullet name prefix) against the bullet's `physics` block.
-        ("torpedo-vs-physics", g.bullet_torpedo, b.physics.is_some()),
-        // The same against `Is TorpedoLauncher Gun`.
-        ("torpedo-vs-launcher", g.bullet_torpedo, g.torpedo_launcher),
-        // The crew's silence on firing (bullet name) against the bullet's `mine` block.
-        ("mine-callout-vs-mine", g.bullet_family.is_mine(), lays_mines),
-        // A lob cursor (bullet name) against `Is Lobbing Gun`.
-        ("lob-cursor-vs-lob", lob_kind(g.bullet_family).is_some(), g.lob.is_some()),
-    ]
-}
-
-/// The name rules of a bullet next to the data keys that could replace them.
-fn bullet_checks(lib: &Library, name: &str, raw: &Value) -> Vec<Check> {
-    let b = &lib.bullets[name];
-    let kind = raw["kind"].as_str().unwrap_or("");
-    // The `kind` each name family stands for (None: the family says nothing about the kind).
-    let named_kind = match b.family {
-        GunFamily::Torpedo => Some("Torpedo"),
-        GunFamily::StarMine | GunFamily::Mine => Some("Mine"),
-        GunFamily::NovaMortar => Some("NovaMortar"),
-        GunFamily::StarMortar | GunFamily::Mortar => Some("StarMortar"),
-        GunFamily::GravCharge => Some("GravCharge"),
-        GunFamily::EnergyNet => Some("EnergyNet"),
-        GunFamily::Harpoon => None,
-        _ => Some("Bullet"),
-    };
-    vec![
-        // Point defence, the lifetime-end burst and currents (name prefix) against the `physics` block.
-        ("torpedo-vs-physics", b.torpedo, b.physics.is_some()),
-        // The same against `kind` `Torpedo`.
-        ("torpedo-vs-kind", b.torpedo, kind == "Torpedo"),
-        // A mine name against the `mine` block.
-        ("mine-name-vs-mine", b.family.is_mine(), matches!(b.payload, Payload::Mine { .. })),
-        // The name's family against `kind` (a gun's lob cursor and mine callout read its bullet's name family).
-        ("family-vs-kind", true, named_kind.is_none_or(|k| k == kind)),
-    ]
-}
-
-/// Where name and data disagree on retail (entry, rule id). Step 2 starts from this list: a rule with no entry here can read its data
-/// key at once; each entry here needs a key of its own whose default is the name rule.
-const KNOWN_DISAGREEMENTS: &[(&str, &str)] = &[
-    // An island's lobbing gun: no name rule makes it indirect or gives it a lob cursor (islands read `Is Lobbing Gun` as well).
-    ("Gun_Volcano", "indirect-vs-lob-or-mine"),
-    ("Gun_Volcano", "lob-cursor-vs-lob"),
-    // `kind` StarMortar (a blast) under names of no family or of the Nova family (the Volcano's lob cursor reads Bullet_Magma's).
-    ("Bullet_DarkMatterExplosion", "family-vs-kind"),
-    ("Bullet_Magma", "family-vs-kind"),
-    ("Bullet_NovaMortar_Secondary", "family-vs-kind"),
-];
-
 #[test]
 #[ignore = "needs imported assets"]
-fn name_rules_against_data_keys() {
+fn name_fallbacks_never_apply_to_retail() {
     let Some(all) = tables() else {
         eprintln!("skipped: no imported data/weapons");
         return;
     };
-    let mut found: Vec<BTreeSet<(String, &str)>> = vec![];
-    for t in &all {
-        let lib = library(t);
-        let guns = t.guns.keys().flat_map(|n| gun_checks(&lib, n).into_iter().map(move |c| (n, c)));
-        let bullets = t.bullets.iter().flat_map(|(n, v)| bullet_checks(&lib, n, v).into_iter().map(move |c| (n, c)));
-        let differ: BTreeSet<(String, &str)> = guns.chain(bullets).filter(|(_, (_, name, data))| name != data).map(|(n, (id, ..))| (n.clone(), id)).collect();
-        for (n, id) in &differ {
-            eprintln!("{}: {n} {id}", t.label);
-        }
-        found.push(differ);
-    }
-    // Keys a gun may leave out, the name then deciding: `Can Be Fired While Cloaked` (true for a torpedo or the gattling's bullet)
-    // and `Mount Type` (the Arms screen swaps by name). Every retail gun writes both, so on retail these name rules never apply.
+    // Keys a gun may leave out, the name then deciding: `Can Be Fired While Cloaked` (true for a torpedo-named or the gattling's
+    // bullet) and `Mount Type` (the Arms screen swaps by name). Every retail gun writes both, so on retail these name rules never apply.
     let by_name: Vec<_> =
         (all[0].guns.iter()).flat_map(|(n, g)| ["Can Be Fired While Cloaked", "Mount Type"].into_iter().filter(|k| g.get(k).is_none()).map(move |k| (n, k))).collect();
     assert!(by_name.is_empty(), "retail guns without the key, the name deciding: {by_name:?}");
-    let known: BTreeSet<(String, &str)> = KNOWN_DISAGREEMENTS.iter().map(|(n, id)| (n.to_string(), *id)).collect();
-    assert_eq!(found[0], known, "retail: name and data disagree elsewhere than the known places (update KNOWN_DISAGREEMENTS and the step 2 list in #257)");
-    for (t, differ) in all.iter().zip(&found).skip(1) {
-        let new: Vec<_> = differ.difference(&known).collect();
-        assert!(new.is_empty(), "{}: a mod weapon's name and data disagree: {new:?}", t.label);
-    }
 }
