@@ -60,10 +60,10 @@ pub fn turn_factor(c: &Class, h: &Health) -> f32 {
     1.0 - loss(c, h, |s| s.turn)
 }
 
-/// An indirect gun: the player arms its bank and clicks the sea to fire it, and an island tower lobs it at its target. A gun that lobs
-/// (`Is Lobbing Gun`) or lays mines (its bullet's payload is a mine).
+/// An indirect gun: the player arms its bank and clicks the sea to fire it, and an island tower lobs it at its target
+/// (`GunDef::indirect`: it lobs or lays mines).
 pub fn is_indirect(lib: &Library, gun: &str) -> bool {
-    lib.guns.get(gun).is_some_and(|g| g.lob.is_some() || g.bullet_mine)
+    lib.guns.get(gun).is_some_and(|g| g.indirect)
 }
 
 /// The armed lob bank's aim under the mouse (docs/re/gunnery.md "Lob targeting cursor"); None when not armed or no ground point.

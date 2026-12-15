@@ -23,8 +23,8 @@ pub use ships::{
 pub(crate) use ships::{hit_layers, mount_rotation, ship_models};
 pub(crate) use weapons::lenient;
 pub use weapons::{
-    BULLET_KEYS, BULLETS, ENTRY_EXTENDS, GUN_FILLS, GUNS, GunMount, bullet_from_value, default_display_name, default_icon, default_lob_art, extend_entries, gun_from_value,
-    gun_mount, is_fixed_mount, link_bullets, mount_class, normal_mount_type, resolve_entries, try_load_weapons,
+    BULLET_KEYS, BULLETS, ENTRY_EXTENDS, GUN_FILLS, GUNS, GunMount, bullet_from_entry, bullet_from_value, default_display_name, default_icon, default_lob_art, extend_entries,
+    gun_from_entry, gun_from_value, gun_mount, is_fixed_mount, link_bullets, mount_class, normal_mount_type, resolve_entries, rule_names, try_load_weapons,
 };
 
 /// The JSON schemas of the files a modder writes, by file name (`ship.schema.json`, ...): `ship.json`, `guns.json`, `bullets.json`,
@@ -297,8 +297,15 @@ pub struct GunDef {
     /// `bullet` is a torpedo (`BulletDef::torpedo`): its shells launch level and lead their target, and the crew calls "torpedoes
     /// away". Read from the bullet table at load (`try_load_weapons`); false for a gun read on its own (`gun_from_value`).
     pub bullet_torpedo: bool,
-    /// `bullet` lays mines (its payload is a `Payload::Mine`): the crew says nothing when it fires. Read like `bullet_torpedo`.
+    /// `bullet` is a mine (`BulletDef::mine`): the crew says nothing when it fires. Read like `bullet_torpedo`.
     pub bullet_mine: bool,
+    /// Indirect: the player arms its bank and clicks the sea to fire it, an island tower lobs it. `Is Lobbing Gun`, or for a gun
+    /// without the key its name (or its root's, an `extends` variant's) is a mortar, mine or gravity charge (PROVISIONAL name rule);
+    /// and any gun whose bullet lays mines (`link_bullets`).
+    pub indirect: bool,
+    /// A harpoon gun, which grapples: it has a `BulletTypeName_Secondary` (the grappling harpoon), or for a gun without the key its
+    /// name (or its root's) says Harpoon (PROVISIONAL name rule).
+    pub grapple: bool,
     /// Not retail: the HUD and Arms-screen icon, a `hud.hdt` sprite name (key `icon`; default from the gun's name, an `extends`
     /// child's from its parent).
     pub icon: String,
@@ -306,7 +313,7 @@ pub struct GunDef {
     pub display_name: String,
     /// Not retail: the armed bank's cursor over the sea, with and without a firing solution (key `lob_cursor`, two `hud.hdt` sprite
     /// names). Default from the gun's bullet (`try_load_weapons`): the retail cursors of a gravity charge, a Nova mortar or a blast;
-    /// None for any other bullet (no lob cursor is drawn).
+    /// for a bullet with none of these payloads, its name's (`BulletDef::lob_art`); None otherwise (no lob cursor is drawn).
     pub lob_cursor: Option<[String; 2]>,
     /// Not retail: the armed bank's marker on the sea, with and without a firing solution (key `lob_marker`, two model names).
     /// Default like `lob_cursor`.
@@ -431,9 +438,16 @@ pub struct BulletDef {
     pub decal: Option<u8>,
     /// Energy net: a hit slows the ship for `duration` seconds, thrust and top speed x (1 - `dissipated`); nets stack.
     pub net: Option<(f32, f32)>,
-    /// A torpedo: the bullet has a `physics` block (guided flight). Point defence shoots at it, currents push it, it goes off at its
-    /// lifetime's end and its hits are logged.
+    /// A torpedo: the bullet has a `physics` block (guided flight), or for a bullet without one its name (or its root's, an `extends`
+    /// variant's) starts with `Bullet_Torpedo` (PROVISIONAL name rule). Point defence shoots at it, currents push it, it goes off at
+    /// its lifetime's end and its hits are logged.
     pub torpedo: bool,
+    /// A mine: its payload is a mine, or for a bullet without a `mine` block its name (or its root's) says Mine (PROVISIONAL name
+    /// rule). The crew says nothing when a gun fires it.
+    pub mine: bool,
+    /// The default lob cursor and marker of a gun that fires it (`default_lob_art` of its payload, else what a gravity charge, Nova
+    /// or star mortar name gives); with and without a firing solution each.
+    pub lob_art: Option<([String; 2], [String; 2])>,
 }
 #[derive(Clone)]
 pub struct Mount {
@@ -842,6 +856,8 @@ mod legacy {
             secondary: g["BulletTypeName_Secondary"].as_str().filter(|b| *b != "NoBulletType").map(String::from),
             bullet_torpedo: false,
             bullet_mine: false,
+            indirect: g["Is Lobbing Gun"].as_bool().unwrap_or_else(|| !name.contains("Harpoon") && ["GravCharge", "Mortar", "Mine"].iter().any(|n| name.contains(n))),
+            grapple: g["BulletTypeName_Secondary"].as_str().map_or(name.contains("Harpoon"), |b| b != "NoBulletType"),
             icon: g["icon"].as_str().map_or_else(|| weapons::default_icon(name), String::from),
             display_name: g["display_name"].as_str().map_or_else(|| weapons::default_display_name(name), String::from),
             lob_cursor: pair(&g["lob_cursor"]),
@@ -867,7 +883,41 @@ mod legacy {
         }
     }
 
-    pub fn bullet_def(b: &Value) -> BulletDef {
+    /// `name` gives the name-rule defaults (torpedo, mine, lob art) of a bullet without the data key.
+    pub fn bullet_def(name: &str, b: &Value) -> BulletDef {
+        let mut def = bullet_def_keys(b);
+        def.torpedo |= name.starts_with("Bullet_Torpedo");
+        const ORDER: [&str; 14] = [
+            "Harpoon",
+            "GravCharge",
+            "EnergyNet",
+            "Gattling",
+            "ArcturianFire",
+            "NovaMortar",
+            "StarMortar",
+            "StarMine",
+            "Torpedo",
+            "Lancer",
+            "Plasma",
+            "Carronade",
+            "Mortar",
+            "Mine",
+        ];
+        let family = ORDER.into_iter().find(|n| name.contains(n));
+        def.mine |= matches!(family, Some("StarMine" | "Mine"));
+        def.lob_art = crate::data::default_lob_art(&def.payload);
+        if def.lob_art.is_none() {
+            def.lob_art = crate::data::default_lob_art(&match family.unwrap_or_default() {
+                "GravCharge" => Payload::Grav { radius: 0.0, duration: 0.0, magnitude: 0.0 },
+                "NovaMortar" => Payload::Nova,
+                "StarMortar" => Payload::Blast { radius: 0.0, duration: 0.0 },
+                _ => Payload::Shell,
+            });
+        }
+        def
+    }
+
+    fn bullet_def_keys(b: &Value) -> BulletDef {
         let physics = b["physics"].as_object().map(|p| {
             let get = |key: &str| p[key].as_f64().unwrap_or(f64::NAN) as f32;
             let physics = Physics {
@@ -899,6 +949,8 @@ mod legacy {
                 .map(|(m, v)| (m.clone(), v.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect()))
                 .collect(),
             torpedo: physics.is_some(),
+            mine: b["mine"].is_object(),
+            lob_art: None,
             net: b["net"].as_object().map(|n| (n["duration"].as_f64().unwrap_or(0.0) as f32, n["dissipated"].as_f64().unwrap_or(0.0) as f32)),
             hit_fx: b["hit_fx"].as_str().map(String::from),
             bullet_fx: b["bullet_fx"].as_str().map(String::from),
@@ -939,7 +991,7 @@ mod weapons_equivalence {
             assert_eq!(weapons::gun_from_value(name, g.clone()).unwrap_or_else(|e| panic!("{what}: {e}")), old, "{what}: gun {name}");
         }
         for (name, b) in bullets {
-            let old = legacy::bullet_def(b);
+            let old = legacy::bullet_def(name, b);
             assert_eq!(weapons::bullet_from_value(name, b.clone()).unwrap_or_else(|e| panic!("{what}: {e}")), old, "{what}: bullet {name}");
         }
     }

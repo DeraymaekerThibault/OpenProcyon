@@ -213,9 +213,9 @@ showed before (#257), `icon` (a HUD sprite; default from the gun's name), `displ
 without `Gun_`), `lob_cursor` (two HUD sprites) and `lob_marker` (two models; both default from the gun's bullet). A gun or bullet
 entry may also carry the merge keys `extends` (another entry of the same file, laid under this one when the merged table is read),
 `set` and `unset`; they are dropped before the entry is read, like a file's (an optional addition to format 1: without them nothing
-changes). An entry that `extends` another gets that entry's behaviour, whatever its own name: every behaviour comes from keys, and
-the one name-given key a variant would not otherwise inherit, `icon`, is written into it from the parent where its own name would
-give another (as for a ship class's `kind`).
+changes). Behaviour comes from keys; for an entry with no parent that leaves a key out, the default is the name rule of before
+(PROVISIONAL, `docs/modding.md` "A new weapon"). An entry that `extends` another gets that entry's behaviour, whatever its own name:
+its name-rule defaults (and its `icon`) come from the name at the root of its chain, never its own; its `display_name` stays its own.
 
 | Key | Source | Type | Required | Default when missing |
 |---|---|---|---|---|
@@ -275,7 +275,7 @@ game would use instead, not as a value to rely on.
 | `weapon_panel` | the weapon-panel slot nearest the gun on the generated outline | a gun's `bank` |
 | `ship_id` | the ship's id (its folder name): the shown name made from it, the HUD icon art named after it, cloaking only for an id containing `Submersible` | `display_name`, `icon`, `cloakable` |
 | `bullet` | the gun's own bullet (`BulletTypeName_Primary`): `true` for a bullet named like the retail torpedo (`Bullet_Torpedo...`) or `Bullet_Gattling`; the retail lob cursor and marker of its payload (a gravity charge's, a Nova mortar's, a star mortar's for any other `blast`; none otherwise) | `guns.json` `Can Be Fired While Cloaked`, `lob_cursor`, `lob_marker` |
-| `gun_name` | the gun's name (its key in `guns.json`): the icon of the weapon it names (sized by `Heavy` / `Light` and `Dual`), the shown name without `Gun_`; an entry that `extends` another gets that entry's icon | `guns.json` `icon`, `display_name` |
+| `gun_name` | the gun's name (its key in `guns.json`): the icon of the weapon it names (sized by `Heavy` / `Light` and `Dual`), the shown name without `Gun_`; an entry that `extends` another takes the icon from the name at the root of its chain | `guns.json` `icon`, `display_name` |
 
 ## Fields that name another thing
 

@@ -82,10 +82,10 @@ pub(super) fn in_range(lib: &Library, boarder: &Body, target: &Body, target_poin
         target_points.iter().any(|p| boarder.0.translation.distance(target.0.transform_point(*p)) - rb < BASE_RANGE) && vb.length() < BASE_SPEED
     }
 }
-/// Whether gun `gun` is a harpoon gun, which grapples: it has a second bullet (`BulletTypeName_Secondary`, the grappling harpoon
-/// that carries the line). Every retail gun with one is a harpoon gun, and every harpoon gun has one.
+/// Whether gun `gun` is a harpoon gun, which grapples (`GunDef::grapple`: it has a second bullet, the grappling harpoon that carries
+/// the line). Every retail gun with one is a harpoon gun, and every harpoon gun has one.
 pub(crate) fn fires_harpoon(lib: &Library, gun: &str) -> bool {
-    lib.guns.get(gun).is_some_and(|g| g.secondary.is_some())
+    lib.guns.get(gun).is_some_and(|g| g.grapple)
 }
 /// The ship's live harpoon mounts (a gun whose section still stands) with the gun fitted there.
 fn harpoons<'a>(lib: &'a Library, ship: &Ship, health: &'a Health, guns: Option<&'a crate::combat::GunStates>) -> impl Iterator<Item = (&'a crate::data::Mount, &'a str)> {

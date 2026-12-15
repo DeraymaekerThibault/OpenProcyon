@@ -438,6 +438,8 @@ fn gun(h: &mut H, g: &GunDef) {
         secondary,
         bullet_torpedo,
         bullet_mine,
+        indirect,
+        grapple,
         base,
         barrel,
         pivot,
@@ -459,7 +461,7 @@ fn gun(h: &mut H, g: &GunDef) {
     h.opt(mount_type, |h, s| h.s(s));
     h.opt(points, |h, p| h.u(u64::from(*p)));
     h.opt(exclusion, |h, s| h.s(s));
-    [*point_defense, *torpedo_launcher, *dev_per_shot, *gravity, *bullet_torpedo, *bullet_mine, *cloak_fire].into_iter().for_each(|b| h.b(b));
+    [*point_defense, *torpedo_launcher, *dev_per_shot, *gravity, *bullet_torpedo, *bullet_mine, *indirect, *grapple, *cloak_fire].into_iter().for_each(|b| h.b(b));
     h.f(*muzzle);
     h.f(*reload);
     h.u(u64::from(*burst));
@@ -491,6 +493,9 @@ fn bullet(h: &mut H, b: &BulletDef) {
         payload,
         net,
         torpedo,
+        mine,
+        // Looks: the default lob art of a gun that fires it.
+        lob_art: _,
         // Looks: the model, effects, sounds and scars.
         glb: _,
         impact_snd: _,
@@ -524,6 +529,7 @@ fn bullet(h: &mut H, b: &BulletDef) {
     }
     h.opt(net, |h, (d, x)| [*d, *x].into_iter().for_each(|v| h.f(v)));
     h.b(*torpedo);
+    h.b(*mine);
 }
 
 #[cfg(test)]
