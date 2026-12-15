@@ -38,13 +38,16 @@ pub fn open_fire(mut commands: Commands, loading: Option<Res<crate::loading::Loa
     }
 }
 
-/// The gun `--try-weapon` names, if the flag is given; an error when it has no gun after it or comes with a map (the battle is the
-/// test arena's).
+/// The flags that start something else than the test arena (a map, a menu screen, a network game) or put ships beside the human's
+/// where the targets sit: `--try-weapon` refuses them.
+const REFUSED: [&str; 9] = ["--map", "--mission", "--lobby", "--menu", "--host", "--join", "--join-code", "--invite", "--allies"];
+
+/// The gun `--try-weapon` names, if the flag is given; an error when it has no gun after it or comes with a flag of `REFUSED`.
 pub fn from_args(args: &[String]) -> Result<Option<String>, String> {
     let Some(i) = args.iter().position(|a| a == FLAG) else { return Ok(None) };
     let gun = args.get(i + 1).filter(|g| !g.starts_with("--")).ok_or_else(|| format!("{FLAG} takes a gun id (a key of data/weapons/guns.json)"))?;
-    if let Some(map) = args.iter().find(|a| *a == "--map" || *a == "--mission" || *a == "--lobby") {
-        return Err(format!("{FLAG} plays on its own test arena: leave out {map}"));
+    if let Some(other) = args.iter().find(|a| REFUSED.contains(&a.as_str())) {
+        return Err(format!("{FLAG} plays on its own test arena: leave out {other}"));
     }
     Ok(Some(gun.clone()))
 }
@@ -92,7 +95,7 @@ mod tests {
         assert_eq!(from_args(&args(&["game", "--mod", "m", "--try-weapon", "Gun_A", "--ship", "S"])), Ok(Some("Gun_A".into())));
         assert!(from_args(&args(&["game", "--try-weapon"])).is_err_and(|e| e.contains("takes a gun id")));
         assert!(from_args(&args(&["game", "--try-weapon", "--ship", "S"])).is_err(), "a flag is no gun id");
-        for map in ["--map", "--mission", "--lobby"] {
+        for map in REFUSED {
             assert!(from_args(&args(&["game", "--try-weapon", "Gun_A", map, "1"])).is_err_and(|e| e.contains(map)), "{map}");
         }
     }

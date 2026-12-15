@@ -135,6 +135,9 @@ Play:
   --menu <name>               open the front end at the screen <name> (skirmish, games, create-network, ...)
   --mod <folder>              load a mod folder over the assets (repeatable, later ones win)
   --only-mod                  with --mod: load only the --mod folders, not the installed mods
+  --try-weapon <gun id>       start a test battle to try one gun (takes --mod): the gun on every mount of the human's ship (--ship,
+                                 else Ship_Navy_Cutter), a target that never fires back (--enemies), which the ship opens fire on
+                                 (auto fire on); an unknown gun, ship or target: the message and exit 2
   --lobby <spec>              set the skirmish lobby up from <spec> (map=<id>;points=N;limit=N;seed=N;slots=human,2*computer)
                                  and launch; leaving the battle (the summary's continue arrow, F10) then exits the process instead of
                                  opening the main menu, so a tool that started the game sees it end
@@ -145,9 +148,6 @@ Mod authoring (no window, no assets needed unless said):
   --check-mission <map id|all>   check the mission rules of a map (needs assets; takes --mod)
   --dump-schemas <folder>        write the JSON Schemas of ship, guns, bullets, crew nodes, lights, mod, map, mission, script, media, collision and docks files
   --dump-rule-schema [file]      write the mission rule schema (stdout without a file)
-  --try-weapon <gun id>          start a test battle to try one gun (needs assets; takes --mod): the gun on every mount of the
-                                 human's ship (--ship, else Ship_Navy_Cutter), a target that does not fire back (--enemies), which
-                                 the ship opens fire on (auto fire on); an unknown gun, ship or target: the message and exit 2
   --scenery-collision <model.glb> [file]  write the data/collision.json entry a scenery model collides with (stdout
                                  without a file), to store under the scenery's type in a mod's data/collision.json
   --rule-trace, --why <rule>     while a mission plays, log why rules have not fired
