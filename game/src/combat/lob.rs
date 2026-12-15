@@ -121,6 +121,10 @@ impl GravWell {
 
 /// What a Nova mortar splits into at the top of its arc (`split_nova`).
 pub(super) const NOVA_SECONDARY: &str = "Bullet_NovaMortar_Secondary";
+/// The flash where a Nova mortar splits.
+pub(super) const NOVA_FLASH: &str = "Lancer_Muzzle_Flash";
+/// The sound of a Nova mortar splitting, once per split: name, volume, max distance.
+pub(super) const NOVA_SOUND: (&str, f32, f32) = ("Weapon_Novamortar_Detonate", 1.0, 900.0);
 
 pub fn detonate(
     mut commands: Commands,

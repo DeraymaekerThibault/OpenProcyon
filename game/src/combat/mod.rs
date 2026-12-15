@@ -24,6 +24,8 @@ mod shells;
 mod status;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod weapon_rules_tests;
 
 pub use asteroid::*;
 pub use damage::*;
