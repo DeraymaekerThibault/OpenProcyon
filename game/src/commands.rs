@@ -974,7 +974,7 @@ pub fn recorded_setup(args: &[String]) -> Option<crate::menu::SkirmishSetup> {
 
 /// Whether these scenario arguments set up a battle by themselves.
 fn sets_up_battle(args: &[String]) -> bool {
-    args.iter().any(|a| matches!(a.as_str(), "--map" | "--lobby" | "--mission"))
+    args.iter().any(|a| matches!(a.as_str(), "--map" | "--lobby" | "--mission" | "--try-weapon"))
 }
 
 /// Most frames a recording may hold (about six hours at 240 frames a second): a damaged file cannot ask for unbounded memory.

@@ -261,9 +261,12 @@ pub(super) fn apply(
     mut commands: Commands,
     assets: Res<AssetServer>,
     lib: Res<Library>,
-    mut ships: Query<(Entity, &mut crate::Ship, &crate::combat::Health, &CrewArms, &mut crate::combat::GunStates, &mut crate::boarding::Boardable), Changed<CrewArms>>,
+    mut ships: Query<
+        (Entity, &mut crate::Ship, &crate::combat::Health, &CrewArms, &mut crate::combat::GunStates, &mut crate::boarding::Boardable, Option<&crate::scenario::try_weapon::TryGun>),
+        Changed<CrewArms>,
+    >,
 ) {
-    for (e, mut ship, health, record, mut guns, mut boarding) in &mut ships {
+    for (e, mut ship, health, record, mut guns, mut boarding, tried) in &mut ships {
         if health.destroyed {
             continue;
         }
@@ -286,7 +289,8 @@ pub(super) fn apply(
         };
         commands.entity(e).insert((crate::environment::ScanFactor(scan), posts));
         for (i, mount) in class.mounts.iter().enumerate() {
-            let gun = record.banks.get(&mount.bank).filter(|g| bank_compatible(&lib, class, mount.bank, g)).unwrap_or(&mount.gun);
+            // A try-weapon battle's gun goes on every mount, whatever its mount type (`scenario::try_weapon`).
+            let gun = tried.map(|t| &t.0).or_else(|| record.banks.get(&mount.bank).filter(|g| bank_compatible(&lib, class, mount.bank, g))).unwrap_or(&mount.gun);
             if guns.gun(i) != gun {
                 guns.replace(&mut commands, &assets, &lib, e, mount, i, gun);
             }
