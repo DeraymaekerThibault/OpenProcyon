@@ -1101,9 +1101,12 @@ mod weapons_equivalence {
         for (name, b) in bullets {
             let old = legacy::bullet_def(name, b);
             let mut new = weapons::bullet_from_value(name, b.clone()).unwrap_or_else(|e| panic!("{what}: {e}"));
-            // `cluster` is a key only the typed reader knows (#257).
+            // `cluster` and `detonate` are keys only the typed reader knows (#257).
             if b.get("cluster").is_some() {
                 new.cluster = old.cluster.clone();
+            }
+            if b.get("detonate").is_some() {
+                new.detonate = old.detonate;
             }
             assert_eq!(new, old, "{what}: bullet {name}");
         }

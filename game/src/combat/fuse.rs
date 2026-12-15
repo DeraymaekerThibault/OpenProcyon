@@ -35,7 +35,9 @@ pub(super) fn live(s: &Shell, bd: &BulletDef) -> bool {
 #[derive(Resource, Default, Debug, Clone, PartialEq)]
 pub struct FusedBanks(pub Vec<usize>);
 
-pub(super) fn fused_banks(mut banks: ResMut<FusedBanks>, lib: Res<Library>, me: Query<Entity, With<crate::PlayerShip>>, shells: Query<(&Shell, &Fuse)>) {
+/// Before the HUD's click reads it (`panels::hud_input`); a shell already spent (queued for removal) no longer counts, so its bank's
+/// icon goes back to its usual click at once.
+pub fn fused_banks(mut banks: ResMut<FusedBanks>, lib: Res<Library>, me: Query<Entity, With<crate::PlayerShip>>, shells: Query<(&Shell, &Fuse), Without<crate::battle::Removed>>) {
     let mut list: Vec<usize> = me
         .single()
         .ok()
@@ -48,7 +50,8 @@ pub(super) fn fused_banks(mut banks: ResMut<FusedBanks>, lib: Res<Library>, me: 
     }
 }
 
-/// The detonation order (`commands::Kind::Detonate`): every fused shell of `ship`'s `bank` goes off in its next step.
+/// The detonation order (`commands::Kind::Detonate`): every fused shell of `ship`'s `bank` goes off in its next step, those the bank
+/// fired after the click and before the order's tick included (the order lands before that tick's guns fire).
 pub fn light(world: &mut World, ship: Entity, bank: usize) {
     let mut q = world.query::<(&Shell, &mut Fuse)>();
     for (s, mut f) in q.iter_mut(world) {

@@ -792,8 +792,9 @@ fn relay_option(
 
 /// `--script detonate --mod <a mod whose heavy or medium cannon shells the player may set off>` (#257, an engine extension): auto fire on and
 /// the nearest enemy targeted (again every 5 s), and half a second after a bank of the player's ship first has a shell in flight to
-/// set off, a click on its icon (`Kind::Detonate`, through the order path). PASS once the bank has no such shell left (the order went
-/// off on its tick); exit 1 if none was set off within 300 s of game time.
+/// set off, a click on its icon (`Kind::Detonate`, through the order path). PASS once a shell of the ship splits or bursts after the
+/// click (a separation's `Shoot` or a `Detonate` naming it; the mod's bullets do neither on their own before 100 s); exit 1 if no
+/// bank had a shell to set off within 300 s of game time, or nothing went off within 10 s of the click.
 fn detonate(
     cfg: Res<Config>,
     loading: Option<Res<crate::loading::Loading>>,
@@ -802,7 +803,8 @@ fn detonate(
     me: Query<(Entity, &crate::Ship, &Transform), With<crate::PlayerShip>>,
     ships: Query<(Entity, &crate::Ship, &crate::combat::Health, &Transform)>,
     mut orders: crate::commands::Orders,
-    (mut clock, mut seen, mut sent): (Local<f32>, Local<Option<(usize, f32)>>, Local<Option<usize>>),
+    (mut clock, mut seen, mut sent): (Local<f32>, Local<Option<(usize, f32)>>, Local<Option<(usize, f32)>>),
+    (mut split, mut burst): (MessageReader<crate::combat::Shoot>, MessageReader<crate::combat::Detonate>),
     mut exit: MessageWriter<AppExit>,
 ) {
     use crate::commands::Kind;
@@ -822,25 +824,32 @@ fn detonate(
             .min_by(|a, b| a.3.translation.distance_squared(tf.translation).total_cmp(&b.3.translation.distance_squared(tf.translation)));
         orders.send(Kind::Target { ship: e, target: enemy.map(|x| x.0), spot: None });
     }
+    let went_off = split.read().filter(|m| m.shooter == e).count() + burst.read().filter(|m| m.shooter == Some(e)).count() > 0;
     match (*sent, *seen) {
-        (Some(bank), _) if !fused.0.contains(&bank) => {
-            info!("detonate: PASS bank {bank}'s shells were set off");
+        (Some((usize::MAX, _)), _) => {}
+        (Some((bank, _)), _) if went_off => {
+            info!("detonate: PASS bank {bank}'s shell was set off");
             exit.write(AppExit::Success);
-            *sent = Some(usize::MAX);
+            *sent = Some((usize::MAX, 0.0));
+        }
+        (Some((bank, at)), _) if *clock > at + 10.0 => {
+            error!("detonate: bank {bank}'s click set nothing off in 10 s");
+            exit.write(crate::exit::app_exit(1));
+            *sent = Some((usize::MAX, 0.0));
         }
         (Some(_), _) => {}
         (None, None) => *seen = fused.0.first().map(|b| (*b, *clock)),
         (None, Some((bank, at))) if *clock >= at + 0.5 => {
             info!("detonate: bank {bank} has a shell in flight, clicking its icon");
             orders.send(Kind::Detonate { ship: e, bank });
-            *sent = Some(bank);
+            *sent = Some((bank, *clock));
         }
         (None, Some(_)) => {}
     }
     if sent.is_none() && *clock > 300.0 {
         error!("detonate: no bank had a shell to set off in 300 s");
         exit.write(crate::exit::app_exit(1));
-        *sent = Some(usize::MAX);
+        *sent = Some((usize::MAX, 0.0));
     }
 }
 
