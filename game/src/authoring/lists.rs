@@ -217,8 +217,8 @@ mod tests {
         for rel in [
             "models/ui/MARKER.glb",
             "models/weapons/gun_X.glb",
-            "models/debris/MastBroken.glb",
-            "models/scenery/Shell_Layer1.glb",
+            "models/debris/Mast.glb",
+            "models/mymod/Shell_Layer1.glb",
             "models/bases/BaseFortBroken1.glb",
             "models/mymod/Tower.glb",
         ] {
@@ -275,10 +275,13 @@ mod tests {
             let nodes = &doc["nodes"];
             let roots = doc["scenes"][0]["nodes"].as_array().unwrap_or_else(|| panic!("{name}: no scene 0"));
             let mut stack: Vec<u64> = roots.iter().filter_map(Value::as_u64).collect();
-            let mut mesh = false;
+            let (mut mesh, mut seen) = (false, std::collections::HashSet::new());
             while let Some(n) = stack.pop() {
-                mesh |= nodes[n as usize].get("mesh").is_some();
-                stack.extend(nodes[n as usize]["children"].as_array().into_iter().flatten().filter_map(Value::as_u64));
+                let node = nodes.get(n as usize).unwrap_or_else(|| panic!("{name}: node {n} is not there"));
+                if seen.insert(n) {
+                    mesh |= node.get("mesh").is_some();
+                    stack.extend(node["children"].as_array().into_iter().flatten().filter_map(Value::as_u64));
+                }
             }
             assert!(mesh, "{name}: scene 0 draws no mesh");
             super::super::scenery_collision(&bytes).unwrap_or_else(|e| panic!("{name}: {}", e.message));

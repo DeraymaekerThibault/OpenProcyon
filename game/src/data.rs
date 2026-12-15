@@ -188,7 +188,8 @@ impl AssetIndex {
 /// (`models/weapons/`, on a ship's mounts), the pieces that break off a ship or base (`models/debris/`, or `Broken` in the file name:
 /// `BaseProcyonsBrokenDB01`; `combat::damage`), and a part of a gun, shell or effect (`_Layer` in the file name: `gun_*_Layer2`,
 /// `HeavyCarronadeBullet_Layer1`, `Periscope_Layer1`). Everything else qualifies: the islands, rocks, volcanoes, bases and wrecks the
-/// retail maps place, the animals, and a mod's model in a folder of its own. PROVISIONAL: the folders and name parts are the importer's
+/// retail maps place, the animals, and a mod's model in a folder of its own (unless its file name has `_Layer` or `Broken` in it: the
+/// name parts count in every folder). PROVISIONAL: the folders and name parts are the importer's
 /// categories (`tools/models.py`); the original has no such list (#1042).
 pub fn scenery_model(path: &str) -> bool {
     let (folder, file) = (path.strip_prefix("models/").unwrap_or(path), path.rsplit('/').next().unwrap_or(path));
