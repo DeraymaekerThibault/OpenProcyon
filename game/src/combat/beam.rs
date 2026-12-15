@@ -159,6 +159,7 @@ pub(super) fn burn(
                 harmless: false,
                 ricochet: 0.0,
                 mine_scan: Default::default(),
+                split: 0,
             };
             let material = Some(crate::combat::material_key(&lib.classes[victim_ship.class].sections[k].material));
             let scale = difficulty.of(Some((me, ship.side)), Some((se, victim_ship.side)));

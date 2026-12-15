@@ -389,6 +389,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Extension | Gate | Changes | Code |
 |---|---|---|---|
 | Beam guns: charge, then a held beam that burns ships | a `beam` block on a gun in `data/weapons/guns.json` | simulation | `game/src/combat/beam.rs`, `game/src/data.rs`, `game/src/data/weapons.rs` |
+| Cluster bullets: a shell that splits in flight, as often as the data says, into any bullet (the original's only split is the Nova mortar's, which now runs on the same data) | a `cluster` list on a bullet in `data/weapons/bullets.json` | simulation | `game/src/combat/lob.rs`, `game/src/data.rs`, `game/src/data/weapons.rs` |
 | A gun's icon, shown name and lob cursor and marker as keys (without them: from the gun's name and its bullet, as before) | the keys `icon`, `display_name`, `lob_cursor`, `lob_marker` on a gun in `data/weapons/guns.json` | presentation | `game/src/data.rs`, `game/src/data/weapons.rs` |
 | Mission rule extensions (`OP ` Types, `Is Active`, self-completing tasks, `victory`) | the keys in `mission.json` / `script.json` | simulation | `game/src/rules/eval/schema.rs`, `game/src/rules/check.rs` |
 | Mission rules that act on ships and the world (`OP Board Ship`, `OP Abandon Ship`, `OP Teleport`, `OP Spawn Ship`, `OP Follow Group`, `OP Place Mines`, `OP Etherium Current`, the campaign counters) | the `OP ` Types in a rule, and a custom mission's `mines` in `map.json` | simulation | `game/src/boarding.rs`, `game/src/boarding/order.rs`, `game/src/boarding/fight.rs`, `game/src/lifeboats.rs`, `game/src/combat/gunnery.rs`, `game/src/environment.rs`, `game/src/campaign.rs`, `game/src/helm.rs`, `game/src/helm/steer.rs`, `game/src/scenario/spawn.rs`, `game/src/rules/systems.rs`, `game/src/rules/systems/apply.rs`, `game/src/rules/systems/mission_ai.rs` |
@@ -881,6 +882,31 @@ charge `magnitude`, default 40000; a missing number is 0), `mine` (`sight`, `spe
 defence shoots at a mine too, and the gun that fires it lays mines; without it, the crew still says nothing when a bullet whose name
 contains `Mine` is fired), `net` and `kind` (`NovaMortar`, `GravCharge`); read the retail bullets that use them. These name rules
 (PROVISIONAL) apply only to an entry with no parent that leaves the key out, so give the key and the name does not matter.
+
+**Cluster bullets (not retail).** A bullet with a `cluster` list splits in flight: each entry is one separation, which goes off
+once, so a bullet may split several times with different settings (one child per entry gives each child its own). Missing or `[]`:
+no split; a `kind` `NovaMortar` bullet without the key splits as the original's Nova mortar does (one entry: at the top of the arc
+into five `Bullet_NovaMortar_Secondary`, `square` at 0.1 rad), so `"cluster": []` stops a Nova mortar splitting. Each entry:
+`bullet` (required: the children, any bullet, so a child may carry its own `blast`, `net`, gravity well or `cluster`; a bullet that
+splits into itself through its children stops the game at launch), `count` (default 1), `angle` (radians, default 0) and `shape`
+(`square`, the default: the first child straight on, the next four at the corners `angle` off in yaw and pitch, the next four at
+twice that; `fan`: level, evenly from `angle` to one side to `angle` to the other; `ring`: the first straight on, the rest evenly
+round a ring `angle` off), `offset` (how far from the parent each child appears, along its own direction; default 0), `at`
+(`"apex"`, the default: the step the shell starts to fall; `{"time": s}`: once it has flown `s` seconds; `{"distance": d}`: once it
+is within `d` of the point a lobbed shell was aimed at, never for a shell fired straight), `keep_parent` (default `false`: the parent
+is gone; `true`: it flies on and may split again), `effect` and `sound` (default the original's, `Lancer_Muzzle_Flash` and
+`Weapon_Novamortar_Detonate`; `""` for none; the sound plays once per separation, with `sound_volume` 1 and `sound_range` 900 by
+default), `aim` (`path`, the default: on along the parent's path; `down`: straight down at the parent's speed; `target`: in a
+straight line at the firing ship's target, at the parent's speed and with no gravity; `lob`: on a 45-degree arc to the firing
+ship's target, bursting at its height; without a target, or with no arc that reaches it, `target` and `lob` fly on along the path)
+and `manual` (read, not used yet). The children keep the parent's side, firer, ricochet factor and gravity, and (unless they aim at
+the target) its aim point, so lobbed children burst where a lob shell would. A value of the wrong type stops the game at launch with
+an error naming the bullet. Every rule here but the Nova mortar's is the engine's own (PROVISIONAL). A canister shot:
+
+```json
+{"Bullet_Canister": {"extends": "Bullet_CannonBall_Heavy",
+  "cluster": [{"bullet": "Bullet_CannonBall_Light", "count": 7, "shape": "fan", "angle": 0.15, "at": {"time": 0.3}, "sound": ""}]}}
+```
 
 **Mounting and buying.** A ship's `guns.<mount>` has `gun` (a key of the merged `guns.json`); `arc_deg` (the width of the firing arc
 centred on the mount's heading: the engine allows the gun to fire up to half of it to either side; gun arcs are PROVISIONAL);

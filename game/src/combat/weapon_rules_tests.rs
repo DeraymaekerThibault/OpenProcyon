@@ -4,8 +4,8 @@
 //!   of 2026-12 (`frozen`, when a weapon's name decided much of it) computed from the same JSON at test time. No weapon table is
 //!   copied here (hard rule 1): only names and constants the engine already holds; a step that moves a rule to data must keep this
 //!   test passing for retail. Do not edit `frozen` to make a change pass: a retail difference is a behaviour change. The planned
-//!   exceptions: entries with an `extends` parent (step 2: they inherit the parent's behaviour), and `CHANGED` (step 2, where name
-//!   and data disagreed on retail and play cannot tell).
+//!   exceptions: the entries a mod's files write (an `extends` parent's behaviour, step 2; a `cluster`, step 4), and `CHANGED`
+//!   (step 2, where name and data disagreed on retail and play cannot tell).
 //! - `name_fallbacks_never_apply_to_retail`: the name rules left for a gun that leaves its key out are never used by retail.
 //!
 //! Left out: name rules outside play. The Arms screen's swap rule for a gun with no `Mount Type` (`crew_arms::fitting::family`,
@@ -21,6 +21,9 @@ struct Tables {
     label: String,
     guns: Map<String, Value>,
     bullets: Map<String, Value>,
+    /// The entries the mod's files write (none for retail): new behaviour by design (an `extends` parent's, step 2; a `cluster`,
+    /// step 4), so `resolved_behaviour_is_unchanged` leaves them out.
+    own: std::collections::HashSet<String>,
 }
 
 /// A weapons file: None when it does not exist; a file that does not read fails the test (it must not pass as "no assets").
@@ -33,23 +36,25 @@ fn read_file(path: &std::path::Path) -> Option<Value> {
 fn tables() -> Option<Vec<Tables>> {
     let weapons = crate::assets_dir().join("data/weapons");
     let (guns, bullets) = (read_file(&weapons.join("guns.json"))?, read_file(&weapons.join("bullets.json"))?);
-    let read = |label: &str, guns: &Value, bullets: &Value| {
+    let read = |label: &str, guns: &Value, bullets: &Value, own| {
         let (mut guns, mut bullets) = (guns.as_object().unwrap().clone(), bullets.as_object().unwrap().clone());
         assert!(resolve_entries(GUNS, &mut guns).is_empty() && resolve_entries(BULLETS, &mut bullets).is_empty(), "{label}: extends");
-        Tables { label: label.into(), guns, bullets }
+        Tables { label: label.into(), guns, bullets, own }
     };
-    let mut out = vec![read("retail", &guns, &bullets)];
+    let mut out = vec![read("retail", &guns, &bullets, default())];
     let mods = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mods");
     for m in std::fs::read_dir(mods).unwrap().flatten() {
-        let over = |file: &str, base: &Value| {
+        let mut own = std::collections::HashSet::new();
+        let mut over = |file: &str, base: &Value| {
             let over = read_file(&m.path().join("data/weapons").join(file))?;
+            own.extend(over.as_object().into_iter().flat_map(|o| o.keys().cloned()));
             let mut v = base.clone();
             crate::modding::merge(&mut v, &over);
             Some(v)
         };
         let (g, b) = (over("guns.json", &guns), over("bullets.json", &bullets));
         if g.is_some() || b.is_some() {
-            out.push(read(&m.file_name().to_string_lossy(), g.as_ref().unwrap_or(&guns), b.as_ref().unwrap_or(&bullets)));
+            out.push(read(&m.file_name().to_string_lossy(), g.as_ref().unwrap_or(&guns), b.as_ref().unwrap_or(&bullets), own));
         }
     }
     Some(out)
@@ -106,14 +111,19 @@ struct BulletBehaviour {
     cluster: Option<Cluster>,
 }
 
-/// How a bullet splits in flight (today only the Nova mortar, at the top of its arc).
+/// How a bullet splits in flight (in retail only the Nova mortar, once, at the top of its arc).
 #[derive(Debug, PartialEq)]
 struct Cluster {
+    /// How many separations.
+    separations: usize,
     child: String,
-    /// The children's velocities for a parent flying at `SPLIT_PROBE`.
+    /// The children's starts and velocities for a parent at the origin flying at `SPLIT_PROBE`.
+    starts: Vec<Vec3>,
     velocities: Vec<Vec3>,
     flash: String,
     sound: (String, f32, f32),
+    at: SplitAt,
+    keep_parent: bool,
 }
 
 /// A parent velocity to split, not level so the pattern's both axes show.
@@ -150,11 +160,19 @@ fn live_bullet(lib: &Library, name: &str) -> BulletBehaviour {
         torpedo: b.torpedo,
         steered: b.physics.is_some(),
         interceptable: shells::interceptable(b.torpedo, &b.payload),
-        cluster: matches!(b.payload, Payload::Nova).then(|| Cluster {
-            child: lob::NOVA_SECONDARY.into(),
-            velocities: lob::nova_split(SPLIT_PROBE).into(),
-            flash: lob::NOVA_FLASH.into(),
-            sound: (lob::NOVA_SOUND.0.into(), lob::NOVA_SOUND.1, lob::NOVA_SOUND.2),
+        cluster: b.cluster.first().map(|c| {
+            // No target: the target aims fly on along the path, as the path aim does.
+            let children = lob::children(c, Vec3::ZERO, SPLIT_PROBE, 9.8, None, None);
+            Cluster {
+                separations: b.cluster.len(),
+                child: c.bullet.clone(),
+                starts: children.iter().map(|x| x.0).collect(),
+                velocities: children.iter().map(|x| x.1).collect(),
+                flash: c.effect.clone().unwrap_or_default(),
+                sound: c.sound.clone().unwrap_or_default(),
+                at: c.at,
+                keep_parent: c.keep_parent,
+            }
         }),
     }
 }
@@ -267,7 +285,7 @@ mod frozen {
             Payload::Shell
         };
         // Five children: one straight on, four turned 0.1 rad either way about the parent's up and right axes (PROVISIONAL, as
-        // `lob::nova_split`: not rolled with the shell's spin).
+        // `lob::spread`: not rolled with the shell's spin).
         let split = |v: Vec3| {
             let right = v.cross(Vec3::Y).normalize_or(Vec3::X);
             let up = right.cross(v).normalize_or(Vec3::Y);
@@ -279,10 +297,14 @@ mod frozen {
             steered: b["physics"].is_object(),
             interceptable: torpedo(name) || mine.is_object(),
             cluster: matches!(payload, Payload::Nova).then(|| Cluster {
+                separations: 1,
                 child: "Bullet_NovaMortar_Secondary".into(),
+                starts: vec![Vec3::ZERO; 5],
                 velocities: split(SPLIT_PROBE),
                 flash: "Lancer_Muzzle_Flash".into(),
                 sound: ("Weapon_Novamortar_Detonate".into(), 1.0, 900.0),
+                at: SplitAt::Apex,
+                keep_parent: false,
             }),
         }
     }
@@ -317,9 +339,9 @@ fn resolved_behaviour_is_unchanged() {
     let mut differ = vec![];
     for t in &all {
         let lib = library(t);
-        for (name, g) in &t.guns {
+        for (name, g) in t.guns.iter().filter(|(n, _)| !t.own.contains(*n)) {
             let (live, mut frozen) = (live_gun(&lib, name), frozen::gun(name, g, &t.bullets));
-            if t.label == "retail" && CHANGED.contains(&name.as_str()) {
+            if CHANGED.contains(&name.as_str()) {
                 assert!(live.lob.is_some() && live.indirect && !frozen.indirect && !live.bank_click_fires, "{name}: {live:?}");
                 let by = mounted_by(name);
                 assert!(!by.is_empty() && by.iter().all(|c| c.starts_with("Island_")), "{name} is mounted by {by:?}");
@@ -330,7 +352,7 @@ fn resolved_behaviour_is_unchanged() {
                 differ.push(format!("{}: gun {name}\n  now    {live:?}\n  before {frozen:?}", t.label));
             }
         }
-        for (name, b) in &t.bullets {
+        for (name, b) in t.bullets.iter().filter(|(n, _)| !t.own.contains(*n)) {
             let (live, frozen) = (live_bullet(&lib, name), frozen::bullet(name, b));
             if live != frozen {
                 differ.push(format!("{}: bullet {name}\n  now    {live:?}\n  before {frozen:?}", t.label));

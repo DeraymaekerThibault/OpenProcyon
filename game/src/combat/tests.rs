@@ -1919,7 +1919,61 @@ fn a_new_shell_first_moves_in_the_tick_after_it_was_created() {
     assert!((z + 3.3).abs() < 1e-3, "next tick: one step of 0.033 s at 100 units/s, got {z}");
 }
 
-/// A torpedo that outlives its `Lifetime` goes off with its impact sound (#712); a cannon shell just disappears.
+/// Not retail: each separation of a bullet's `cluster` goes off once, with its sound once (not once per child); one that keeps
+/// the parent leaves it flying, and the parent is gone after one that does not.
+#[test]
+fn cluster_separations_go_off_once_each_and_keep_the_parent_only_when_asked() {
+    let bullet =
+        |cluster: serde_json::Value| bullet_def(&serde_json::json!({"lifetime": 5.0, "impact_vol": 1.0, "impact_max": 600.0, "impact_snd": {}, "damage": {}, "cluster": cluster}));
+    let bullets = std::collections::HashMap::from([
+        ("Child".to_string(), bullet(serde_json::json!([]))),
+        (
+            "Parent".to_string(),
+            bullet(serde_json::json!([
+                {"bullet": "Child", "count": 3, "shape": "fan", "angle": 0.2, "at": {"time": 0.05}, "keep_parent": true, "sound": "Split", "effect": ""},
+                {"bullet": "Child", "count": 2, "angle": 0.3, "at": {"time": 0.2}, "sound": "Last", "offset": 2.0}
+            ])),
+        ),
+    ]);
+    let lib = Library { classes: vec![], guns: Default::default(), bullets, names: Default::default(), clips: Default::default() };
+    let mut app = App::new();
+    app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+        .init_resource::<Time>()
+        .init_resource::<FxLib>()
+        .insert_resource(SimRng::new(7))
+        .init_resource::<crate::scenario::Difficulty>()
+        .add_message::<Sfx>()
+        .add_message::<Hit>()
+        .add_message::<Destroyed>()
+        .add_message::<Detonate>()
+        .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
+        .add_message::<crate::decals::Scar>()
+        .insert_resource(Spawn(None))
+        .add_systems(Update, (crate::tick_start, spawn_once, shells).chain());
+    let shell = Shell { vel: Vec3::NEG_Z * 100.0, ..test_shell(&lib, "Parent", Entity::PLACEHOLDER) };
+    app.insert_resource(lib);
+    app.world_mut().resource_mut::<Spawn>().0 = Some(shell);
+    let mut ticks = vec![];
+    for _ in 0..12 {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.033));
+        app.update();
+        let shoots: Vec<_> = app.world_mut().resource_mut::<Messages<Shoot>>().drain().map(|m| (m.from, m.vel)).collect();
+        let sounds: Vec<_> = app.world_mut().resource_mut::<Messages<Sfx>>().drain().map(|m| m.name).collect();
+        let parent = app.world_mut().query::<&Shell>().iter(app.world()).count();
+        ticks.push((shoots, sounds, parent));
+    }
+    let split: Vec<_> = ticks.iter().enumerate().filter(|t| !t.1.0.is_empty()).map(|(i, t)| (i, t.0.len(), t.1.clone(), t.2)).collect();
+    // Created on tick 0, flying from tick 1: 0.066 s old at tick 3, 0.231 s at tick 8.
+    assert_eq!(split, [(3, 3, vec!["Split".to_string()], 1), (8, 2, vec!["Last".to_string()], 1)], "{ticks:?}");
+    assert_eq!((ticks[7].2, ticks[9].2), (1, 0), "kept after the first, removed after the second");
+    let (first, last) = (&ticks[3].0, &ticks[8].0);
+    assert!(first.iter().all(|(from, v)| from == &first[0].0 && v.y.abs() < 1e-4), "a level fan from the parent: {first:?}");
+    // Offset 2: each child starts 2 units out from the parent along its own direction.
+    let parent_at = |(from, v): &(Vec3, Vec3)| *from - v.normalize() * 2.0;
+    assert!(last[0].0.distance(last[1].0) > 0.5 && parent_at(&last[0]).distance(parent_at(&last[1])) < 1e-4, "{last:?}");
+}
+
 #[test]
 #[ignore = "needs imported assets"]
 fn an_expiring_torpedo_plays_its_impact_and_a_shell_does_not() {
@@ -2474,6 +2528,7 @@ pub(crate) fn test_shell(lib: &Library, bullet: &str, shooter: Entity) -> Shell 
         harmless: false,
         ricochet: -1000.0,
         mine_scan: Default::default(),
+        split: 0,
     }
 }
 

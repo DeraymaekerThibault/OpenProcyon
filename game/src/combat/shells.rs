@@ -31,6 +31,8 @@ pub struct Shell {
     pub(super) ricochet: f32,
     /// A mine's think clock and target (`minefield::think`).
     pub(super) mine_scan: MineScan,
+    /// The separations of its bullet's `cluster` that went off, one bit each.
+    pub(super) split: u32,
 }
 /// A mine's AI: its think clock (set when the mine is counted in, `minefield::enlist`), when it last picked a target (its age then)
 /// and whom.
@@ -476,7 +478,13 @@ pub(super) fn shells(
     time: Res<Time>,
     lib: Res<Library>,
     fxl: Res<FxLib>,
-    (mut rng, spawn_order, difficulty, mut tally): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>, super::DamageScale, crate::stats::Tallies),
+    (mut rng, spawn_order, difficulty, mut tally, slots): (
+        ResMut<SimRng>,
+        Query<&crate::scenario::SpawnIndex>,
+        super::DamageScale,
+        crate::stats::Tallies,
+        Query<&crate::ship::TargetSlot>,
+    ),
     mut sfx: MessageWriter<Sfx>,
     mut hits: MessageWriter<Hit>,
     mut destroyed: MessageWriter<Destroyed>,
@@ -510,16 +518,35 @@ pub(super) fn shells(
         let bd = &lib.bullets[&s.bullet];
         let rising = s.vel.y >= 0.0;
         s.vel.y -= s.gravity * dt;
-        // A Nova mortar splits at the top of its arc into five secondaries (each a star blast when it comes down), with a flash.
-        if matches!(s.payload, Payload::Nova) && rising && s.vel.y < 0.0 {
-            let at = Transform::from_translation(p0);
-            fx::spawn(&mut commands, &fxl, lob::NOVA_FLASH, None, at, at, true);
-            let (name, vol, max) = lob::NOVA_SOUND;
-            sfx.write(Sfx { name: name.into(), at: Some(p0), vol, max });
-            for vel in lob::nova_split(s.vel) {
-                let (bullet, side, shooter, target, gravity, aim, ricochet) = (lob::NOVA_SECONDARY.into(), s.side, s.shooter, s.target, s.gravity, s.aim, s.ricochet);
-                shoot.write(Shoot { bullet, from: p0, vel, side, shooter, target, gravity, aim, ricochet, tether: None });
+        // A cluster bullet's separations, each once (the Nova mortar's: at the top of its arc into five secondaries, each a star
+        // blast when it comes down, with a flash). The parent is gone after any that does not keep it.
+        let mut spent = false;
+        for (i, sep) in bd.cluster.iter().enumerate() {
+            if s.split & (1 << i) != 0 || !lob::separates(sep, rising, s.vel.y, s.age, p0, s.aim) {
+                continue;
             }
+            s.split |= 1 << i;
+            if let Some(name) = &sep.effect {
+                let at = Transform::from_translation(p0);
+                fx::spawn(&mut commands, &fxl, name, None, at, at, true);
+            }
+            if let Some((name, vol, max)) = &sep.sound {
+                sfx.write(Sfx { name: name.clone(), at: Some(p0), vol: *vol, max: *max });
+            }
+            // The firing ship's target (its target slot), for the children that fly at it.
+            let aimed = matches!(sep.aim, ClusterAim::Target | ClusterAim::Lob);
+            let picked = aimed.then(|| slots.get(s.shooter).ok().and_then(|t| t.target())).flatten();
+            let target = picked.and_then(|t| {
+                (ships.get(t).ok().filter(|x| !x.3.destroyed).map(|x| x.1.translation)).or_else(|| bases.get(t).ok().filter(|x| !x.3.destroyed).map(|x| x.1.translation))
+            });
+            let (side, shooter, ricochet) = (s.side, s.shooter, s.ricochet);
+            let child_target = if target.is_some() { picked } else { s.target };
+            for (from, vel, gravity, aim) in lob::children(sep, p0, s.vel, s.gravity, s.aim, target) {
+                shoot.write(Shoot { bullet: sep.bullet.clone(), from, vel, side, shooter, target: child_target, gravity, aim, ricochet, tether: None });
+            }
+            spent |= !sep.keep_parent;
+        }
+        if spent {
             crate::queue_removal(&mut commands, e);
             continue;
         }

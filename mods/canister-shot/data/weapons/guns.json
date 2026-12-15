@@ -1,0 +1,7 @@
+{
+  "Gun_Canister_Heavy": {
+    "extends": "Gun_CannonBall_Heavy",
+    "BulletTypeName_Primary": "Bullet_Canister",
+    "Victory Point Cost": 12
+  }
+}

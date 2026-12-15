@@ -576,6 +576,114 @@ pub(super) struct BulletDoc {
     /// Damage by material: `[lower, upper, crit chance, fire chance, initial fire strength]`; more numbers are ignored.
     #[schemars(title = "Damage", extend("x-group" = "Basics"))]
     damage: BTreeMap<String, Vec<f64>>,
+    /// Not retail: how the shell splits in flight, one entry per separation, each going off once (#257). Missing: none, except
+    /// for `kind` `NovaMortar` (the original's one split, at the top of the arc into five `Bullet_NovaMortar_Secondary`); an empty
+    /// list: none. A value of the wrong type stops the load.
+    #[serde(default)]
+    #[schemars(title = "Cluster", extend("x-group" = "Payload"))]
+    cluster: Option<Vec<SeparationDoc>>,
+}
+
+/// The most separations a bullet's `cluster` list may hold (each shell keeps one bit per separation that went off).
+pub const MAX_SEPARATIONS: usize = 32;
+/// A `cluster` entry's defaults.
+const SEPARATION_COUNT: u32 = 1;
+const SEPARATION_NUMBER: f64 = 0.0;
+
+/// Not retail: one entry of a bullet's `cluster` list, a separation (`Separation`). Read strictly: a value of the wrong type or out
+/// of range stops the load, naming the bullet.
+#[derive(Deserialize, JsonSchema)]
+pub(super) struct SeparationDoc {
+    /// The children's bullet, a key of `bullets.json`: any bullet, so a child may carry its own blast, net, gravity well or cluster.
+    #[schemars(title = "Child bullet", extend("x-ref" = "bullet"))]
+    bullet: String,
+    /// How many children (at least 1).
+    #[serde(default)]
+    #[schemars(title = "Children", extend("default" = SEPARATION_COUNT))]
+    count: Option<u32>,
+    /// The spread between the children, radians (`shape`).
+    #[serde(default)]
+    #[schemars(title = "Spread angle", extend("default" = SEPARATION_NUMBER))]
+    angle: Option<f64>,
+    /// The spread's pattern: `square` (the first child straight on, four at the corners `angle` off in yaw and pitch, the next four
+    /// at twice the angle, ...), `fan` (level, evenly from `angle` to one side to `angle` to the other) or `ring` (the first child
+    /// straight on, the others evenly round a ring `angle` off).
+    #[serde(default)]
+    #[schemars(title = "Spread shape", extend("default" = "square"))]
+    shape: Option<Spread>,
+    /// How far from the parent the children appear, each along its own direction.
+    #[serde(default)]
+    #[schemars(title = "Offset", extend("default" = SEPARATION_NUMBER))]
+    offset: Option<f64>,
+    /// When it goes off: `"apex"` (the top of the arc), `{"time": seconds}` (of flight) or `{"distance": d}` (within `d` of the
+    /// point a lobbed shell was aimed at; a shell fired straight has none and never goes off this way).
+    #[serde(default)]
+    #[schemars(title = "When", extend("default" = "apex"))]
+    at: Option<SplitAt>,
+    /// The parent flies on (and may separate again); otherwise it is gone.
+    #[serde(default)]
+    #[schemars(title = "Keep parent", extend("default" = false))]
+    keep_parent: Option<bool>,
+    /// Effect where it separates (`""`: none). Default the original's.
+    #[serde(default)]
+    #[schemars(title = "Effect", extend("x-ref" = "effect", "default" = crate::data::SEPARATION_EFFECT))]
+    effect: Option<String>,
+    /// Sound where it separates, once per separation (`""`: none). Default the original's.
+    #[serde(default)]
+    #[schemars(title = "Sound", extend("x-ref" = "sound", "default" = crate::data::SEPARATION_SOUND.0))]
+    sound: Option<String>,
+    /// The sound's volume.
+    #[serde(default)]
+    #[schemars(title = "Sound volume", extend("default" = crate::data::SEPARATION_SOUND.1))]
+    sound_volume: Option<f64>,
+    /// Distance beyond which the sound is not heard.
+    #[serde(default)]
+    #[schemars(title = "Sound range", extend("default" = crate::data::SEPARATION_SOUND.2))]
+    sound_range: Option<f64>,
+    /// Where the children fly: `path` (on along the parent's path), `down` (straight down at the parent's speed), `target` (in a
+    /// straight line at the firing ship's target, at the parent's speed, no gravity) or `lob` (on an arc to the firing ship's
+    /// target). Without a target, or with no arc that reaches it, they fly on along the path.
+    #[serde(default)]
+    #[schemars(title = "Aim", extend("default" = "path"))]
+    aim: Option<ClusterAim>,
+    /// The player may set this separation off early (not yet used: #257 step 7).
+    #[serde(default)]
+    #[schemars(title = "Manual", extend("default" = false))]
+    manual: Option<bool>,
+}
+
+impl SeparationDoc {
+    fn into_def(self, at: usize) -> Result<Separation, String> {
+        let number = |what: &str, v: Option<f64>, d: f64| match v.unwrap_or(d) {
+            x if x.is_finite() && x >= 0.0 => Ok(x as f32),
+            x => Err(format!("cluster[{at}].{what} must be a number of at least 0, not {x}")),
+        };
+        let count = self.count.unwrap_or(SEPARATION_COUNT);
+        if count == 0 {
+            return Err(format!("cluster[{at}].count must be at least 1"));
+        }
+        let when = match self.at.unwrap_or(SplitAt::Apex) {
+            SplitAt::Time(t) => SplitAt::Time(number("at.time", Some(t.into()), 0.0)?),
+            SplitAt::Distance(d) => SplitAt::Distance(number("at.distance", Some(d.into()), 0.0)?),
+            SplitAt::Apex => SplitAt::Apex,
+        };
+        let (sound, volume, range) = crate::data::SEPARATION_SOUND;
+        Ok(Separation {
+            bullet: self.bullet,
+            count,
+            angle: number("angle", self.angle, SEPARATION_NUMBER)?,
+            shape: self.shape.unwrap_or(Spread::Square),
+            offset: number("offset", self.offset, SEPARATION_NUMBER)?,
+            at: when,
+            keep_parent: self.keep_parent.unwrap_or(false),
+            effect: Some(self.effect.unwrap_or_else(|| crate::data::SEPARATION_EFFECT.into())).filter(|e| !e.is_empty()),
+            sound: Some(self.sound.unwrap_or_else(|| sound.into()))
+                .filter(|s| !s.is_empty())
+                .map(|s| (s, self.sound_volume.map_or(volume, |v| v as f32), self.sound_range.map_or(range, |r| r as f32))),
+            aim: self.aim.unwrap_or(ClusterAim::Path),
+            manual: self.manual.unwrap_or(false),
+        })
+    }
 }
 
 impl BulletDoc {
@@ -621,6 +729,13 @@ impl BulletDoc {
             (_, Some(bl), _) => Payload::Blast { radius: bl.radius.unwrap_or(BLOCK_NUMBER) as f32, duration: bl.duration.unwrap_or(BLOCK_NUMBER) as f32 },
             _ => Payload::Shell,
         };
+        let cluster = match self.cluster {
+            Some(list) if list.len() > MAX_SEPARATIONS => return Err(format!("bullet {name:?}: cluster has {} separations, at most {MAX_SEPARATIONS}", list.len())),
+            Some(list) => list.into_iter().enumerate().map(|(i, c)| c.into_def(i)).collect::<Result<_, _>>().map_err(|e| format!("bullet {name:?}: {e}"))?,
+            // The Nova mortar splits as the original's does.
+            None if matches!(payload, Payload::Nova) => vec![Separation::nova()],
+            None => vec![],
+        };
         Ok(BulletDef {
             physics,
             glb: self.glb,
@@ -643,6 +758,7 @@ impl BulletDoc {
             decal: self.decal.and_then(|d| ["Small", "Medium", "Large"].iter().position(|x| *x == d)).map(|i| i as u8),
             ricochet_snd: self.ricochet_snd.map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default(),
             damage,
+            cluster,
         })
     }
 }
@@ -833,8 +949,34 @@ fn table<T>(root: &std::path::Path, rel: &str, entry: fn(&str, &str, Value) -> R
 /// Every gun and bullet definition (`data/weapons/*.json`), shared by all ships.
 pub fn try_load_weapons(root: &std::path::Path) -> Result<(HashMap<String, GunDef>, HashMap<String, BulletDef>), String> {
     let (mut guns, bullets) = (table(root, GUNS, gun_from_entry)?, table(root, BULLETS, bullet_from_entry)?);
+    check_clusters(&bullets).map_err(|e| format!("{}: {e}", root.join(BULLETS).display()))?;
     link_bullets(&mut guns, &bullets);
     Ok((guns, bullets))
+}
+
+/// Every `cluster` child is a bullet of the table, and no bullet splits, through its children, into itself (its shells would
+/// multiply without end). Errors name the bullet.
+pub fn check_clusters(bullets: &HashMap<String, BulletDef>) -> Result<(), String> {
+    let mut names: Vec<&String> = bullets.keys().collect();
+    names.sort();
+    for name in names {
+        // Walk the children from `name`; meeting it again is a circle.
+        let (mut todo, mut seen) = (vec![name.as_str()], std::collections::HashSet::new());
+        while let Some(b) = todo.pop() {
+            for c in &bullets[b].cluster {
+                if !bullets.contains_key(&c.bullet) {
+                    return Err(format!("bullet {b:?}: cluster child {:?} is not in data/weapons/bullets.json", c.bullet));
+                }
+                if c.bullet == *name {
+                    return Err(format!("bullet {name:?}: its cluster children split into it again (a circle)"));
+                }
+                if seen.insert(c.bullet.as_str()) {
+                    todo.push(&c.bullet);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Ships fit only guns that exist and fire only bullets that exist: a mod that renames or omits an entry gets this error,
@@ -1144,5 +1286,97 @@ mod tests {
         assert!(why("Child_Of_Lost").contains("extends 'Lost'"), "{problems:?}");
         assert_eq!(problems.len(), 6, "{problems:?}");
         assert_eq!(table["Lost"], json!({"extends": "Nowhere"}), "an entry that cannot be resolved stays as written");
+    }
+
+    /// Not retail: a bullet's `cluster` list (#257), read strictly; without it a Nova mortar splits as the original's does.
+    #[test]
+    fn a_cluster_list_reads_with_its_defaults_and_a_nova_gets_the_originals() {
+        let with = |c: Value| {
+            let mut b = bullet();
+            b["cluster"] = c;
+            bullet_from_value("Bullet_Grape", b)
+        };
+        assert_eq!(bullet_from_value("Bullet_Plain", bullet()).unwrap().cluster, [], "missing: none");
+        let mut nova = bullet();
+        nova["kind"] = json!("NovaMortar");
+        assert_eq!(bullet_from_value("Bullet_X", nova.clone()).unwrap().cluster, [Separation::nova()], "a Nova mortar's default");
+        nova["cluster"] = json!([]);
+        assert_eq!(bullet_from_value("Bullet_X", nova).unwrap().cluster, [], "an empty list: none, even for a Nova");
+        let c = with(json!([{"bullet": "Bullet_Ball"}])).unwrap().cluster;
+        let (sound, volume, range) = crate::data::SEPARATION_SOUND;
+        let want = Separation {
+            bullet: "Bullet_Ball".into(),
+            count: 1,
+            angle: 0.0,
+            shape: Spread::Square,
+            offset: 0.0,
+            at: SplitAt::Apex,
+            keep_parent: false,
+            effect: Some(crate::data::SEPARATION_EFFECT.into()),
+            sound: Some((sound.into(), volume, range)),
+            aim: ClusterAim::Path,
+            manual: false,
+        };
+        assert_eq!(c, [want], "every key but the bullet has a default, the effect and sound the original's");
+        let c = with(json!([
+            {"bullet": "A", "count": 7, "angle": 0.2, "shape": "fan", "offset": 1.5, "at": {"time": 0.4}, "keep_parent": true, "effect": "",
+             "sound": "Pop", "sound_volume": 0.5, "sound_range": 300, "aim": "lob", "manual": true},
+            {"bullet": "B", "at": {"distance": 20}, "aim": "down", "shape": "ring", "sound": ""},
+            {"bullet": "C", "aim": "target"}
+        ]))
+        .unwrap()
+        .cluster;
+        assert_eq!(
+            c[0],
+            Separation {
+                bullet: "A".into(),
+                count: 7,
+                angle: 0.2,
+                shape: Spread::Fan,
+                offset: 1.5,
+                at: SplitAt::Time(0.4),
+                keep_parent: true,
+                effect: None,
+                sound: Some(("Pop".into(), 0.5, 300.0)),
+                aim: ClusterAim::Lob,
+                manual: true
+            }
+        );
+        assert_eq!((c[1].at, c[1].aim, c[1].shape, &c[1].sound), (SplitAt::Distance(20.0), ClusterAim::Down, Spread::Ring, &None));
+        assert_eq!(c[2].aim, ClusterAim::Target);
+        // A malformed value stops the load, naming the bullet.
+        for bad in [
+            json!({"bullet": "A"}),
+            json!([{"count": 2}]),
+            json!([{"bullet": "A", "count": "many"}]),
+            json!([{"bullet": "A", "count": 0}]),
+            json!([{"bullet": "A", "shape": "star"}]),
+            json!([{"bullet": "A", "at": "soon"}]),
+            json!([{"bullet": "A", "at": {"time": -1}}]),
+            json!([{"bullet": "A", "angle": -0.1}]),
+            json!([{"bullet": "A", "aim": "up"}]),
+            Value::Array(vec![json!({"bullet": "A"}); MAX_SEPARATIONS + 1]),
+        ] {
+            let e = with(bad.clone()).expect_err(&bad.to_string());
+            assert!(e.contains("Bullet_Grape"), "{e}");
+        }
+        assert_eq!(with(Value::Array(vec![json!({"bullet": "A"}); MAX_SEPARATIONS])).unwrap().cluster.len(), MAX_SEPARATIONS);
+    }
+
+    /// A cluster child must be a bullet of the table, and no bullet may split into itself through its children.
+    #[test]
+    fn cluster_children_must_exist_and_not_go_round_in_a_circle() {
+        let b = |children: &[&str]| {
+            let mut v = bullet();
+            v["cluster"] = children.iter().map(|c| json!({"bullet": c})).collect();
+            bullet_from_value("", v).unwrap()
+        };
+        let table = |t: &[(&str, &[&str])]| t.iter().map(|(n, c)| (n.to_string(), b(c))).collect::<HashMap<_, _>>();
+        assert_eq!(check_clusters(&table(&[("A", &["B", "B"]), ("B", &["C"]), ("C", &[])])), Ok(()), "a chain, a child twice");
+        let e = check_clusters(&table(&[("A", &["B"]), ("B", &["Gone"])])).unwrap_err();
+        assert!(e.contains("\"B\"") && e.contains("Gone"), "{e}");
+        let e = check_clusters(&table(&[("A", &["B"]), ("B", &["C"]), ("C", &["A"])])).unwrap_err();
+        assert!(e.contains("circle"), "{e}");
+        assert!(check_clusters(&table(&[("A", &["A"])])).unwrap_err().contains("\"A\""));
     }
 }
