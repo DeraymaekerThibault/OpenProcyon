@@ -516,7 +516,8 @@ pub(super) fn shells(
         }
         let p0 = tf.translation;
         let bd = &lib.bullets[&s.bullet];
-        let rising = s.vel.y >= 0.0;
+        // Climbing before this step's gravity: a separation at the apex goes off the step it starts to fall.
+        let rising = s.vel.y > 0.0;
         s.vel.y -= s.gravity * dt;
         // A cluster bullet's separations, each once (the Nova mortar's: at the top of its arc into five secondaries, each a star
         // blast when it comes down, with a flash). The parent is gone after any that does not keep it.
@@ -536,8 +537,11 @@ pub(super) fn shells(
             // The firing ship's target (its target slot), for the children that fly at it.
             let aimed = matches!(sep.aim, ClusterAim::Target | ClusterAim::Lob);
             let picked = aimed.then(|| slots.get(s.shooter).ok().and_then(|t| t.target())).flatten();
+            // As a torpedo's target: a hostile ship that is not destroyed and the script shows, else such an island or base.
             let target = picked.and_then(|t| {
-                (ships.get(t).ok().filter(|x| !x.3.destroyed).map(|x| x.1.translation)).or_else(|| bases.get(t).ok().filter(|x| !x.3.destroyed).map(|x| x.1.translation))
+                let ship = ships.get(t).ok().filter(|(_, _, ship, hp, _, mission, _)| !hp.destroyed && table.hostile(ship.side, s.side) && mission.is_none_or(|m| m.visible));
+                let base = || bases.get(t).ok().filter(|(.., hp, base, v)| !hp.destroyed && *v != Some(&Visibility::Hidden) && table.hostile(base.side, s.side));
+                ship.map(|x| x.1.translation).or_else(|| base().map(|x| x.1.translation))
             });
             let (side, shooter, ricochet) = (s.side, s.shooter, s.ricochet);
             let child_target = if target.is_some() { picked } else { s.target };

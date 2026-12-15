@@ -41,7 +41,7 @@ The longer walk-through below ("Your first mod") builds a mod from scratch.
 | `docs/wot-format.md` | notes on the retail property files the importer reads |
 | `docs/examples/` | tested example data (`gate-ambush.mission.json`, the mission the guide walks through) |
 | `docs/re/*.md` | specifications of the original game's behaviour (rules, numbers, formulas) written from data files, the manual and play, one file per system; read them to learn what a rule does, not to copy |
-| `mods/` | the example mods the project maintains: `faction-colors`, `free-camera`, `game-speed`, `remaster`, `silver-skirmish` |
+| `mods/` | the example mods the project maintains: `canister-shot`, `faction-colors`, `free-camera`, `game-speed`, `remaster`, `silver-skirmish` |
 
 ## Your first mod
 
@@ -62,7 +62,7 @@ ship and changes only the keys you give: the parent is the ship folder named by 
 (from a source checkout: `make run ARGS='--mod /path/to/my-mod'`; repeatable, later mods win), or install it as a player does
 (below). The overlay is built at launch, so restart after every change; ["Testing a mod"](#testing-a-mod) lists the quick ways to
 see the result and ["Troubleshooting"](#troubleshooting) what to check when nothing changes. More examples in `mods/`:
-`faction-colors` (JSON only: recoloured effects and a wake tint), `free-camera`, `game-speed`, `remaster` (a whole graphics look),
+`canister-shot` (a gun whose shell splits in flight, ["Cluster bullets"](#a-new-weapon)), `faction-colors` (JSON only: recoloured effects and a wake tint), `free-camera`, `game-speed`, `remaster` (a whole graphics look),
 `silver-skirmish` (this page's example, which also names an existing hull icon). A ship of your own needs only a model and a short
 `ship.json` (["A ship from a model"](#a-ship-from-a-model)); a weapon of your own is a gun entry and a bullet entry
 (["A new weapon"](#a-new-weapon)).
@@ -888,17 +888,18 @@ once, so a bullet may split several times with different settings (one child per
 no split; a `kind` `NovaMortar` bullet without the key splits as the original's Nova mortar does (one entry: at the top of the arc
 into five `Bullet_NovaMortar_Secondary`, `square` at 0.1 rad), so `"cluster": []` stops a Nova mortar splitting. Each entry:
 `bullet` (required: the children, any bullet, so a child may carry its own `blast`, `net`, gravity well or `cluster`; a bullet that
-splits into itself through its children stops the game at launch), `count` (default 1), `angle` (radians, default 0) and `shape`
+splits into itself through its children stops the game at launch), `count` (default 1, at most 64), `angle` (radians, default 0) and `shape`
 (`square`, the default: the first child straight on, the next four at the corners `angle` off in yaw and pitch, the next four at
 twice that; `fan`: level, evenly from `angle` to one side to `angle` to the other; `ring`: the first straight on, the rest evenly
 round a ring `angle` off), `offset` (how far from the parent each child appears, along its own direction; default 0), `at`
-(`"apex"`, the default: the step the shell starts to fall; `{"time": s}`: once it has flown `s` seconds; `{"distance": d}`: once it
+(`"apex"`, the default: the step a climbing shell starts to fall, so never for one fired level or down; `{"time": s}`: once it has flown `s` seconds; `{"distance": d}`: once it
 is within `d` of the point a lobbed shell was aimed at, never for a shell fired straight), `keep_parent` (default `false`: the parent
 is gone; `true`: it flies on and may split again), `effect` and `sound` (default the original's, `Lancer_Muzzle_Flash` and
 `Weapon_Novamortar_Detonate`; `""` for none; the sound plays once per separation, with `sound_volume` 1 and `sound_range` 900 by
 default), `aim` (`path`, the default: on along the parent's path; `down`: straight down at the parent's speed; `target`: in a
 straight line at the firing ship's target, at the parent's speed and with no gravity; `lob`: on a 45-degree arc to the firing
-ship's target, bursting at its height; without a target, or with no arc that reaches it, `target` and `lob` fly on along the path)
+ship's target, bursting at its height, for a shell under gravity only; the target is the one the firing ship holds when the shell
+splits, a hostile ship or island the battle shows; without one, or with no arc that reaches it, `target` and `lob` fly on along the path)
 and `manual` (read, not used yet). The children keep the parent's side, firer, ricochet factor and gravity, and (unless they aim at
 the target) its aim point, so lobbed children burst where a lob shell would. A value of the wrong type stops the game at launch with
 an error naming the bullet. Every rule here but the Nova mortar's is the engine's own (PROVISIONAL). A canister shot:

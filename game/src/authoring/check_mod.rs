@@ -477,6 +477,11 @@ impl Checker<'_> {
                     for (material, n) in b["ricochet_snd"].as_object().into_iter().flatten() {
                         fx(&name, JsonPath::default().key(bullet.as_str()).key("ricochet_snd").key(material.as_str()), n.as_str(), true);
                     }
+                    for (i, c) in b["cluster"].as_array().into_iter().flatten().enumerate() {
+                        let at = JsonPath::default().key(bullet.as_str()).key("cluster").index(i);
+                        fx(&name, at.clone().key("effect"), c["effect"].as_str().filter(|e| !e.is_empty()), false);
+                        fx(&name, at.key("sound"), c["sound"].as_str().filter(|e| !e.is_empty()), true);
+                    }
                 }
             }
         }

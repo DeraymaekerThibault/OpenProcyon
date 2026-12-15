@@ -586,6 +586,8 @@ pub(super) struct BulletDoc {
 
 /// The most separations a bullet's `cluster` list may hold (each shell keeps one bit per separation that went off).
 pub const MAX_SEPARATIONS: usize = 32;
+/// The most children one separation spawns.
+pub const MAX_CHILDREN: u32 = 64;
 /// A `cluster` entry's defaults.
 const SEPARATION_COUNT: u32 = 1;
 const SEPARATION_NUMBER: f64 = 0.0;
@@ -597,7 +599,7 @@ pub(super) struct SeparationDoc {
     /// The children's bullet, a key of `bullets.json`: any bullet, so a child may carry its own blast, net, gravity well or cluster.
     #[schemars(title = "Child bullet", extend("x-ref" = "bullet"))]
     bullet: String,
-    /// How many children (at least 1).
+    /// How many children (1 to 64).
     #[serde(default)]
     #[schemars(title = "Children", extend("default" = SEPARATION_COUNT))]
     count: Option<u32>,
@@ -659,8 +661,8 @@ impl SeparationDoc {
             x => Err(format!("cluster[{at}].{what} must be a number of at least 0, not {x}")),
         };
         let count = self.count.unwrap_or(SEPARATION_COUNT);
-        if count == 0 {
-            return Err(format!("cluster[{at}].count must be at least 1"));
+        if !(1..=MAX_CHILDREN).contains(&count) {
+            return Err(format!("cluster[{at}].count must be 1 to {MAX_CHILDREN}, not {count}"));
         }
         let when = match self.at.unwrap_or(SplitAt::Apex) {
             SplitAt::Time(t) => SplitAt::Time(number("at.time", Some(t.into()), 0.0)?),
@@ -1350,6 +1352,7 @@ mod tests {
             json!([{"count": 2}]),
             json!([{"bullet": "A", "count": "many"}]),
             json!([{"bullet": "A", "count": 0}]),
+            json!([{"bullet": "A", "count": MAX_CHILDREN + 1}]),
             json!([{"bullet": "A", "shape": "star"}]),
             json!([{"bullet": "A", "at": "soon"}]),
             json!([{"bullet": "A", "at": {"time": -1}}]),

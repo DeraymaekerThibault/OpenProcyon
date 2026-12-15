@@ -153,7 +153,7 @@ pub fn detonate(
             Payload::Grav { radius, duration, magnitude } => {
                 commands.spawn((GravWell::new(radius, magnitude, duration), Transform::from_translation(d.at), Transient, crate::Scenario, crate::Joining));
             }
-            // A Nova splits in flight (`split_nova`); one that lands or strikes first is just spent.
+            // A Nova splits in flight (its `cluster`, `shells::shells`); one that lands or strikes first is just spent.
             Payload::Nova | Payload::Shell | Payload::Mine { .. } => {}
         }
     }
@@ -189,6 +189,7 @@ pub(super) fn spread(v: Vec3, sep: &Separation) -> Vec<Vec3> {
 /// `rising` before this step's gravity and now climbs at `vy`.
 pub(super) fn separates(sep: &Separation, rising: bool, vy: f32, age: f32, p0: Vec3, aim: Option<Vec3>) -> bool {
     match sep.at {
+        // `rising`: climbing before the step, so a shell fired level never splits at the muzzle.
         SplitAt::Apex => rising && vy < 0.0,
         // Not retail: a time of flight, a distance from the aim point (#257).
         SplitAt::Time(t) => age >= t,
@@ -206,6 +207,8 @@ pub(super) fn children(sep: &Separation, p0: Vec3, v: Vec3, gravity: f32, aim: O
         (ClusterAim::Path, _) => along,
         (ClusterAim::Down, _) => (Vec3::NEG_Y * v.length(), gravity, aim),
         (ClusterAim::Target, Some(t)) => ((t - p0).normalize_or(v.normalize_or_zero()) * v.length(), 0.0, None),
+        // A lob needs gravity (a shell fired straight has none): without it the children fly on.
+        (ClusterAim::Lob, Some(_)) if gravity <= 0.0 => along,
         (ClusterAim::Lob, Some(t)) => gunnery::lob_velocity(t - p0, std::f32::consts::FRAC_PI_4, gravity).map_or(along, |l| (l, gravity, Some(t))),
         (ClusterAim::Target | ClusterAim::Lob, None) => along,
     };

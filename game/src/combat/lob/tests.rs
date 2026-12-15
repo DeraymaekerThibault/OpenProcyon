@@ -76,6 +76,8 @@ fn cluster_children_fly_on_down_or_at_the_target() {
     let (_, w, gw, aw) = one(ClusterAim::Lob, Some(t));
     assert_eq!((Some(w), gw, aw), (gunnery::lob_velocity(t - p0, std::f32::consts::FRAC_PI_4, g), g, Some(t)), "an arc to it, bursting at its height");
     assert_eq!(one(ClusterAim::Lob, Some(p0 + Vec3::Y)), (p0, v, g, aim), "no arc reaches a point overhead: on along the path");
+    let flat = children(&sep(1, Spread::Square, 0.0, ClusterAim::Lob), p0, v, 0.0, None, Some(t))[0];
+    assert_eq!(flat, (p0, v, 0.0, None), "no gravity, no lob: on along the path");
 }
 
 #[test]

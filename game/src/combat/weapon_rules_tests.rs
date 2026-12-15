@@ -4,7 +4,7 @@
 //!   of 2026-12 (`frozen`, when a weapon's name decided much of it) computed from the same JSON at test time. No weapon table is
 //!   copied here (hard rule 1): only names and constants the engine already holds; a step that moves a rule to data must keep this
 //!   test passing for retail. Do not edit `frozen` to make a change pass: a retail difference is a behaviour change. The planned
-//!   exceptions: the entries a mod's files write (an `extends` parent's behaviour, step 2; a `cluster`, step 4), and `CHANGED`
+//!   exceptions: the entries a mod's files add or give an `extends` or a `cluster` (step 2, step 4), and `CHANGED`
 //!   (step 2, where name and data disagreed on retail and play cannot tell).
 //! - `name_fallbacks_never_apply_to_retail`: the name rules left for a gun that leaves its key out are never used by retail.
 //!
@@ -21,8 +21,8 @@ struct Tables {
     label: String,
     guns: Map<String, Value>,
     bullets: Map<String, Value>,
-    /// The entries the mod's files write (none for retail): new behaviour by design (an `extends` parent's, step 2; a `cluster`,
-    /// step 4), so `resolved_behaviour_is_unchanged` leaves them out.
+    /// The entries the mod's files add, or change with an `extends` or a `cluster` (none for retail): new behaviour by design (an
+    /// `extends` parent's, step 2; a `cluster`, step 4), so `resolved_behaviour_is_unchanged` leaves them out.
     own: std::collections::HashSet<String>,
 }
 
@@ -47,7 +47,9 @@ fn tables() -> Option<Vec<Tables>> {
         let mut own = std::collections::HashSet::new();
         let mut over = |file: &str, base: &Value| {
             let over = read_file(&m.path().join("data/weapons").join(file))?;
-            own.extend(over.as_object().into_iter().flat_map(|o| o.keys().cloned()));
+            // New entries, and changed ones that take a parent's behaviour or split: a mod's change to anything else must keep it.
+            let changed = |(n, e): (&String, &Value)| (base.get(n).is_none() || e.get("extends").is_some() || e.get("cluster").is_some()).then(|| n.clone());
+            own.extend(over.as_object().into_iter().flatten().filter_map(changed));
             let mut v = base.clone();
             crate::modding::merge(&mut v, &over);
             Some(v)
