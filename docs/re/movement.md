@@ -595,11 +595,15 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
 - **Waypoints are clamped when they are given**, never followed up afterwards. While the ship is inside its zone and no fixed return point is set,
   it remembers its position as its last inside point. A new waypoint inside the zone is kept; one outside, given while the ship is inside, is moved
   to where the line from the ship toward it leaves the zone; any waypoint given while the ship is outside is replaced by the return point (the fixed
-  one if set, else the last inside point). Nothing steers a ship that is already outside back in. Every goal goes through it (move orders,
-  avoidance, the attack routines, boarding, docking, towing, exploring, `Follow Path`, lifeboat launch); a fleet follower's formation slot does not.
+  one if set, else the last inside point). Nothing steers a ship that is already outside back in. Goals that go through it: move orders,
+  the attack routines, boarding, docking, towing, exploring, lifeboat launch. Goals that do not: **a script's path (`Follow Path`)**, the collision
+  avoider's detour, a fleet follower's formation slot and a dragon's flee. Each ship keeps these as separate followers with the restriction on or off,
+  and the retail saved games write that setting per ship: on for its ordinary follower, off for the scripted-path and the avoidance one, in every ship
+  of every save looked at. Mission 9 depends on it: its ironclads are given their retreat path while still held in their fight zone, which the same
+  rule clears only afterwards; clamped, they stop at the zone's edge and the mission never goes on.
 - **`Follow Path` by mover** (#951). If the group's first member belongs to a fleet with members, only the fleet's first member takes the
   path and the fleet follows its leader in formation. Otherwise each member takes it in its own mover: ships and dragons on the follower above
-  (clamped), space animals on their own follower, rocks on their path controller (with every follow mode); the closest start is chosen per
+  (not clamped), space animals on their own follower, rocks on their path controller (with every follow mode); the closest start is chosen per
   mover (rocks from the group's centroid first, docs/re/asteroids.md). A ship's own setup path (`State Init Setup Ship`) never goes to its leader. Remake: `rules/systems/mission_ai.rs` `follow_path`. PROVISIONAL: this engine puts every ship of an owner in one fleet roster, so
   "a fleet with members" is read as a fleet whose members other than the leader hold formation (`Set FleetFormation Type` with hold, as
   mission 1's Big Ships do).
