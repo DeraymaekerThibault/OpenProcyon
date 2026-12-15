@@ -83,6 +83,10 @@ pub(super) fn in_range(lib: &Library, boarder: &Body, target: &Body, target_poin
         target_points.iter().any(|p| boarder.0.translation.distance(target.0.transform_point(*p)) - rb < BASE_RANGE) && vb.length() < BASE_SPEED
     }
 }
+/// Whether gun `gun` is a harpoon gun, which grapples: today its name decides (`GunFamily::Harpoon`; #257 step 2 gives it a key).
+pub(crate) fn fires_harpoon(lib: &Library, gun: &str) -> bool {
+    lib.family(gun) == GunFamily::Harpoon
+}
 /// The ship's live harpoon mounts (a gun whose section still stands) with the gun fitted there.
 fn harpoons<'a>(lib: &'a Library, ship: &Ship, health: &'a Health, guns: Option<&'a crate::combat::GunStates>) -> impl Iterator<Item = (&'a crate::data::Mount, &'a str)> {
     lib.classes[ship.class]
@@ -90,18 +94,13 @@ fn harpoons<'a>(lib: &'a Library, ship: &Ship, health: &'a Health, guns: Option<
         .iter()
         .enumerate()
         .map(move |(i, m)| (m, guns.map_or(m.gun.as_str(), |g| g.gun(i))))
-        .filter(|(m, gun)| lib.family(gun) == GunFamily::Harpoon && m.parent.is_none_or(|p| health.sections[p] > 0.0))
+        .filter(|(m, gun)| fires_harpoon(lib, gun) && m.parent.is_none_or(|p| health.sections[p] > 0.0))
 }
 /// How many grapples the ship may hold: every gun bank whose first working gun (the first of its mounts whose section still stands)
 /// fires the grappling harpoon adds all its guns, working or not.
 pub(super) fn grapple_limit(lib: &Library, ship: &Ship, health: &Health, guns: Option<&crate::combat::GunStates>) -> usize {
     let mounts = &lib.classes[ship.class].mounts;
-    bank_limit(
-        mounts
-            .iter()
-            .enumerate()
-            .map(|(i, m)| (m.bank, m.parent.is_none_or(|p| health.sections[p] > 0.0), lib.family(guns.map_or(m.gun.as_str(), |g| g.gun(i))) == GunFamily::Harpoon)),
-    )
+    bank_limit(mounts.iter().enumerate().map(|(i, m)| (m.bank, m.parent.is_none_or(|p| health.sections[p] > 0.0), fires_harpoon(lib, guns.map_or(m.gun.as_str(), |g| g.gun(i))))))
 }
 /// `grapple_limit` over (bank, working, fires the harpoon) per gun, in mount order.
 pub(super) fn bank_limit(guns: impl Iterator<Item = (usize, bool, bool)>) -> usize {

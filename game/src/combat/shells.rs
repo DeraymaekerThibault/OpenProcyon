@@ -61,6 +61,10 @@ pub(super) fn core_bleed(class: &Class, hp: &Health, roll: f32) -> f32 {
     (roll * pct / 100.0).round()
 }
 
+/// Whether point defence shoots at a shell: a torpedo or a mine (`torpedo`: `BulletDef::torpedo`, today the name prefix).
+pub(super) fn interceptable(torpedo: bool, payload: &Payload) -> bool {
+    torpedo || matches!(payload, Payload::Mine { .. })
+}
 /// One point-defence bolt against a torpedo or mine: it loses the bolt's hitpoints; true once it is destroyed.
 pub(super) fn wear_down(threat_hp: &mut f32, bolt_hp: f32) -> bool {
     *threat_hp -= bolt_hp;
@@ -495,8 +499,7 @@ pub(super) fn shells(
 ) {
     let dt = time.delta_secs();
     // Torpedoes and mines in flight, for point-defence intercepts; each is shot down at most once.
-    let threats: Vec<(Entity, Vec3, Side)> =
-        q.iter().filter(|(_, s, _)| s.torpedo || matches!(s.payload, Payload::Mine { .. })).map(|(e, s, t)| (e, t.translation, s.side)).collect();
+    let threats: Vec<(Entity, Vec3, Side)> = q.iter().filter(|(_, s, _)| interceptable(s.torpedo, &s.payload)).map(|(e, s, t)| (e, t.translation, s.side)).collect();
     let mut threat_hp: std::collections::HashMap<Entity, f32> = q.iter().filter(|(e, ..)| threats.iter().any(|t| t.0 == *e)).map(|(e, s, _)| (e, s.hp)).collect();
     let mut downed: Vec<Entity> = vec![];
     for (e, mut s, mut tf) in crate::scenario::in_spawn_order(&spawn_order, q.iter_mut(), |x| x.0) {
@@ -510,8 +513,9 @@ pub(super) fn shells(
         // A Nova mortar splits at the top of its arc into five secondaries (each a star blast when it comes down), with a flash.
         if matches!(s.payload, Payload::Nova) && rising && s.vel.y < 0.0 {
             let at = Transform::from_translation(p0);
-            fx::spawn(&mut commands, &fxl, "Lancer_Muzzle_Flash", None, at, at, true);
-            sfx.write(Sfx { name: "Weapon_Novamortar_Detonate".into(), at: Some(p0), vol: 1.0, max: 900.0 });
+            fx::spawn(&mut commands, &fxl, lob::NOVA_FLASH, None, at, at, true);
+            let (name, vol, max) = lob::NOVA_SOUND;
+            sfx.write(Sfx { name: name.into(), at: Some(p0), vol, max });
             for vel in lob::nova_split(s.vel) {
                 let (bullet, side, shooter, target, gravity, aim, ricochet) = (lob::NOVA_SECONDARY.into(), s.side, s.shooter, s.target, s.gravity, s.aim, s.ricochet);
                 shoot.write(Shoot { bullet, from: p0, vel, side, shooter, target, gravity, aim, ricochet, tether: None });
