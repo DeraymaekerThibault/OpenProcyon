@@ -233,7 +233,8 @@ that is not point defence; banks of point-defence guns only are left out), each 
 bank changes (fixed banks, torpedoes and mines, are listed though the Arms screen offers them no other gun). `swap_candidates(guns, stock, race)` lists the guns the Arms screen offers in place of a stock gun on a ship of a race (the
 game's own test: the same `Mount Type`, not point defence, not excluded for the race; what the skirmish screen lists, the campaign's also needs a price). `skies(root)`, `map_sky(map)` and
 `scene_models(root)` are the skies a map's `sky` can name, the sky the battle draws for it (the `_LayerN` ending dropped) and the
-models a map object's `scene` can name; `next_dock_label(docks, type)` and `dock_number(label)` number dock points as the crane clips
+models a map object's `scene` can name; `scenery_models(root)` the ones that can become a new scenery type of their own name (all but
+the skies, HUD markers, guns, ship and base debris and the `_Layer` parts of guns, shells and effects; PROVISIONAL); `next_dock_label(docks, type)` and `dock_number(label)` number dock points as the crane clips
 do; `game_rot(rotation)` writes a map object's `rot` (the inverse of `game_rotation`); `ref_ids(root, kind)` lists what a field
 marked `x-ref: <kind>` may name (none for `race`, `fleet_type`, `team` and the mission's own `message` / `speech` / `ship_name`);
 `is_retail_mission(id)`, `MOD_FOLDERS` and `bundled_mods_dir_for(bin, cwd)` are the retail mission ids, the top folders of a mod and

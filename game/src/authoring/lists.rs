@@ -55,6 +55,13 @@ pub fn scene_models(root: &Path) -> Vec<(String, String)> {
     out
 }
 
+/// The models of [`scene_models`] that can become a new scenery type of their own name (a map object's `type` and `scene` both the
+/// model's name), as `(name, path)` sorted by name: every model but the ones the battle draws as something else (skies, HUD markers,
+/// guns, ship and base debris, the parts of guns, shells and effects; `data::scenery_model`, PROVISIONAL).
+pub fn scenery_models(root: &Path) -> Vec<(String, String)> {
+    scene_models(root).into_iter().filter(|(_, path)| crate::data::scenery_model(path)).collect()
+}
+
 /// The number of a dock point's `label` (`DockPoint3` is 3; 0 when it has none), which picks the base's crane clip.
 pub use crate::docking::dock_number;
 
@@ -206,6 +213,20 @@ mod tests {
                 ("skybox_09_Layer1".into(), "models/sky/skybox_09_Layer1.glb".into())
             ]
         );
+        // what can become a scenery type of its own: not the skies, HUD markers, guns, debris or `_Layer` parts (#1042)
+        for rel in [
+            "models/ui/MARKER.glb",
+            "models/weapons/gun_X.glb",
+            "models/debris/MastBroken.glb",
+            "models/scenery/Shell_Layer1.glb",
+            "models/bases/BaseFortBroken1.glb",
+            "models/mymod/Tower.glb",
+        ] {
+            put(rel, "x");
+        }
+        let names = |list: Vec<(String, String)>| list.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        assert_eq!(names(scenery_models(&root)), ["BaseFort", "Rock", "Tower"]);
+        assert_eq!(scene_models(&root).len(), 11, "scene_models still lists every model");
         let ids = |kind: &str| {
             let (ids, problems) = ref_ids(&root, kind).unwrap();
             assert!(problems.is_empty(), "{kind}: {problems:?}");
@@ -232,6 +253,36 @@ mod tests {
             assert!(ref_ids(&root, kind).is_some() || ["race", "fleet_type", "team", "message", "speech", "ship_name"].contains(&kind), "{kind}");
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The retail import: every model the maps place as a scene can become a scenery type, and every model listed draws as one: a
+    /// glTF whose scene 0 (what the spawner loads) reaches a mesh, and whose triangles make a collision entry (#1042).
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn retail_scenery_models() {
+        let root = crate::authoring::base_assets().expect("imported assets (make assets)");
+        let listed = scenery_models(&root);
+        assert!(!listed.is_empty() && listed.len() < scene_models(&root).len());
+        for entry in std::fs::read_dir(root.join("maps")).unwrap().flatten() {
+            let map = crate::data::try_json(&entry.path().join("map.json")).unwrap_or_default();
+            for scene in map["objects"].as_array().into_iter().flatten().filter_map(|o| o["scene"].as_str()) {
+                assert!(listed.iter().any(|(name, _)| name == scene), "{:?}: the scene {scene} is not listed", entry.file_name());
+            }
+        }
+        for (name, path) in &listed {
+            let bytes = std::fs::read(root.join(path)).unwrap();
+            let (doc, _) = crate::data::glb_json(&bytes).unwrap_or_else(|| panic!("{name}: no glTF"));
+            let nodes = &doc["nodes"];
+            let roots = doc["scenes"][0]["nodes"].as_array().unwrap_or_else(|| panic!("{name}: no scene 0"));
+            let mut stack: Vec<u64> = roots.iter().filter_map(Value::as_u64).collect();
+            let mut mesh = false;
+            while let Some(n) = stack.pop() {
+                mesh |= nodes[n as usize].get("mesh").is_some();
+                stack.extend(nodes[n as usize]["children"].as_array().into_iter().flatten().filter_map(Value::as_u64));
+            }
+            assert!(mesh, "{name}: scene 0 draws no mesh");
+            super::super::scenery_collision(&bytes).unwrap_or_else(|e| panic!("{name}: {}", e.message));
+        }
     }
 
     #[test]
