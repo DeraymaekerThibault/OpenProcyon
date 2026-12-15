@@ -5,7 +5,7 @@
 //! The last step presses another player's alliance icon (#369 phase 3 D): two humans pressing each other's ally on a free-for-all
 //! map; on a team map the press is dropped.
 use crate::commands::{Commander, Engine, Kind, Orders, PlayerId, Players, Replay};
-use crate::interpolate::Interp;
+use crate::interpolate::{Interp, tick_pose};
 use crate::{EngineOrder, Ship};
 use bevy::prelude::*;
 
@@ -67,11 +67,13 @@ pub fn orders(
         let order = if p.step == 22 {
             other_player(players.as_deref(), commander.0).map(|with| Kind::Alliance { with })
         } else {
-            let at = sim_pose(tf, interp);
+            // The tick's poses, not the drawn ones: those depend on where the frame falls between ticks, so an order built from them
+            // would differ between a run and its replay with `--as-player` (#792).
+            let at = tick_pose(tf, interp);
             let enemy = ships
                 .iter()
                 .filter(|(_, s, h, ..)| s.side != mine.side && !h.destroyed)
-                .map(|(e, _, _, tf, interp)| (e, sim_pose(tf, interp).translation.distance_squared(at.translation)))
+                .map(|(e, _, _, tf, interp)| (e, tick_pose(tf, interp).translation.distance_squared(at.translation)))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(e, _)| e);
             order(p.step, me, &at, enemy)
@@ -87,12 +89,6 @@ pub fn orders(
 /// The first player in the players table other than `me` (none alone): with two humans, each presses the other's icon.
 fn other_player(players: Option<&Players>, me: PlayerId) -> Option<PlayerId> {
     players?.list.keys().copied().find(|id| *id != me)
-}
-
-/// A ship's pose on the battle tick, not the one drawn between ticks (`interpolate`): the drawn pose depends on how the frames
-/// fall between ticks, so an order built from it would differ between a run and its replay with `--as-player` (#792).
-fn sim_pose(tf: &Transform, interp: Option<&Interp>) -> Transform {
-    interp.map_or(*tf, |i| i.sim_pose(tf))
 }
 
 /// Step `step`'s order for the command ship `me` at the tick pose `at`, `enemy` the nearest enemy (none for the steps that only
@@ -125,26 +121,33 @@ fn order(step: usize, me: Entity, at: &Transform, enemy: Option<Entity>) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixed_tests::{frame, frame_micros, interpolated_ship, moving_ship};
+    use crate::commands::Outbox;
+    use crate::fixed_tests::{frame_micros, interpolated_ship};
 
     /// #792: the replay with `--as-player 1` desynced because the script's move order was built from the drawn pose, which
-    /// depends on where the frame falls between ticks. Built from the tick's pose, it is the order a run without interpolation
-    /// (or with other frame times) gives.
+    /// depends on where the frame falls between ticks (and a replay's overstep is not the recording's). Run on frames of half a
+    /// tick, so every other frame is drawn half-way, the script's move orders still come from the tick's pose.
     #[test]
     fn the_scripts_orders_come_from_the_tick_pose_not_the_drawn_one() {
-        let (mut drawn_app, e) = interpolated_ship();
-        let (mut reference, r) = moving_ship();
-        for app in [&mut drawn_app, &mut reference] {
-            frame(app, 33);
-            frame_micros(app, 16_500); // drawn half-way between two ticks
+        let (mut app, e) = interpolated_ship();
+        app.insert_resource(crate::Config { script: Some(crate::smoke::Script::Commands), ..default() })
+            .init_resource::<Outbox>()
+            .add_systems(Update, orders);
+        app.world_mut().entity_mut(e).insert(Commander(PlayerId(0)));
+        let mut moves = 0;
+        for _ in 0..2600 {
+            frame_micros(&mut app, 16_500);
+            let sent = std::mem::take(&mut app.world_mut().resource_mut::<Outbox>().0);
+            let drawn = *app.world().get::<Transform>(e).unwrap();
+            let tick = tick_pose(&drawn, app.world().get::<Interp>(e));
+            for c in sent {
+                let Kind::Move { to, append, .. } = c.kind else { continue };
+                assert_ne!(drawn.translation, tick.translation, "the order must fall on a frame drawn between ticks for this test to mean anything");
+                let side = if append { tick.right() } else { tick.forward() };
+                assert_eq!(to, tick.translation + side * 300.0);
+                moves += 1;
+            }
         }
-        let drawn = *drawn_app.world().get::<Transform>(e).unwrap();
-        let tick = *reference.world().get::<Transform>(r).unwrap();
-        assert_ne!(drawn.translation, tick.translation, "the drawn pose must differ from the tick's for this test to mean anything");
-        let at = sim_pose(&drawn, drawn_app.world().get::<Interp>(e));
-        assert_eq!(at, tick);
-        for (step, to) in [(9, tick.translation + tick.forward() * 300.0), (10, tick.translation + tick.right() * 300.0)] {
-            assert_eq!(order(step, e, &at, None), Some(Kind::Move { ship: e, to, append: step == 10 }));
-        }
+        assert_eq!(moves, 2, "steps 9 and 10");
     }
 }

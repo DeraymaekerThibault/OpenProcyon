@@ -11,7 +11,7 @@ fn clock() -> App {
     app
 }
 
-pub(crate) fn frame(app: &mut App, ms: u64) {
+fn frame(app: &mut App, ms: u64) {
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(ms)));
     app.update();
 }
@@ -111,7 +111,7 @@ pub(crate) fn synthetic_class() -> data::Class {
     data::Class::bare("Synthetic")
 }
 
-pub(crate) fn moving_ship() -> (App, Entity) {
+fn moving_ship() -> (App, Entity) {
     // Hand-authored test physics, not a copy of any imported ship.
     let class = synthetic_class();
     let ship = Ship { heading: 0.0, speed: 2.0, order: EngineOrder::Full, goal: Some(0.5), ..Ship::new(0, Side::Player) };
