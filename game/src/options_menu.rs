@@ -720,8 +720,12 @@ fn context_cursor(
             let point = crate::view::ray_on_sea(ray);
             if let (Some(gun), Some(point)) = (gun, point) {
                 let a = crate::combat::LobAimed { gun, solution: crate::combat::lob_solution(&lib, class, health, g, tf, bank, point), point };
-                if let Some(sprite) = a.cursor(&lib).map(String::from) {
+                // The marker shows with or without a cursor; a gun without a lob cursor keeps the hover cursors.
+                let sprite = a.cursor(&lib).map(String::from);
+                if sprite.is_some() || a.marker(&lib).is_some() {
                     aim = Some(a);
+                }
+                if let Some(sprite) = sprite {
                     return Some((sprite.into(), cursor));
                 }
             }

@@ -273,22 +273,22 @@ pub(super) struct GunDoc {
     beam: Value,
     /// Not retail: the weapon-bar and Arms-screen icon, a HUD sprite (`WeaponBar_GunIcon_...`). Default: from the gun's name (the
     /// weapon it names, sized by Heavy / Light and Dual); for an entry that `extends` another, that entry's icon.
-    #[serde(default, deserialize_with = "lenient")]
+    #[serde(default)]
     #[schemars(title = "Icon", extend("x-ref" = "sprite", "x-group" = "Look and sound"))]
     icon: Option<String>,
     /// Not retail: the name the Arms screen shows. Default: the gun's name without `Gun_`, `_` read as spaces.
-    #[serde(default, deserialize_with = "lenient")]
+    #[serde(default)]
     #[schemars(title = "Name", extend("x-group" = "Basics"))]
     display_name: Option<String>,
     /// Not retail: the cursor over the sea while the gun's bank is armed (a lobbing or mine-laying gun): two HUD sprites, with and
     /// without a firing solution. Default: from the gun's bullet, the retail cursor of a gravity charge, a Nova mortar or (any
     /// other blast) a star mortar; none for any other bullet.
-    #[serde(default, deserialize_with = "lenient")]
+    #[serde(default)]
     #[schemars(title = "Lob cursor", extend("x-ref" = "sprite", "x-group" = "Look and sound"))]
     lob_cursor: Option<[String; 2]>,
     /// Not retail: the marker laid on the sea where the armed bank will fire: two models, with and without a firing solution.
     /// Default: from the gun's bullet, like `lob_cursor`.
-    #[serde(default, deserialize_with = "lenient")]
+    #[serde(default)]
     #[schemars(title = "Lob marker", extend("x-ref" = "model", "x-group" = "Look and sound"))]
     lob_marker: Option<[String; 2]>,
 }
@@ -599,10 +599,12 @@ pub fn extend_entries(entries: &mut serde_json::Map<String, Value>, by_name: &[(
                 chain.pop();
                 match base {
                     Ok(base) => {
-                        // The parent's value of a name-given key it leaves out: what its own name gives, unless the entry's name gives it too.
+                        // The parent's value of a name-given key it leaves out: what its own name gives, unless the entry's name gives it too
+                        // or the entry unsets the key (then its own name decides).
+                        let unsets = |k: &str| entry["unset"].as_array().is_some_and(|u| u.iter().any(|p| p.as_str() == Some(format!("/{k}").as_str())));
                         let inherited: Vec<(&str, Value)> = by_name
                             .iter()
-                            .filter(|(k, _)| base.get(*k).is_none())
+                            .filter(|(k, _)| base.get(*k).is_none() && !unsets(k))
                             .map(|(k, rule)| (*k, rule(p)))
                             .filter(|(k, v)| by_name.iter().any(|(n, rule)| n == k && rule(name) != *v))
                             .collect();
@@ -728,7 +730,6 @@ mod tests {
         odd["icon"] = json!("WeaponBar_GunIcon_Mod");
         odd["display_name"] = json!("Mod mortar");
         odd["lob_cursor"] = json!(["A", "B"]);
-        odd["lob_marker"] = json!(["only one"]);
         both("Gun_Mortar", &odd);
         odd["SoundName"] = json!("Fire");
         both("Gun_Cannon", &odd);
@@ -785,7 +786,8 @@ mod tests {
             "Gun_NovaMortar_Long": {"extends": "Gun_NovaMortar"},
             "Gun_Drawn": {"extends": "Gun_NovaMortar", "icon": "WeaponBar_GunIcon_Mine"},
             "Gun_Lancer_Light": {"extends": "Gun_Drawn"},
-            "Gun_Bare": {"extends": "Gun_Drawn", "unset": ["/icon"]}
+            "Gun_Bare": {"extends": "Gun_Drawn", "unset": ["/icon"]},
+            "Gun_Lancer_Heavy_Own": {"extends": "Gun_NovaMortar", "unset": ["/icon"]}
         });
         let entries = table.as_object_mut().unwrap();
         assert!(resolve_entries(GUNS, entries).is_empty());
@@ -797,6 +799,7 @@ mod tests {
         assert_eq!(def("Gun_NovaMortar_Long").icon, nova);
         assert_eq!(def("Gun_Lancer_Light").icon, "WeaponBar_GunIcon_Mine", "a parent's own key is inherited like any other");
         assert_eq!(def("Gun_Bare").icon, "WeaponBar_GunIcon_Cannon_Medium", "unset: what the entry's own name gives");
+        assert_eq!(def("Gun_Lancer_Heavy_Own").icon, "WeaponBar_GunIcon_Lancer_Heavy", "unset of a name-given icon too");
         assert_eq!(def("Gun_NovaMortar").icon, nova);
         // a bullet table inherits nothing by name
         let mut bullets = json!({"Bullet_A": bullet(), "Bullet_B": {"extends": "Bullet_A"}});
@@ -814,6 +817,13 @@ mod tests {
         g["visual"]["pivot"] = json!([1, 2]);
         let e = gun_from_value("Gun_Mod", g).unwrap_err();
         assert!(e.contains("Gun_Mod") && e.contains("pivot"), "{e}");
+        // the engine's own keys are read strictly: a wrong shape is an error, not the default art
+        for (key, bad) in [("lob_cursor", json!("Cursor_Spark")), ("lob_marker", json!(["only one"])), ("icon", json!(3)), ("display_name", json!(["x"]))] {
+            let mut g = gun();
+            g[key] = bad;
+            let e = gun_from_value("Gun_Mod", g).unwrap_err();
+            assert!(e.contains("Gun_Mod"), "{key}: {e}");
+        }
     }
 
     #[test]

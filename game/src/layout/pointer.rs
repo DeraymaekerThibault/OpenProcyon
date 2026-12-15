@@ -39,15 +39,17 @@ pub(super) fn cursor(
     // Arms screen (#984) either, which are drawn above it: the system pointer shows there.
     let covered = crate::menu::covered(dialog.as_deref(), crew.as_deref());
     let in_battle = crate::menu::battle_owns_pointer(*state.get(), ig.page(), covered) && loading.is_none();
-    // A sprite no cursor key stands for (a mod gun's `lob_cursor`): drawn at its own size, centred on the pointer (PROVISIONAL).
+    // A sprite no cursor key stands for (a mod gun's `lob_cursor`): drawn at its own size, centred on the pointer (PROVISIONAL); the
+    // plain pointer when the art set lacks it, so the player is never left without one.
     let own;
     let pick = match &hover.0 {
         Some((sprite, at)) => match hl::cursor_key(sprite) {
             Some(k) => cursors.get(k).map(|c| (k, c, *at)),
-            None => {
+            None if crate::sprites::sprite_in(&assets, snap.skin, sprite, crate::sprites::IDLE).is_some() => {
                 own = hl::CursorPic { image: String::new(), sprite: Some(sprite.to_string()), units: Some("ref".into()), size: [0.0, 0.0], hot: None };
                 Some((sprite.as_ref(), &own, *at))
             }
+            None => cursors.get(hl::DEFAULT_CURSOR).map(|c| (hl::DEFAULT_CURSOR, c, *at)),
         },
         None if in_battle => window.cursor_position().and_then(|at| cursors.get(hl::DEFAULT_CURSOR).map(|c| (hl::DEFAULT_CURSOR, c, at))),
         None => None,

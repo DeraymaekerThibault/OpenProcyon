@@ -855,9 +855,12 @@ guns do. `icon`: the weapon-bar and Arms-screen icon, a HUD sprite (`hud/sprites
 name contains (`Gun_Lancer_Heavy` shows `WeaponBar_GunIcon_Lancer_Heavy`, an unknown name a cannon's). `display_name`: the name on
 the Arms screen, default the gun's name without `Gun_`, `_` read as spaces. `lob_cursor`: the pointer over the sea while the bank is
 armed, two HUD sprites, `[with a firing solution, without]`; `lob_marker`: the model laid on the sea where it will fire, two model
-names the same way. Both default to the retail art of the bullet's payload (a gravity charge's, a Nova mortar's, a star mortar's for
-any other `blast`), and a gun with no lob cursor arms without one. A cursor sprite of your own is drawn at its size, centred on the
-pointer (PROVISIONAL). `{"lob_cursor": ["Cursor_Spark", "Cursor_Spark_NoSolution"]}` with your own `hud/sprites/Cursor_Spark/...`.
+file names the same way, with their `.glb` (found by name under `models/`). Both default to the retail art of the bullet's payload (a
+gravity charge's, a Nova mortar's, a star mortar's for any other `blast`); a gun with no lob cursor arms with the usual pointer, and
+one with no marker lays none. A cursor sprite of your own is drawn at its size, centred on the pointer (PROVISIONAL); one the art set
+lacks shows the plain pointer. A value of the wrong shape (a string where a pair is needed) stops the game at launch with an error
+naming the gun. `{"lob_cursor": ["Cursor_Spark", "Cursor_Spark_NoSolution"], "lob_marker": ["Spark_Target.glb",
+"Spark_Target_NoSolution.glb"]}` with your own `hud/sprites/Cursor_Spark/...` and models.
 
 **Bullet keys.** Required: `lifetime` (seconds; a shell older than this is removed), `impact_vol`, `impact_max` (the impact sounds'
 volume and maximum distance), `impact_snd` (an object, may be `{}`) and `damage`. `damage` is keyed by the six materials `Wood`,
