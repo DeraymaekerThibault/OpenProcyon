@@ -20,7 +20,7 @@ const fn flag(name: &'static str, value: bool, scripted: bool, recorded: bool) -
     Flag { name, value, scripted, recorded }
 }
 /// The flags the game knows by kind. Flags that only need their text in `HELP` and are read where they are used are not listed.
-pub const FLAGS: [Flag; 33] = [
+pub const FLAGS: [Flag; 34] = [
     flag("--script", true, true, false),
     flag("--replay", true, false, false),
     flag("--as-player", true, false, false),
@@ -53,6 +53,7 @@ pub const FLAGS: [Flag; 33] = [
     flag("--menu", true, true, true),
     flag("--map", true, true, true),
     flag("--mission", true, true, true),
+    flag("--try-weapon", true, true, true),
     flag("--seed", true, false, true),
 ];
 
@@ -144,6 +145,9 @@ Mod authoring (no window, no assets needed unless said):
   --check-mission <map id|all>   check the mission rules of a map (needs assets; takes --mod)
   --dump-schemas <folder>        write the JSON Schemas of ship, guns, bullets, crew nodes, lights, mod, map, mission, script, media, collision and docks files
   --dump-rule-schema [file]      write the mission rule schema (stdout without a file)
+  --try-weapon <gun id>          start a test battle to try one gun (needs assets; takes --mod): the gun on every mount of the
+                                 human's ship (--ship, else Ship_Navy_Cutter), a target that does not fire back (--enemies), which
+                                 the ship opens fire on (auto fire on); an unknown gun, ship or target: the message and exit 2
   --scenery-collision <model.glb> [file]  write the data/collision.json entry a scenery model collides with (stdout
                                  without a file), to store under the scenery's type in a mod's data/collision.json
   --rule-trace, --why <rule>     while a mission plays, log why rules have not fired
@@ -359,6 +363,7 @@ mod tests {
             "--check-mission",
             "--dump-schemas",
             "--dump-rule-schema",
+            "--try-weapon",
             "--rule-trace",
             "--why",
             "--rule-report",
@@ -410,7 +415,7 @@ mod tests {
             assert!(HELP.contains(f.name) || INTERNAL.contains(&f.name), "{} is in the table but neither in --help nor internal", f.name);
         }
         let scripted: Vec<&str> = FLAGS.iter().filter(|f| f.scripted).map(|f| f.name).collect();
-        assert_eq!(scripted, ["--script", "--find-games", "--shot", "--menu", "--map", "--mission"]);
+        assert_eq!(scripted, ["--script", "--find-games", "--shot", "--menu", "--map", "--mission", "--try-weapon"]);
         assert_eq!(flag_named("--seed").map(|f| (f.value, f.recorded)), Some((true, true)));
         assert!(flag_named("nonsense").is_none());
     }

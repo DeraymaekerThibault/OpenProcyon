@@ -18,7 +18,7 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    `make smoke WHAT=changed` runs only the smokes that the files changed against the merge base with origin/main (and uncommitted ones)
    map to; the map is `MAP` in `tools/smokes.py` (combat, ship: battle check + damage, target, course, opening-m4; rules, campaign: briefing-skip,
    lifeboat-m1, storm-m3, hunt-m3; docking, boarding: dock + battle check; classic, panels, menu: pause, fleet, mods; fx, render: fxtest;
-   lib.rs, loading, smoke/: everything). `WHAT=<regex>` picks smokes by name.
+   scenario/try_weapon, crew_arms/fitting: try-weapon, try-weapon-mod (`--try-weapon` with a retail gun and the canister-shot mod's); lib.rs, loading, smoke/: everything). `WHAT=<regex>` picks smokes by name.
    `make autoplay [ARGS="1 2"]` (`tools/autoplay.py`) plays campaign missions with the `--script mission` autopilot and prints a
    table per mission: outcome (won, lost, time limit, stuck in NIS, panic), peak entities/particles, slowest frame and how many
    mission rules never fired (named in the log). It finds crashes and soft-locks, not fidelity problems.
