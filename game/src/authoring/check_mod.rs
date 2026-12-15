@@ -408,7 +408,7 @@ impl Checker<'_> {
             let Some(map) = crate::data::try_json(&self.root.join("maps").join(&id).join("map.json")) else { continue };
             let file = format!("maps/{id}/map.json");
             let mission = self.root.join("maps").join(&id).join("mission.json").is_file();
-            for (path, message) in if mission { vec![] } else { crate::menu::lobby_check(&map).problems } {
+            for (path, message) in crate::menu::lobby_check_folder(&map, mission).problems {
                 self.error(&file, path, message);
             }
             let mut found = map_index_findings(&self.root, &id, &map, self.have_base);

@@ -206,7 +206,10 @@ fn check_docs(dir: &Path, id: &str, rules_name: &str, mission: &Value, map: Opti
     let note = |level, field: &str, message: &str| Problem::new(level, "(mission)", "files", field, message).with_file(&format!("{id}/{field}"));
     // What the mission points at: skipped without imported assets, since there is nothing to look in.
     let picture = |f: &str| dir.join(f).is_file();
-    let ship = |c: &str| lookups.as_ref().is_some_and(|l| (l.also_ship)(c) || l.root.join("ships").join(c).join("ship.json").is_file());
+    // The loader's class ids, matched exactly: a `type` that differs only in case drops the ship on every platform, though a
+    // case-insensitive file system would open its `ship.json`.
+    let classes: std::collections::HashSet<String> = lookups.as_ref().map(|l| crate::data::ship_ids(l.root).into_iter().collect()).unwrap_or_default();
+    let ship = |c: &str| lookups.as_ref().is_some_and(|l| (l.also_ship)(c)) || classes.contains(c);
     let sound = |f: &str| lookups.as_ref().is_some_and(|l| (l.sound)(f));
     let (ships_dir, sound_dir) = lookups.as_ref().map_or((false, false), |l| (l.root.join("ships").is_dir(), l.root.join("sound").is_dir()));
     let look =
@@ -305,6 +308,29 @@ mod tests {
         assert!(
             lines(check_mission_in(&MissionLookups::new(&root, false), "m", &edited, &map, &Value::Null, false, &[])).iter().all(|l| !l.contains("frigate") && !l.contains("gone"))
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A ship `type` is matched against the loader's class ids by exact case, on every platform: `Sloop` for the class `sloop` is an
+    /// error even where the file system would open `ships/Sloop/ship.json` (Windows, macOS).
+    #[test]
+    fn a_ship_class_differing_only_in_case_is_flagged() {
+        let root = std::env::temp_dir().join(format!("procyon-case-{}", std::process::id()));
+        let dir = root.join("maps/m");
+        for d in [dir.clone(), root.join("ships/sloop"), root.join("sound")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(root.join("ships/sloop/ship.json"), "{}").unwrap();
+        let mission = json!({"players": [], "ships": [{"type": "sloop"}, {"type": "Sloop"}], "rules": []});
+        std::fs::write(dir.join("mission.json"), mission.to_string()).unwrap();
+        std::fs::write(dir.join("map.json"), "{}").unwrap();
+        let types = |p: Vec<Problem>| p.into_iter().filter(|p| p.field == "type").map(|p| p.to_string()).collect::<Vec<_>>();
+        let look = MissionLookups::new(&root, true);
+        let in_memory = types(check_mission_in(&look, "m", &mission, &json!({}), &Value::Null, false, &[]));
+        let on_disk = types(check_map_docs(&dir, Some((&root, &|_: &str| false))).unwrap().0);
+        for found in [&in_memory, &on_disk] {
+            assert!(found.len() == 1 && found[0].contains("'Sloop'"), "{found:#?}");
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 
