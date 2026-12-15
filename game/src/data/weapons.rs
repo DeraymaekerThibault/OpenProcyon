@@ -20,6 +20,18 @@ const LOB_ANGLE: f64 = 0.785;
 const BULLET_HITPOINTS: f64 = 1.0;
 /// `Is PointDefense Gun`, `Is TorpedoLauncher Gun`, `CalculateAccuracyDeviationDuringBurst` and `Is Lobbing Gun`.
 const FLAG: bool = false;
+/// A gun's `beam` block: `charge`, `duration`, `tick` (seconds), `ramp` (per second), `max_power`, `width` (world units), `color`.
+const BEAM_CHARGE: f64 = 1.5;
+const BEAM_DURATION: f64 = 3.0;
+const BEAM_TICK: f64 = 0.25;
+const BEAM_RAMP: f64 = 0.0;
+const BEAM_MAX_POWER: f64 = 1.0;
+const BEAM_WIDTH: f64 = 0.4;
+const BEAM_COLOR: [f64; 3] = [0.5, 1.5, 2.0];
+/// A number of a bullet's `blast` or `mine` block (`radius`, `duration`, `sight`, `speed`).
+const BLOCK_NUMBER: f64 = 0.0;
+/// A gravity charge's `blast.magnitude`: the retail value, for imports made before `magnitude` was exported.
+const GRAV_MAGNITUDE: f64 = 40000.0;
 
 /// The keys of a gun entry that name a bullet (a key of `data/weapons/bullets.json`), the ones the loader reads (`GunDoc`):
 /// the bullet it fires and the second one it can switch to. `NoBulletType` in the second means none.
@@ -122,6 +134,26 @@ fn lob_art(kind: &str) -> Option<([String; 2], [String; 2])> {
 /// A field the original reader took with `as_str()`, `as_f64()`, ... and a default: a missing value or one of the wrong type is `None`.
 pub(crate) fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
     Ok(Value::deserialize(d).ok().and_then(|v| serde_json::from_value(v).ok()))
+}
+
+/// A typed block (`beam`, `blast`, `mine`, `travel_snd`): `null` is none, a value of the wrong shape an error that names the block.
+fn block<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(key: &str, d: D) -> Result<Option<T>, D::Error> {
+    match Value::deserialize(d)? {
+        Value::Null => Ok(None),
+        v => serde_json::from_value(v).map(Some).map_err(|e| serde::de::Error::custom(format!("{key}: {e}"))),
+    }
+}
+fn beam_block<'de, D: Deserializer<'de>>(d: D) -> Result<Option<BeamDoc>, D::Error> {
+    block("beam", d)
+}
+fn blast_block<'de, D: Deserializer<'de>>(d: D) -> Result<Option<BlastDoc>, D::Error> {
+    block("blast", d)
+}
+fn mine_block<'de, D: Deserializer<'de>>(d: D) -> Result<Option<MineDoc>, D::Error> {
+    block("mine", d)
+}
+fn travel_block<'de, D: Deserializer<'de>>(d: D) -> Result<Option<TravelSound>, D::Error> {
+    block("travel_snd", d)
 }
 
 /// A game-frame point: at least three numbers (more are ignored, as before).
@@ -297,11 +329,10 @@ pub(super) struct GunDoc {
     #[serde(rename = "Can Be Fired While Cloaked", default, deserialize_with = "lenient")]
     #[schemars(title = "Fires while cloaked", extend("x-group" = "Firing"))]
     cloak_fire: Option<bool>,
-    /// Not retail: a beam gun's `beam` block (`charge`, `duration`, `tick`, `ramp`, `max_power`; see docs/modding.md "A new weapon").
-    /// Not retail: the mod beam block (`BeamDef::from_json` keeps its own defaults).
-    #[serde(default)]
+    /// Not retail: a beam gun: it charges, then holds a beam that burns the first enemy ship it crosses (docs/modding.md "Beam guns").
+    #[serde(default, deserialize_with = "beam_block")]
     #[schemars(title = "Beam", extend("x-group" = "Firing"))]
-    beam: Value,
+    beam: Option<BeamDoc>,
     /// Not retail: the weapon-bar and Arms-screen icon, a HUD sprite (`WeaponBar_GunIcon_...`). Default: from the gun's name (the
     /// weapon it names, sized by Heavy / Light and Dual); for an entry that `extends` another, that entry's icon.
     #[serde(default)]
@@ -371,8 +402,112 @@ impl GunDoc {
             muzzle_fx: self.muzzle_fx,
             sound: self.sound.filter(|s| !s.is_empty()).map(|s| (s, self.sound_volume.unwrap_or(SOUND_VOLUME) as f32, self.sound_distance.unwrap_or(SOUND_DISTANCE) as f32)),
             lob: self.lobbing.unwrap_or(FLAG).then(|| self.lob_angle.unwrap_or(LOB_ANGLE) as f32),
-            beam: BeamDef::from_json(&self.beam),
+            beam: self.beam.map(BeamDoc::into_def),
         }
+    }
+}
+
+/// Not retail: a gun's `beam` block. Every key is optional; a value of the wrong type stops the load naming the gun.
+#[derive(Deserialize, JsonSchema)]
+pub(super) struct BeamDoc {
+    /// Seconds of charging before the beam fires (the gun glows at its first muzzle).
+    #[serde(default)]
+    #[schemars(title = "Charge time", extend("default" = BEAM_CHARGE))]
+    charge: Option<f64>,
+    /// Seconds the beam is held; then the gun reloads for `TimeBetweenBursts`.
+    #[serde(default)]
+    #[schemars(title = "Beam time", extend("default" = BEAM_DURATION))]
+    duration: Option<f64>,
+    /// Seconds between damage ticks while the beam is on a ship; each tick deals the bullet's damage (at least 0.02).
+    #[serde(default)]
+    #[schemars(title = "Damage tick", extend("default" = BEAM_TICK))]
+    tick: Option<f64>,
+    /// Damage multiplier gained per second the beam stays on the same ship (1 + `ramp` x seconds).
+    #[serde(default)]
+    #[schemars(title = "Power ramp", extend("default" = BEAM_RAMP))]
+    ramp: Option<f64>,
+    /// The highest damage multiplier the ramp reaches (at least 1).
+    #[serde(default)]
+    #[schemars(title = "Maximum power", extend("default" = BEAM_MAX_POWER))]
+    max_power: Option<f64>,
+    /// Look: the beam's width in world units.
+    #[serde(default)]
+    #[schemars(title = "Width", extend("default" = BEAM_WIDTH))]
+    width: Option<f64>,
+    /// Look: the beam's colour, linear `[r, g, b]` (above 1 blooms).
+    #[serde(default)]
+    #[schemars(title = "Colour", extend("default" = BEAM_COLOR))]
+    color: Option<[f64; 3]>,
+}
+
+impl BeamDoc {
+    fn into_def(self) -> BeamDef {
+        let f = |v: Option<f64>, d: f64| v.unwrap_or(d) as f32;
+        BeamDef {
+            charge: f(self.charge, BEAM_CHARGE).max(0.0),
+            duration: f(self.duration, BEAM_DURATION).max(0.0),
+            tick: f(self.tick, BEAM_TICK).max(0.02),
+            ramp: f(self.ramp, BEAM_RAMP).max(0.0),
+            max_power: f(self.max_power, BEAM_MAX_POWER).max(1.0),
+            width: f(self.width, BEAM_WIDTH).max(0.01),
+            color: self.color.unwrap_or(BEAM_COLOR).map(|c| c as f32),
+        }
+    }
+}
+
+/// A bullet's `blast` block. A missing number is 0.
+#[derive(Default, Deserialize, JsonSchema)]
+pub(super) struct BlastDoc {
+    /// The blast sphere's (or gravity well's) final radius.
+    #[serde(default)]
+    #[schemars(title = "Radius", extend("default" = BLOCK_NUMBER))]
+    radius: f64,
+    /// Seconds the sphere takes to grow (a gravity well: seconds it pulls).
+    #[serde(default)]
+    #[schemars(title = "Duration", extend("default" = BLOCK_NUMBER))]
+    duration: f64,
+    /// A gravity well's pull at its strongest (`kind` `GravCharge` only).
+    #[serde(default)]
+    #[schemars(title = "Pull strength", extend("default" = GRAV_MAGNITUDE))]
+    magnitude: Option<f64>,
+}
+
+/// A bullet's `mine` block. A missing number is 0.
+#[derive(Deserialize, JsonSchema)]
+pub(super) struct MineDoc {
+    /// Distance within which the mine sees a ship and drifts toward it.
+    #[serde(default)]
+    #[schemars(title = "Sight range", extend("default" = BLOCK_NUMBER))]
+    sight: f64,
+    /// The speed it drifts at.
+    #[serde(default)]
+    #[schemars(title = "Drift speed", extend("default" = BLOCK_NUMBER))]
+    speed: f64,
+}
+
+/// A bullet's `travel_snd`: `[sound, volume, max distance]`, exactly three values.
+#[derive(Deserialize)]
+pub(super) struct TravelSound(String, f64, f64);
+
+impl JsonSchema for TravelSound {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "TravelSound".into()
+    }
+    fn inline_schema() -> bool {
+        true
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "array",
+            "prefixItems": [
+                {"type": "string", "title": "Sound", "x-ref": "sound"},
+                {"type": "number", "title": "Volume"},
+                {"type": "number", "title": "Range"}
+            ],
+            "items": false,
+            "minItems": 3,
+            "maxItems": 3
+        })
     }
 }
 
@@ -427,17 +562,17 @@ pub(super) struct BulletDoc {
     /// An exploding shell: a blast sphere growing to `radius` over `duration` seconds. With `kind` `GravCharge`, a gravity well of
     /// `radius` that pulls everything inside toward its centre for `duration` seconds, `magnitude` at its strongest (default 40000).
     /// Not read with `mine` or with `kind` `NovaMortar`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "blast_block")]
     #[schemars(title = "Blast", extend("x-group" = "Payload"))]
-    blast: Value,
+    blast: Option<BlastDoc>,
     /// A mine, `sight` and `speed`: it drifts at `speed` toward ships within `sight` and bursts on contact. Wins over `blast`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "mine_block")]
     #[schemars(title = "Mine", extend("x-group" = "Payload"))]
-    mine: Value,
-    /// Looping sound of the flying shell: `[name, volume, max distance]`; any other value plays none.
-    #[serde(default)]
+    mine: Option<MineDoc>,
+    /// Looping sound of the flying shell: `[name, volume, max distance]`.
+    #[serde(default, deserialize_with = "travel_block")]
     #[schemars(title = "Flight sound", extend("x-group" = "Look and sound"))]
-    travel_snd: Value,
+    travel_snd: Option<TravelSound>,
     /// Damage decal size: `Small`, `Medium` or `Large`.
     #[serde(default, deserialize_with = "lenient")]
     #[schemars(title = "Damage decal", extend("x-group" = "Look and sound"))]
@@ -483,13 +618,14 @@ impl BulletDoc {
             };
             damage.insert(material.clone(), [a, b, c, e, f].map(|v| v as f32));
         }
-        let f = |v: &Value, k: &str| v[k].as_f64().unwrap_or(0.0) as f32;
-        let payload = match (self.kind.as_deref().unwrap_or(""), &self.blast, &self.mine) {
-            (_, _, m) if m.is_object() => Payload::Mine { sight: f(m, "sight"), speed: f(m, "speed") },
+        let payload = match (self.kind.as_deref().unwrap_or(""), self.blast, self.mine) {
+            (_, _, Some(m)) => Payload::Mine { sight: m.sight as f32, speed: m.speed as f32 },
             ("NovaMortar", ..) => Payload::Nova,
-            // 40000: the retail value, for imports made before `magnitude` was exported.
-            ("GravCharge", bl, _) => Payload::Grav { radius: f(bl, "radius"), duration: f(bl, "duration"), magnitude: bl["magnitude"].as_f64().map_or(40000.0, |m| m as f32) },
-            (_, bl, _) if bl.is_object() => Payload::Blast { radius: f(bl, "radius"), duration: f(bl, "duration") },
+            ("GravCharge", bl, _) => {
+                let bl = bl.unwrap_or_default();
+                Payload::Grav { radius: bl.radius as f32, duration: bl.duration as f32, magnitude: bl.magnitude.unwrap_or(GRAV_MAGNITUDE) as f32 }
+            }
+            (_, Some(bl), _) => Payload::Blast { radius: bl.radius as f32, duration: bl.duration as f32 },
             _ => Payload::Shell,
         };
         Ok(BulletDef {
@@ -510,7 +646,7 @@ impl BulletDoc {
             hit_fx: self.hit_fx,
             bullet_fx: self.bullet_fx,
             payload,
-            travel_snd: self.travel_snd.as_array().and_then(|a| Some((a.first()?.as_str()?.to_string(), a.get(1)?.as_f64()? as f32, a.get(2)?.as_f64()? as f32))),
+            travel_snd: self.travel_snd.map(|TravelSound(name, volume, range)| (name, volume as f32, range as f32)),
             decal: self.decal.and_then(|d| ["Small", "Medium", "Large"].iter().position(|x| *x == d)).map(|i| i as u8),
             ricochet_snd: self.ricochet_snd.map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default(),
             damage,
@@ -911,6 +1047,46 @@ mod tests {
         let mut bad = bullet();
         bad.as_object_mut().unwrap().remove("lifetime");
         assert!(bullet_from_value("Bullet_Mod", bad).unwrap_err().contains("lifetime"));
+    }
+
+    /// `beam`, `blast`, `mine` and `travel_snd` are typed (#257 step 3): a well-formed block reads as the untyped reader read it,
+    /// `null` is none, and a value of the wrong shape stops the load naming the entry and the block.
+    #[test]
+    fn typed_blocks_read_as_before_and_a_malformed_one_names_the_entry_and_the_block() {
+        for extra in [
+            json!({"blast": {"radius": 30, "duration": 1.5}}),
+            json!({"blast": {}}),
+            json!({"kind": "GravCharge", "blast": {"radius": 80, "duration": 6, "magnitude": 5000}}),
+            json!({"kind": "GravCharge"}),
+            json!({"mine": {"sight": 50, "speed": 20}, "blast": {"radius": 9}}),
+            json!({"mine": {}}),
+            json!({"travel_snd": ["Loop", 1, 50.5]}),
+            json!({"blast": null, "mine": null, "travel_snd": null}),
+        ] {
+            let b = with(bullet(), extra.clone());
+            assert_eq!(bullet_from_value("Bullet_Mod", b.clone()).unwrap(), super::super::legacy::bullet_def("Bullet_Mod", &b), "{extra}");
+        }
+        let b = bullet_from_value("Bullet_Mod", with(bullet(), json!({"travel_snd": ["Loop", 1, 50.5]}))).unwrap();
+        assert_eq!(b.travel_snd, Some(("Loop".into(), 1.0, 50.5)));
+        for (bad, block) in [
+            (json!({"blast": {"radius": "big"}}), "blast"),
+            (json!({"blast": 5}), "blast"),
+            (json!({"mine": {"sight": [1]}}), "mine"),
+            (json!({"travel_snd": ["Loop", 1]}), "travel_snd"),
+            (json!({"travel_snd": ["Loop", 1, 50, 2]}), "travel_snd"),
+            (json!({"travel_snd": "Loop"}), "travel_snd"),
+        ] {
+            let e = bullet_from_value("Bullet_Mod", with(bullet(), bad.clone())).unwrap_err();
+            assert!(e.contains("Bullet_Mod") && e.contains(block), "{bad}: {e}");
+        }
+        for beam in [json!({}), json!({"charge": 2, "tick": 0, "max_power": 0.5, "color": [1, 2, 3]}), json!(null)] {
+            let g = with(gun(), json!({"beam": beam}));
+            both("Gun_Beam", &g);
+        }
+        for beam in [json!({"charge": "slow"}), json!({"color": [1, 2]}), json!(true)] {
+            let e = gun_from_value("Gun_Beam", with(gun(), json!({"beam": beam.clone()}))).unwrap_err();
+            assert!(e.contains("Gun_Beam") && e.contains("beam"), "{beam}: {e}");
+        }
     }
 
     #[test]

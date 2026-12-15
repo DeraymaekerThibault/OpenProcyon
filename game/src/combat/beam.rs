@@ -333,7 +333,7 @@ mod tests {
     use super::*;
 
     fn def() -> BeamDef {
-        BeamDef::from_json(&serde_json::json!({"charge": 2.0, "duration": 3.0, "tick": 0.25, "ramp": 0.6, "max_power": 2.0})).unwrap()
+        BeamDef { charge: 2.0, duration: 3.0, tick: 0.25, ramp: 0.6, max_power: 2.0, width: 0.4, color: [0.5, 1.5, 2.0] }
     }
 
     #[test]

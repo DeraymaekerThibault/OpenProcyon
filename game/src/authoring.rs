@@ -1012,7 +1012,7 @@ mod tests {
             [Some(json!("message")), Some(json!("speech")), Some(json!("ship_name")), Some(json!("team")), None]
         );
 
-        // The marker of a field: `*` steps into a table's values or a list's items.
+        // The marker of a field: `*` steps into a table's values or a list's items, a number into a fixed list's place.
         let find = |name: &str| &all.iter().find(|(n, _)| *n == name).unwrap().1;
         let marker = |file: &str, path: &str| {
             let root = find(file);
@@ -1020,6 +1020,7 @@ mod tests {
             for (i, seg) in path.split('.').enumerate() {
                 node = match seg {
                     "*" => node.get("items").or_else(|| node.get("additionalProperties")).unwrap_or(&Value::Null),
+                    _ if seg.parse::<usize>().is_ok() => &node["prefixItems"][seg.parse::<usize>().unwrap()],
                     _ if i == 0 => &node["properties"][seg],
                     _ => &resolve(root, node)["properties"][seg],
                 };
@@ -1050,6 +1051,7 @@ mod tests {
             ("bullets.schema.json", "hit_fx", "effect"),
             ("bullets.schema.json", "impact_snd.*.*", "sound"),
             ("bullets.schema.json", "ricochet_snd.*", "sound"),
+            ("bullets.schema.json", "travel_snd.0", "sound"),
             ("map.schema.json", "objects.*.type", "scenery_type"),
             ("map.schema.json", "objects.*.scene", "model"),
             ("map.schema.json", "sky", "sky"),
@@ -1101,6 +1103,17 @@ mod tests {
             titled(ship, &def["properties"], part);
         }
         titled(guns, &resolve(guns, &guns["$defs"]["entry"]["properties"]["visual"])["properties"], "visual");
+        // the typed blocks (#257 step 3): a form, not raw JSON
+        titled(guns, &resolve(guns, &guns["$defs"]["entry"]["properties"]["beam"])["properties"], "beam");
+        for block in ["blast", "mine"] {
+            titled(bullets, &resolve(bullets, &bullets["$defs"]["entry"]["properties"][block])["properties"], block);
+        }
+        let travel = &bullets["$defs"]["entry"]["properties"]["travel_snd"];
+        assert_eq!(
+            travel["prefixItems"].as_array().map(|items| items.iter().map(|i| i["title"].clone()).collect::<Vec<_>>()),
+            Some(vec![json!("Sound"), json!("Volume"), json!("Range")]),
+            "{travel}"
+        );
         assert_eq!(resolve(ship, &ship["properties"]["physics"])["properties"]["MaxSpeed"]["title"], "Top speed");
         assert_eq!(guns["$defs"]["entry"]["properties"]["TimeBetweenBursts"]["title"], "Reload time");
         for props in [&ship["properties"], &guns["$defs"]["entry"]["properties"], &bullets["$defs"]["entry"]["properties"]] {
