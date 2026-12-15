@@ -106,15 +106,16 @@ pub fn default_display_name(gun: &str) -> String {
     gun.trim_start_matches("Gun_").replace('_', " ")
 }
 
-/// The retail lob cursor and marker art of a bullet's payload, the default of a gun's `lob_cursor` and `lob_marker`: a gravity
-/// charge's, a Nova mortar's, or a star mortar's for any other blast; None for any other payload. Each is the art with a firing
-/// solution, then without.
+/// The retail lob cursor and marker art of a bullet's payload, the default of a gun's `lob_cursor` and `lob_marker`: none for a mine,
+/// else a gravity charge's, a Nova mortar's, or a star mortar's for a blast, the first the payload has; None for a plain shell. Each
+/// is the art with a firing solution, then without.
 pub fn default_lob_art(payload: &Payload) -> Option<([String; 2], [String; 2])> {
     lob_art(match payload {
-        Payload::Grav { .. } => "GravCharge",
-        Payload::Nova => "NovaMortar",
-        Payload::Blast { .. } => "StarMortar",
-        Payload::Shell | Payload::Mine { .. } => return None,
+        Payload { mine: Some(_), .. } => return None,
+        Payload { grav: Some(_), .. } => "GravCharge",
+        Payload { nova: true, .. } => "NovaMortar",
+        Payload { blast: Some(_), .. } => "StarMortar",
+        _ => return None,
     })
 }
 
@@ -551,13 +552,14 @@ pub(super) struct BulletDoc {
     #[serde(default, deserialize_with = "lenient")]
     #[schemars(title = "Kind", extend("x-group" = "Basics"))]
     kind: Option<String>,
-    /// An exploding shell: a blast sphere growing to `radius` over `duration` seconds. With `kind` `GravCharge`, a gravity well of
-    /// `radius` that pulls everything inside toward its centre for `duration` seconds, `magnitude` at its strongest (default 40000).
-    /// Not read with `mine` or with `kind` `NovaMortar`.
+    /// An exploding shell: a blast sphere growing to `radius` over `duration` seconds. With `kind` `GravCharge` (and no `gravity`), a
+    /// gravity well of `radius` that pulls everything inside toward its centre for `duration` seconds, `magnitude` at its strongest
+    /// (default 40000). Not read with `kind` `NovaMortar`. It combines with `mine`, `gravity` and `net` (#257).
     #[serde(default, deserialize_with = "block")]
     #[schemars(title = "Blast", extend("x-group" = "Payload"))]
     blast: Option<BlastDoc>,
-    /// A mine, `sight` and `speed`: it drifts at `speed` toward ships within `sight` and bursts on contact. Wins over `blast`.
+    /// A mine, `sight` and `speed`: it drifts at `speed` toward ships within `sight` and bursts on contact (with its `blast` or
+    /// `gravity` too, if it has them).
     #[serde(default, deserialize_with = "block")]
     #[schemars(title = "Mine", extend("x-group" = "Payload"))]
     mine: Option<MineDoc>,
@@ -589,6 +591,35 @@ pub(super) struct BulletDoc {
     #[serde(default)]
     #[schemars(title = "Detonate on click", extend("default" = false, "x-group" = "Payload"))]
     detonate: Option<bool>,
+    /// Not retail: a gravity well where the shell bursts, as a gravity charge's (#257): it pulls everything within `radius` toward its
+    /// centre for `duration` seconds, `magnitude` at its strongest. With it, a `blast` block is a blast whatever the `kind`. A value of
+    /// the wrong type stops the load.
+    #[serde(default)]
+    #[schemars(title = "Gravity well", extend("x-group" = "Payload"))]
+    gravity: Option<GravityDoc>,
+    /// Not retail: a repair shell (#257): hit points it restores to the struck section of a friendly ship (its own side's or an
+    /// ally's), by material like `damage`: `[lower, upper]`, one roll rounded to whole points, never above the section's maximum; a
+    /// destroyed section stays down. On any ship it does no damage: on a hostile hull it is only spent (its impact sound and effect),
+    /// as on a friendly one, with no net and no burst there. Elsewhere it acts as its other keys say. Computer captains never fire a
+    /// gun whose bullet repairs. A value of the wrong type stops the load.
+    #[serde(default)]
+    #[schemars(title = "Repair", extend("x-group" = "Payload"))]
+    repair: Option<BTreeMap<String, Vec<f64>>>,
+}
+
+/// Not retail: a bullet's `gravity` block (#257). Read strictly.
+#[derive(Deserialize, JsonSchema)]
+pub(super) struct GravityDoc {
+    /// The well's radius.
+    #[schemars(title = "Radius")]
+    radius: f64,
+    /// Seconds it pulls.
+    #[schemars(title = "Duration")]
+    duration: f64,
+    /// Its pull at its strongest (half the radius out).
+    #[serde(default)]
+    #[schemars(title = "Pull strength", extend("default" = GRAV_MAGNITUDE))]
+    magnitude: Option<f64>,
 }
 
 /// The most separations a bullet's `cluster` list may hold (each shell keeps one bit per separation that went off).
@@ -728,22 +759,24 @@ impl BulletDoc {
             };
             damage.insert(material.clone(), [a, b, c, e, f].map(|v| v as f32));
         }
-        let payload = match (self.kind.as_deref().unwrap_or(""), self.blast, self.mine) {
-            (_, _, Some(m)) => Payload::Mine { sight: m.sight.unwrap_or(BLOCK_NUMBER) as f32, speed: m.speed.unwrap_or(BLOCK_NUMBER) as f32 },
-            ("NovaMortar", ..) => Payload::Nova,
-            ("GravCharge", bl, _) => {
-                let bl = bl.unwrap_or_default();
-                let n = |v: Option<f64>| v.unwrap_or(BLOCK_NUMBER) as f32;
-                Payload::Grav { radius: n(bl.radius), duration: n(bl.duration), magnitude: bl.magnitude.unwrap_or(GRAV_MAGNITUDE) as f32 }
-            }
-            (_, Some(bl), _) => Payload::Blast { radius: bl.radius.unwrap_or(BLOCK_NUMBER) as f32, duration: bl.duration.unwrap_or(BLOCK_NUMBER) as f32 },
-            _ => Payload::Shell,
-        };
+        let payload = payload(name, self.kind.as_deref().unwrap_or(""), self.blast, self.mine, self.gravity)?;
+        let repair = self
+            .repair
+            .map(|table| {
+                table
+                    .into_iter()
+                    .map(|(material, r)| match r[..] {
+                        [lo, hi] if lo.is_finite() && hi.is_finite() && 0.0 <= lo && lo <= hi => Ok((material, [lo as f32, hi as f32])),
+                        _ => Err(format!("bullet {name:?}: repair.{material} must be [lower, upper], 0 <= lower <= upper, not {r:?}")),
+                    })
+                    .collect::<Result<HashMap<_, _>, _>>()
+            })
+            .transpose()?;
         let cluster = match self.cluster {
             Some(list) if list.len() > MAX_SEPARATIONS => return Err(format!("bullet {name:?}: cluster has {} separations, at most {MAX_SEPARATIONS}", list.len())),
             Some(list) => list.into_iter().enumerate().map(|(i, c)| c.into_def(i)).collect::<Result<_, _>>().map_err(|e| format!("bullet {name:?}: {e}"))?,
             // The Nova mortar splits as the original's does.
-            None if matches!(payload, Payload::Nova) => vec![Separation::nova()],
+            None if payload.nova => vec![Separation::nova()],
             None => vec![],
         };
         Ok(BulletDef {
@@ -757,7 +790,7 @@ impl BulletDoc {
             // Without `physics`, a name starting like the retail torpedo's (PROVISIONAL name rule).
             torpedo: physics.is_some() || rule.starts_with("Bullet_Torpedo"),
             // Without a `mine` block, a mine name (PROVISIONAL name rule): the crew is silent when it is fired.
-            mine: matches!(payload, Payload::Mine { .. }) || matches!(named, Some("StarMine" | "Mine")),
+            mine: payload.mine.is_some() || matches!(named, Some("StarMine" | "Mine")),
             // The payload's art, else (a payload with none) what a gravity charge, Nova or star mortar name gives.
             lob_art: default_lob_art(&payload).or_else(|| named.and_then(lob_art)),
             net: self.net.map(|n| (n.get("duration").and_then(Value::as_f64).unwrap_or(0.0) as f32, n.get("dissipated").and_then(Value::as_f64).unwrap_or(0.0) as f32)),
@@ -770,8 +803,40 @@ impl BulletDoc {
             damage,
             cluster,
             detonate: self.detonate.unwrap_or(false),
+            repair,
         })
     }
+}
+
+/// A bullet's payload from its `kind` and its `blast`, `mine` and `gravity` blocks: every block acts (#257 step 5). The `blast` block is
+/// a gravity well with `kind` `GravCharge` and no `gravity` block (the original's data), is not read with `kind` `NovaMortar`, and is a
+/// blast otherwise. Every retail bullet has one block at most, so it resolves to one payload, exactly as before (PROVISIONAL: the
+/// order the parts of a combined payload act in is ours: mine, then on the burst a blast sphere, then a gravity well).
+fn payload(name: &str, kind: &str, blast: Option<BlastDoc>, mine: Option<MineDoc>, gravity: Option<GravityDoc>) -> Result<Payload, String> {
+    let n = |v: Option<f64>| v.unwrap_or(BLOCK_NUMBER) as f32;
+    // The original's gravity charge: its `blast` block is the well (missing: all 0).
+    let charge = kind == "GravCharge" && gravity.is_none();
+    let grav = match gravity {
+        Some(g) => {
+            let magnitude = g.magnitude.unwrap_or(GRAV_MAGNITUDE);
+            if ![g.radius, g.duration, magnitude].iter().all(|v| v.is_finite() && *v >= 0.0) {
+                return Err(format!("bullet {name:?}: gravity radius, duration and magnitude must be numbers of at least 0"));
+            }
+            Some(GravDef { radius: g.radius as f32, duration: g.duration as f32, magnitude: magnitude as f32 })
+        }
+        None if charge => {
+            let bl = blast.as_ref();
+            let magnitude = bl.and_then(|b| b.magnitude).unwrap_or(GRAV_MAGNITUDE) as f32;
+            Some(GravDef { radius: n(bl.and_then(|b| b.radius)), duration: n(bl.and_then(|b| b.duration)), magnitude })
+        }
+        None => None,
+    };
+    Ok(Payload {
+        blast: blast.filter(|_| !charge && kind != "NovaMortar").map(|bl| BlastDef { radius: n(bl.radius), duration: n(bl.duration) }),
+        grav,
+        mine: mine.map(|m| MineDef { sight: n(m.sight), speed: n(m.speed) }),
+        nova: kind == "NovaMortar",
+    })
 }
 
 /// A `Mount Type` as the loader keeps it: runs of whitespace read as one space (`Heavy  Mount` is `Heavy Mount`).
@@ -848,7 +913,7 @@ pub fn link_bullets(guns: &mut HashMap<String, GunDef>, bullets: &HashMap<String
         let Some(b) = bullets.get(&g.bullet) else { continue };
         g.bullet_torpedo = b.torpedo;
         g.bullet_mine = b.mine;
-        g.indirect |= matches!(b.payload, Payload::Mine { .. });
+        g.indirect |= b.payload.mine.is_some();
         let art = b.lob_art.clone();
         if g.lob_cursor.is_none() {
             g.lob_cursor = art.clone().map(|a| a.0);
@@ -1181,7 +1246,7 @@ mod tests {
         let old = super::super::legacy::bullet_def("Bullet_Mod", &bullet());
         let b = bullet_from_value("Bullet_Mod", bullet()).unwrap();
         assert_eq!(b, old);
-        assert_eq!((b.hitpoints, b.damage["Wood"], b.damage["Stone"], b.payload), (1.0, [1.0, 2.0, 0.0, 0.0, 0.0], [0.0; 5], Payload::Shell));
+        assert_eq!((b.hitpoints, b.damage["Wood"], b.damage["Stone"], b.payload), (1.0, [1.0, 2.0, 0.0, 0.0, 0.0], [0.0; 5], Payload::default()));
         let mut bad = bullet();
         bad["damage"]["Wood"] = json!([1, 2]);
         let e = bullet_from_value("Bullet_Mod", bad).unwrap_err();
@@ -1205,7 +1270,6 @@ mod tests {
             json!({"kind": "GravCharge", "blast": {"radius": 80, "duration": 6, "magnitude": 5000}}),
             json!({"kind": "GravCharge"}),
             json!({"kind": "GravCharge", "blast": {"radius": null, "magnitude": "strong"}}),
-            json!({"mine": {"sight": 50, "speed": 20}, "blast": {"radius": 9}}),
             json!({"mine": {}}),
             json!({"blast": {"radius": "big"}}),
             json!({"blast": 5}),
@@ -1373,6 +1437,55 @@ mod tests {
             assert!(e.contains("Bullet_Grape"), "{e}");
         }
         assert_eq!(with(Value::Array(vec![json!({"bullet": "A"}); MAX_SEPARATIONS])).unwrap().cluster.len(), MAX_SEPARATIONS);
+    }
+
+    /// Not retail: every payload block of a bullet acts (#257 step 5); one block alone reads as before. The `blast` block is a gravity
+    /// well with `kind` `GravCharge` and no `gravity` block, is not read with `kind` `NovaMortar`, else a blast; `gravity` is read
+    /// strictly.
+    #[test]
+    fn payload_blocks_combine_and_one_block_reads_as_before() {
+        let p = |extra: Value| bullet_from_value("Bullet_Mix", with(bullet(), extra)).map(|b| b.payload);
+        let blast = Some(BlastDef { radius: 9.0, duration: 1.0 });
+        let mine = Some(MineDef { sight: 50.0, speed: 20.0 });
+        let well = |radius, duration, magnitude| Some(GravDef { radius, duration, magnitude });
+        assert_eq!(p(json!({"mine": {"sight": 50, "speed": 20}, "blast": {"radius": 9, "duration": 1}})).unwrap(), Payload { blast, mine, ..default() });
+        assert_eq!(
+            p(json!({"blast": {"radius": 9, "duration": 1}, "gravity": {"radius": 40, "duration": 5}})).unwrap(),
+            Payload { blast, grav: well(40.0, 5.0, 40000.0), ..default() },
+            "a blast and a well, the well's pull by default the original's"
+        );
+        assert_eq!(
+            p(json!({"kind": "GravCharge", "blast": {"radius": 9, "duration": 1, "magnitude": 7}, "gravity": {"radius": 40, "duration": 5, "magnitude": 3}})).unwrap(),
+            Payload { blast, grav: well(40.0, 5.0, 3.0), ..default() },
+            "with `gravity`, a gravity charge's blast block is a blast"
+        );
+        assert_eq!(p(json!({"kind": "GravCharge", "blast": {"radius": 9, "duration": 1, "magnitude": 7}})).unwrap(), Payload { grav: well(9.0, 1.0, 7.0), ..default() });
+        assert_eq!(p(json!({"kind": "NovaMortar", "blast": {"radius": 9}, "mine": {"sight": 50, "speed": 20}})).unwrap(), Payload { mine, nova: true, ..default() });
+        assert_eq!(p(json!({"mine": {"sight": 50, "speed": 20}, "gravity": {"radius": 1, "duration": 2}})).unwrap(), Payload { mine, grav: well(1.0, 2.0, 40000.0), ..default() });
+        for bad in
+            [json!({"gravity": 5}), json!({"gravity": {"radius": 1}}), json!({"gravity": {"radius": "big", "duration": 1}}), json!({"gravity": {"radius": -1, "duration": 1}})]
+        {
+            let e = p(bad.clone()).expect_err(&bad.to_string());
+            assert!(e.contains("Bullet_Mix"), "{e}");
+        }
+    }
+
+    /// Not retail: a bullet's `repair` table (#257 step 5), read strictly: `[lower, upper]` by material.
+    #[test]
+    fn a_repair_table_reads_by_material_and_a_bad_one_stops_the_load() {
+        let r = |extra: Value| bullet_from_value("Bullet_Mend", with(bullet(), extra)).map(|b| b.repair);
+        assert_eq!(r(json!({})).unwrap(), None);
+        assert_eq!(r(json!({"repair": {"Wood": [5, 10], "Cloth": [0, 3.5]}})).unwrap(), Some([("Wood".into(), [5.0, 10.0]), ("Cloth".into(), [0.0, 3.5])].into()));
+        for bad in [
+            json!({"repair": [5, 10]}),
+            json!({"repair": {"Wood": [5]}}),
+            json!({"repair": {"Wood": [5, 10, 1]}}),
+            json!({"repair": {"Wood": [10, 5]}}),
+            json!({"repair": {"Wood": [-1, 5]}}),
+        ] {
+            let e = r(bad.clone()).expect_err(&bad.to_string());
+            assert!(e.contains("Bullet_Mend"), "{e}");
+        }
     }
 
     /// A cluster child must be a bullet of the table, and no bullet may split into itself through its children.

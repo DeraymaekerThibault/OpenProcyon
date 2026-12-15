@@ -213,11 +213,15 @@ showed before (#257), `icon` (a HUD sprite; default from the gun's name), `displ
 without `Gun_`), `lob_cursor` (two HUD sprites) and `lob_marker` (two models; both default from the gun's bullet). A gun or bullet
 entry may also carry the merge keys `extends` (another entry of the same file, laid under this one when the merged table is read),
 `set` and `unset`; they are dropped before the entry is read, like a file's (an optional addition to format 1: without them nothing
-changes). Bullet entries in `data/weapons/bullets.json` are retail apart from two engine keys (`ENGINE_BULLET_KEYS`), optional additions to
+changes). Bullet entries in `data/weapons/bullets.json` are retail apart from four engine keys (`ENGINE_BULLET_KEYS`), optional additions to
 format 1 (#257): `cluster`, a list of separations, the shell splitting in flight into other bullets ("Cluster bullets" in
-`docs/modding.md`), and `detonate` (default `false`): the player may set the shell off in flight by clicking its bank's icon ("Manual
-detonation" there; a `cluster` entry's `manual` does the same for one separation). Without `cluster` a `kind` `NovaMortar` bullet
-splits as the original's does and any other bullet does not, and without either key no shell can be set off, as before. The blocks `beam` (a gun), `blast`, `mine` and `travel_snd` (a bullet) are typed in the schemas (#257): each key has a
+`docs/modding.md`), `detonate` (default `false`): the player may set the shell off in flight by clicking its bank's icon ("Manual
+detonation" there; a `cluster` entry's `manual` does the same for one separation), `gravity` (`radius`, `duration`, `magnitude`): a
+gravity well where the shell bursts, and `repair` (`{material: [lower, upper]}`): hit points the shell restores to a friendly ship
+it strikes ("Combined payloads and repair shells" there). Without `cluster` a `kind` `NovaMortar` bullet
+splits as the original's does and any other bullet does not, without `detonate` no shell can be set off, and without `gravity` and
+`repair` a bullet's payload is what it was. Every payload block of a bullet now acts (`mine`, `blast`, `gravity`, `net`): a `blast`
+block was ignored beside `mine` before and is now read; no retail bullet has more than one block, so each resolves as before. The blocks `beam` (a gun), `blast`, `mine` and `travel_snd` (a bullet) are typed in the schemas (#257): each key has a
 title and a default. Only the schemas change: the loader reads every value as before. Behaviour comes from keys; for an entry with no parent that leaves a key out, the default is the name rule of before
 (PROVISIONAL, `docs/modding.md` "A new weapon"). An entry that `extends` another gets that entry's behaviour, whatever its own name:
 its name-rule defaults (and its `icon`) come from the name at the root of its chain, never its own; its `display_name` stays its own.
