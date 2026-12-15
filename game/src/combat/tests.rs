@@ -947,9 +947,8 @@ fn every_gun_has_a_panel_icon_and_pd_is_hidden() {
     let hud: serde_json::Value = crate::data::read_json(&assets_dir().join("hud/hud.json"));
     let (g, _) = load_weapons(assets_dir());
     for name in g.keys() {
-        assert!(hud.get(gun_icon(name)).is_some(), "{name} -> {} missing", gun_icon(name));
+        assert!(hud.get(&g[name].icon).is_some(), "{name} -> {} missing", g[name].icon);
     }
-    assert!(GunFamily::of("Gun_NovaMortar").is_indirect() && !GunFamily::of("Gun_CannonBall_Med").is_indirect());
     assert!(g["Gun_Lancer_PD_Light"].point_defense);
 }
 #[test]
@@ -1759,12 +1758,23 @@ fn seg_mesh_world(tf: &Transform, s: &Section, a: Vec3, b: Vec3) -> Option<f32> 
 
 #[test]
 fn lob_cursor_sprites_follow_weapon_and_solution() {
-    assert_eq!(lob_kind(GunFamily::of("Bullet_NovaMortar")), Some(LobKind::NovaMortar));
-    assert_eq!(lob_kind(GunFamily::of("Bullet_CannonBall")), None);
-    let a = LobAimed { kind: LobKind::StarMortar, solution: true, point: Vec3::ZERO };
-    assert_eq!(a.cursor(), "Cursor_PrimaryShip_SetLobTarget_StarMortar");
-    let b = LobAimed { kind: LobKind::GravCharge, solution: false, ..a };
-    assert_eq!(b.cursor(), "Cursor_PrimaryShip_SetLobTarget_GravCharge_HAS_NO_FIRING_SOLUTION");
+    let blast = crate::data::default_lob_art(&Payload::Blast { radius: 1.0, duration: 1.0 }).unwrap();
+    assert_eq!(blast.0, ["Cursor_PrimaryShip_SetLobTarget_StarMortar", "Cursor_PrimaryShip_SetLobTarget_StarMortar_HAS_NO_FIRING_SOLUTION"]);
+    assert_eq!(blast.1, ["LOBTARGET_STARMORTAR.glb", "LOBTARGET_STARMORTAR_HAS_NO_FIRING_SOLUTION.glb"]);
+    let grav = crate::data::default_lob_art(&Payload::Grav { radius: 1.0, duration: 1.0, magnitude: 1.0 }).unwrap();
+    assert_eq!(grav.0[1], "Cursor_PrimaryShip_SetLobTarget_GravCharge_HAS_NO_FIRING_SOLUTION");
+    assert_eq!(crate::data::default_lob_art(&Payload::Nova).unwrap().1[0], "LOBTARGET_NOVAMORTAR.glb");
+    assert!(crate::data::default_lob_art(&Payload::Shell).is_none() && crate::data::default_lob_art(&Payload::Mine { sight: 1.0, speed: 1.0 }).is_none());
+    // The aim reads its gun's art: with or without a firing solution, none for a gun without.
+    let mut gun = beam_gun(false);
+    gun.lob_cursor = Some(["Yes".into(), "No".into()]);
+    gun.lob_marker = Some(["yes.glb".into(), "no.glb".into()]);
+    let lib = Library { classes: vec![], guns: [("G".into(), gun), ("Plain".into(), beam_gun(false))].into(), bullets: default(), names: default(), clips: default() };
+    let a = LobAimed { gun: "G".into(), solution: true, point: Vec3::ZERO };
+    assert_eq!((a.cursor(&lib), a.marker(&lib)), (Some("Yes"), Some("yes.glb")));
+    let b = LobAimed { solution: false, ..a };
+    assert_eq!((b.cursor(&lib), b.marker(&lib)), (Some("No"), Some("no.glb")));
+    assert_eq!(LobAimed { gun: "Plain".into(), ..b }.cursor(&lib), None);
 }
 
 /// A Cutter with one burning fire of `intensity` on a section that has neighbours, the section at `left` hit points under a script
@@ -2257,9 +2267,6 @@ fn a_bank_click_fires_that_bank_once_and_only_auto_fire_keeps_firing() {
 #[test]
 fn state_enums_keep_the_frame_and_art_indices() {
     assert_eq!([BankState::Ready, BankState::Recharging, BankState::Destroyed, BankState::OutOfRange].map(BankState::index), [0, 1, 2, 3]);
-    assert_eq!([LobKind::GravCharge, LobKind::NovaMortar, LobKind::StarMortar].map(LobKind::index), [0, 1, 2]);
-    assert_eq!(lob_kind(GunFamily::of("Bullet_GravCharge")), Some(LobKind::GravCharge));
-    assert_eq!(lob_kind(GunFamily::of("Bullet_StarMortar")), Some(LobKind::StarMortar));
 }
 
 /// A synthetic gun with the fields `gun_def` needs; a beam gun when `beam`.
@@ -2455,7 +2462,7 @@ pub(crate) fn test_shell(lib: &Library, bullet: &str, shooter: Entity) -> Shell 
         lifetime: 5.0,
         gravity: 0.0,
         bullet: bullet.into(),
-        torpedo: is_torpedo_bullet(bullet),
+        torpedo: lib.bullets.get(bullet).is_some_and(|b| b.torpedo),
         side: Side::Player,
         shooter,
         target: None,

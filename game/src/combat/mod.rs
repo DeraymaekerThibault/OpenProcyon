@@ -133,7 +133,7 @@ pub struct Fired {
     pub target: Option<Entity>,
     /// The burst's bullet type (crew callouts: torpedoes away, mortar fired).
     pub bullet: String,
-    /// `bullet` is a torpedo / a mine, read once at load (`GunDef::bullet_torpedo`, `bullet_family`).
+    /// `bullet` is a torpedo / lays mines, read once at load (`GunDef::bullet_torpedo`, `bullet_mine`).
     pub torpedo: bool,
     pub mine: bool,
 }

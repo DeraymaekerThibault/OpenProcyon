@@ -27,7 +27,66 @@ pub const BULLET_KEYS: [&str; 2] = ["BulletTypeName_Primary", "BulletTypeName_Se
 
 /// The gun keys `GunDoc::into_def` fills in when an entry leaves them out, and from what: the `x-default-from` of the published guns
 /// schema (`authoring::annotate`), as `SHIP_FILLS` is for ships.
-pub const GUN_FILLS: &[(&str, super::Fill)] = &[("Can Be Fired While Cloaked", super::Fill::Bullet)];
+pub const GUN_FILLS: &[(&str, super::Fill)] = &[
+    ("Can Be Fired While Cloaked", super::Fill::Bullet),
+    ("icon", super::Fill::GunName),
+    ("display_name", super::Fill::GunName),
+    ("lob_cursor", super::Fill::Bullet),
+    ("lob_marker", super::Fill::Bullet),
+];
+
+/// The gun keys whose missing value the gun's own name gives (`Fill::GunName`) and that an entry which `extends` another takes from
+/// that entry instead ([`extend_entries`]): what the gun is like, not what it is called. `display_name` is not one: a variant keeps
+/// its own name.
+const GUN_BY_NAME: &[(&str, fn(&str) -> Value)] = &[("icon", |name| default_icon(name).into())];
+
+/// The HUD icon a gun's name stands for, the default of its `icon` key: the art of the weapon its name contains (Harpoon,
+/// GravCharge, EnergyNet, Gattling, ArcturianFire, NovaMortar, StarMortar, StarMine, Torpedo, Lancer, Plasma, Carronade, in that
+/// order; else a cannon), sized by Heavy / Light (else Medium) and Dual for the lancers, plasma guns and carronades that have
+/// sized art (`Gun_CannonBall_Med` gives `WeaponBar_GunIcon_Cannon_Medium`).
+pub fn default_icon(g: &str) -> String {
+    let size = ["Heavy", "Light"].into_iter().find(|s| g.contains(s)).unwrap_or("Medium");
+    let dual = if g.contains("Dual") { "Dual_" } else { "" };
+    const FIXED: [(&str, &str); 9] = [
+        ("Harpoon", "Harpoon"),
+        ("GravCharge", "GravityCharge"),
+        ("EnergyNet", "EnergyNetLauncher"),
+        ("Gattling", "GattlingGun"),
+        ("ArcturianFire", "FireLauncher"),
+        ("NovaMortar", "NovaMortar"),
+        ("StarMortar", "StarMortar"),
+        ("StarMine", "StarMine"),
+        ("Torpedo", "Torpedo"),
+    ];
+    let kind = match FIXED.iter().find(|(n, _)| g.contains(n)) {
+        Some((_, art)) => art.to_string(),
+        None if g.contains("Lancer") => format!("Lancer_{dual}{size}"),
+        None if g.contains("Plasma") => format!("PlasmaGun_{dual}{size}"),
+        None if g.contains("Carronade") => format!("Carronaid_{}", if size == "Medium" { "Mediuam" } else { size }), // sic: retail typo
+        None => format!("Cannon_{size}"),
+    };
+    format!("WeaponBar_GunIcon_{kind}")
+}
+
+/// The name the Arms screen shows for a gun, the default of its `display_name` key: the name without `Gun_`, `_` read as spaces.
+pub fn default_display_name(gun: &str) -> String {
+    gun.trim_start_matches("Gun_").replace('_', " ")
+}
+
+/// The retail lob cursor and marker art of a bullet's payload, the default of a gun's `lob_cursor` and `lob_marker`: a gravity
+/// charge's, a Nova mortar's, or a star mortar's for any other blast; None for any other payload. Each is the art with a firing
+/// solution, then without.
+pub fn default_lob_art(payload: &Payload) -> Option<([String; 2], [String; 2])> {
+    let (cursor, marker) = match payload {
+        Payload::Grav { .. } => ("GravCharge", "GRAVCHARGE"),
+        Payload::Nova => ("NovaMortar", "NOVAMORTAR"),
+        Payload::Blast { .. } => ("StarMortar", "STARMORTAR"),
+        Payload::Shell | Payload::Mine { .. } => return None,
+    };
+    const NO: &str = "_HAS_NO_FIRING_SOLUTION";
+    let cursor = format!("Cursor_PrimaryShip_SetLobTarget_{cursor}");
+    Some(([cursor.clone(), format!("{cursor}{NO}")], [format!("LOBTARGET_{marker}.glb"), format!("LOBTARGET_{marker}{NO}.glb")]))
+}
 
 /// A field the original reader took with `as_str()`, `as_f64()`, ... and a default: a missing value or one of the wrong type is `None`.
 pub(crate) fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
@@ -212,10 +271,31 @@ pub(super) struct GunDoc {
     #[serde(default)]
     #[schemars(title = "Beam", extend("x-group" = "Firing"))]
     beam: Value,
+    /// Not retail: the weapon-bar and Arms-screen icon, a HUD sprite (`WeaponBar_GunIcon_...`). Default: from the gun's name (the
+    /// weapon it names, sized by Heavy / Light and Dual); for an entry that `extends` another, that entry's icon.
+    #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Icon", extend("x-ref" = "sprite", "x-group" = "Look and sound"))]
+    icon: Option<String>,
+    /// Not retail: the name the Arms screen shows. Default: the gun's name without `Gun_`, `_` read as spaces.
+    #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Name", extend("x-group" = "Basics"))]
+    display_name: Option<String>,
+    /// Not retail: the cursor over the sea while the gun's bank is armed (a lobbing or mine-laying gun): two HUD sprites, with and
+    /// without a firing solution. Default: from the gun's bullet, the retail cursor of a gravity charge, a Nova mortar or (any
+    /// other blast) a star mortar; none for any other bullet.
+    #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Lob cursor", extend("x-ref" = "sprite", "x-group" = "Look and sound"))]
+    lob_cursor: Option<[String; 2]>,
+    /// Not retail: the marker laid on the sea where the armed bank will fire: two models, with and without a firing solution.
+    /// Default: from the gun's bullet, like `lob_cursor`.
+    #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Lob marker", extend("x-ref" = "model", "x-group" = "Look and sound"))]
+    lob_marker: Option<[String; 2]>,
 }
 
 impl GunDoc {
-    pub(super) fn into_def(self) -> GunDef {
+    /// `name` gives the defaults of `icon` and `display_name`.
+    pub(super) fn into_def(self, name: &str) -> GunDef {
         let f = |v: f64| v as f32;
         let bullet = self.bullet;
         GunDef {
@@ -233,10 +313,15 @@ impl GunDoc {
             ricochet: [self.effective_ricochet, self.long_ricochet, self.maximum_ricochet].map(|r| r.unwrap_or(RICOCHET) as f32),
             deviation: [f(self.effective_deviation), f(self.long_deviation), f(self.maximum_deviation)],
             gravity: self.gravity,
-            family: GunFamily::Cannon,
-            bullet_family: GunFamily::of(&bullet),
-            bullet_torpedo: is_torpedo_bullet(&bullet),
-            cloak_fire: self.cloak_fire.unwrap_or_else(|| is_torpedo_bullet(&bullet) || bullet == "Bullet_Gattling"),
+            bullet_torpedo: false,
+            bullet_mine: false,
+            icon: self.icon.unwrap_or_else(|| default_icon(name)),
+            display_name: self.display_name.unwrap_or_else(|| default_display_name(name)),
+            lob_cursor: self.lob_cursor,
+            lob_marker: self.lob_marker,
+            // PROVISIONAL name rule, kept for a gun that leaves the key out (every retail gun writes it): a bullet named like the
+            // retail torpedo, or the gatling's.
+            cloak_fire: self.cloak_fire.unwrap_or_else(|| bullet.starts_with("Bullet_Torpedo") || bullet == "Bullet_Gattling"),
             bullet,
             secondary: self.secondary.filter(|b| b != "NoBulletType"),
             base: self.visual.base,
@@ -259,7 +344,9 @@ impl GunDoc {
 // `x-groups`: the form sections, in order; each key names its own with `x-group`.
 #[schemars(extend("x-groups" = ["Basics", "Flight", "Payload", "Look and sound"]))]
 pub(super) struct BulletDoc {
-    /// Torpedoes only: `Mass`, `MaxThrust`, `MaxSpeed`, `RotationalFriction`, `MaxAngularAcceleration` for guided flight.
+    /// A torpedo's guided flight: `Mass`, `MaxThrust`, `MaxSpeed`, `RotationalFriction`, `MaxAngularAcceleration`. A bullet with it
+    /// is a torpedo: it is launched level and leads its target, point defence shoots at it, currents push it and it goes off at the
+    /// end of its lifetime.
     #[serde(default, deserialize_with = "lenient")]
     #[schemars(title = "Torpedo physics", extend("x-group" = "Flight"))]
     physics: Option<serde_json::Map<String, Value>>,
@@ -374,8 +461,7 @@ impl BulletDoc {
             impact_vol: self.impact_vol as f32,
             impact_max: self.impact_max as f32,
             impact_snd: self.impact_snd,
-            family: GunFamily::Cannon,
-            torpedo: false,
+            torpedo: physics.is_some(),
             net: self.net.map(|n| (n.get("duration").and_then(Value::as_f64).unwrap_or(0.0) as f32, n.get("dissipated").and_then(Value::as_f64).unwrap_or(0.0) as f32)),
             hit_fx: self.hit_fx,
             bullet_fx: self.bullet_fx,
@@ -431,16 +517,34 @@ pub fn gun_mount(entry: &Value) -> GunMount {
     GunMount { class: mount_type.as_deref().map_or("", mount_class), mount_type, point_defense, swappable: !fixed && !point_defense }
 }
 
-/// A gun entry as a def, the gun's name fixing its family. Errors name the entry and the field.
+/// A gun entry as a def; `name` gives the defaults of `icon` and `display_name`. What comes from the gun's bullet is filled by
+/// [`link_bullets`]. Errors name the entry and the field.
 pub fn gun_from_value(name: &str, v: Value) -> Result<GunDef, String> {
     let doc: GunDoc = serde_json::from_value(v).map_err(|e| format!("gun {name:?}: {e}"))?;
-    Ok(GunDef { family: GunFamily::of(name), ..doc.into_def() })
+    Ok(doc.into_def(name))
 }
 
-/// A bullet entry as a def, the bullet's name fixing its family and torpedo flag.
+/// A bullet entry as a def (`name` only appears in the errors).
 pub fn bullet_from_value(name: &str, v: Value) -> Result<BulletDef, String> {
     let doc: BulletDoc = serde_json::from_value(v).map_err(|e| format!("bullet {name:?}: {e}"))?;
-    Ok(BulletDef { family: GunFamily::of(name), torpedo: is_torpedo_bullet(name), ..doc.into_def(name)? })
+    doc.into_def(name)
+}
+
+/// What each gun takes from its bullet (`BulletTypeName_Primary`), once both tables are read: whether it fires torpedoes or lays
+/// mines, and the defaults of `lob_cursor` and `lob_marker` ([`default_lob_art`]). A gun whose bullet is missing keeps its own.
+pub fn link_bullets(guns: &mut HashMap<String, GunDef>, bullets: &HashMap<String, BulletDef>) {
+    for g in guns.values_mut() {
+        let Some(b) = bullets.get(&g.bullet) else { continue };
+        g.bullet_torpedo = b.torpedo;
+        g.bullet_mine = matches!(b.payload, Payload::Mine { .. });
+        let art = default_lob_art(&b.payload);
+        if g.lob_cursor.is_none() {
+            g.lob_cursor = art.clone().map(|a| a.0);
+        }
+        if g.lob_marker.is_none() {
+            g.lob_marker = art.map(|a| a.1);
+        }
+    }
 }
 
 /// The schema of `data/weapons/guns.json`: an object of gun entries by name. Mods merge this file key by key, so a mod entry that only
@@ -472,10 +576,14 @@ pub(super) fn table_schema<T: JsonSchema>(title: &str) -> Value {
 /// objects merge key by key, arrays and scalars replace, then the entry's `set` pointers apply; `extends` and `set` are dropped).
 /// Chains resolve from their end. It runs on the whole merged table, after every mod's file is merged in, so the parent may come from
 /// the base or any mod, and a later mod's change to the parent reaches the child. Returns `(entry, why)` for each entry that cannot be
-/// resolved (an unknown parent, a circle, an `extends` that is not a string); those are left as written. The entry's own name still
-/// decides its weapon family (`GunFamily::of`), never its parent's.
-pub fn extend_entries(entries: &mut serde_json::Map<String, Value>) -> Vec<(String, String)> {
-    fn resolve(name: &str, written: &serde_json::Map<String, Value>, done: &mut HashMap<String, Result<Value, String>>, chain: &mut Vec<String>) -> Result<Value, String> {
+/// resolved (an unknown parent, a circle, an `extends` that is not a string); those are left as written.
+///
+/// `by_name` lists the keys whose missing value an entry's own name gives (a gun's `icon`): an entry that extends another and leaves
+/// such a key out takes the parent's resolved value, written into the entry where it differs from what the entry's own name gives
+/// (as the overlay does for a ship class's `kind`), so "based on the Nova mortar" shows the Nova mortar's icon under any name.
+pub fn extend_entries(entries: &mut serde_json::Map<String, Value>, by_name: &[(&str, fn(&str) -> Value)]) -> Vec<(String, String)> {
+    type Done = HashMap<String, Result<Value, String>>;
+    fn resolve(name: &str, written: &serde_json::Map<String, Value>, by_name: &[(&str, fn(&str) -> Value)], done: &mut Done, chain: &mut Vec<String>) -> Result<Value, String> {
         if let Some(r) = done.get(name) {
             return r.clone();
         }
@@ -487,10 +595,26 @@ pub fn extend_entries(entries: &mut serde_json::Map<String, Value>) -> Vec<(Stri
             Some(p) if !written.contains_key(p) => Err(format!("extends unknown entry '{p}'")),
             Some(p) => {
                 chain.push(name.to_string());
-                let base = resolve(p, written, done, chain);
+                let base = resolve(p, written, by_name, done, chain);
                 chain.pop();
                 match base {
-                    Ok(base) => crate::modding::extend(base, entry, "", None).map(|(v, _)| v).map_err(|e| format!("extends '{p}': {e}")),
+                    Ok(base) => {
+                        // The parent's value of a name-given key it leaves out: what its own name gives, unless the entry's name gives it too.
+                        let inherited: Vec<(&str, Value)> = by_name
+                            .iter()
+                            .filter(|(k, _)| base.get(*k).is_none())
+                            .map(|(k, rule)| (*k, rule(p)))
+                            .filter(|(k, v)| by_name.iter().any(|(n, rule)| n == k && rule(name) != *v))
+                            .collect();
+                        crate::modding::extend(base, entry, "", None).map_err(|e| format!("extends '{p}': {e}")).map(|(mut v, _)| {
+                            if let Some(o) = v.as_object_mut() {
+                                for (k, value) in inherited {
+                                    o.entry(k).or_insert(value);
+                                }
+                            }
+                            v
+                        })
+                    }
                     Err(e) => Err(format!("extends '{p}', which cannot be resolved: {e}")),
                 }
             }
@@ -501,7 +625,7 @@ pub fn extend_entries(entries: &mut serde_json::Map<String, Value>) -> Vec<(Stri
     let written = entries.clone();
     let (mut done, mut problems) = (HashMap::new(), vec![]);
     for (name, entry) in entries.iter_mut().filter(|(_, v)| v.get("extends").is_some()) {
-        match resolve(name, &written, &mut done, &mut vec![]) {
+        match resolve(name, &written, by_name, &mut done, &mut vec![]) {
             Ok(v) => *entry = v,
             Err(e) => problems.push((name.clone(), e)),
         }
@@ -526,7 +650,7 @@ pub fn resolve_entries(rel: &str, doc: &mut serde_json::Map<String, Value>) -> V
         return vec![];
     }
     doc.shift_remove("$schema");
-    extend_entries(doc)
+    extend_entries(doc, if rel == GUNS { GUN_BY_NAME } else { &[] })
 }
 
 /// The weapons table `rel` of `root` (a JSON object of named entries) read through the typed path; errors name the file.
@@ -542,7 +666,9 @@ fn table<T>(root: &std::path::Path, rel: &str, entry: fn(&str, Value) -> Result<
 
 /// Every gun and bullet definition (`data/weapons/*.json`), shared by all ships.
 pub fn try_load_weapons(root: &std::path::Path) -> Result<(HashMap<String, GunDef>, HashMap<String, BulletDef>), String> {
-    Ok((table(root, GUNS, gun_from_value)?, table(root, BULLETS, bullet_from_value)?))
+    let (mut guns, bullets) = (table(root, GUNS, gun_from_value)?, table(root, BULLETS, bullet_from_value)?);
+    link_bullets(&mut guns, &bullets);
+    Ok((guns, bullets))
 }
 
 /// Ships fit only guns that exist and fire only bullets that exist: a mod that renames or omits an entry gets this error,
@@ -576,7 +702,7 @@ mod tests {
         json!({"lifetime": 4, "impact_vol": 1, "impact_max": 2, "impact_snd": {"Wood": ["a", "b"]}, "damage": {"Wood": [1, 2, 0, 0, 0, 9]}})
     }
     fn both(name: &str, g: &Value) {
-        let old = GunDef { family: GunFamily::of(name), ..super::super::legacy::gun_def(g) };
+        let old = super::super::legacy::gun_def(name, g);
         assert_eq!(gun_from_value(name, g.clone()).unwrap(), old, "{g}");
     }
 
@@ -584,7 +710,8 @@ mod tests {
     fn a_minimal_gun_gets_every_default_and_matches_the_untyped_reader() {
         let g = gun_from_value("Gun_Torpedo", gun()).unwrap();
         assert_eq!((g.burst, g.muzzle, g.points, g.exclusion, g.sound, g.lob), (3, 900.0, None, None, None, None));
-        assert!(g.cloak_fire && g.bullet_torpedo, "torpedoes fire cloaked unless the gun says otherwise");
+        assert!(g.cloak_fire, "torpedoes fire cloaked unless the gun says otherwise");
+        assert_eq!((g.icon.as_str(), g.display_name.as_str(), &g.lob_cursor), ("WeaponBar_GunIcon_Torpedo", "Torpedo", &None), "named by the gun");
         assert_eq!(g.ricochet, [0.0; 3]);
         assert_eq!(g.pivot, conv(1.0, 2.0, 3.0));
         both("Gun_Torpedo", &gun());
@@ -598,10 +725,83 @@ mod tests {
         odd["Can Be Fired While Cloaked"] = json!(false);
         odd["LongRange_RicochetFactor"] = json!(0.5);
         odd["beam"] = json!({"charge": 2});
+        odd["icon"] = json!("WeaponBar_GunIcon_Mod");
+        odd["display_name"] = json!("Mod mortar");
+        odd["lob_cursor"] = json!(["A", "B"]);
+        odd["lob_marker"] = json!(["only one"]);
         both("Gun_Mortar", &odd);
         odd["SoundName"] = json!("Fire");
         both("Gun_Cannon", &odd);
         assert_eq!(gun_from_value("Gun_Cannon", odd).unwrap().sound, Some(("Fire".into(), 1.0, 600.0)));
+    }
+
+    /// #257: a gun's behaviour comes from its data and its bullet's, never from either name.
+    #[test]
+    fn a_gun_takes_torpedo_mine_and_lob_art_from_its_bullet_whatever_the_names() {
+        let physics = json!({"Mass": 1, "MaxThrust": 1, "MaxSpeed": 1, "RotationalFriction": 0, "MaxAngularAcceleration": 1});
+        let bullets: HashMap<String, BulletDef> = [
+            ("Bullet_Spark", json!({"physics": physics})),
+            ("Bullet_Torpedo_Fake", json!({})),
+            ("Bullet_Pop", json!({"mine": {"sight": 1, "speed": 2}})),
+            ("Bullet_Well", json!({"kind": "GravCharge", "blast": {"radius": 1, "duration": 1}})),
+        ]
+        .into_iter()
+        .map(|(n, extra)| {
+            let mut b = bullet();
+            b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            (n.to_string(), bullet_from_value(n, b).unwrap())
+        })
+        .collect();
+        assert!(bullets["Bullet_Spark"].torpedo && !bullets["Bullet_Torpedo_Fake"].torpedo, "a torpedo is a bullet with `physics`");
+        let fires = |bullet: &str, extra: Value| {
+            let mut g = gun();
+            g["BulletTypeName_Primary"] = bullet.into();
+            g.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let mut guns: HashMap<String, GunDef> = [("Gun_Mod".to_string(), gun_from_value("Gun_Mod", g).unwrap())].into();
+            link_bullets(&mut guns, &bullets);
+            guns.remove("Gun_Mod").unwrap()
+        };
+        let g = fires("Bullet_Spark", json!({}));
+        assert!(g.bullet_torpedo && !g.bullet_mine && g.lob_cursor.is_none());
+        let g = fires("Bullet_Torpedo_Fake", json!({}));
+        assert!(!g.bullet_torpedo);
+        assert!(fires("Bullet_Pop", json!({})).bullet_mine);
+        let g = fires("Bullet_Well", json!({}));
+        assert_eq!(g.lob_cursor.unwrap()[0], "Cursor_PrimaryShip_SetLobTarget_GravCharge");
+        assert_eq!(g.lob_marker.unwrap()[1], "LOBTARGET_GRAVCHARGE_HAS_NO_FIRING_SOLUTION.glb");
+        let g = fires("Bullet_Well", json!({"lob_cursor": ["Mine_A", "Mine_B"]}));
+        assert_eq!((g.lob_cursor.unwrap()[1].as_str(), g.lob_marker.unwrap()[0].as_str()), ("Mine_B", "LOBTARGET_GRAVCHARGE.glb"), "a key wins, the other keeps its default");
+        let g = fires("Bullet_Missing", json!({}));
+        assert!(!g.bullet_torpedo && g.lob_cursor.is_none(), "a missing bullet (check_weapon_refs reports it) gives nothing");
+    }
+
+    /// #257: an entry that extends another takes its parent's icon, whatever its own name; its shown name stays its own.
+    #[test]
+    fn a_gun_variant_inherits_its_parents_icon_not_its_name() {
+        let mut table = json!({
+            "Gun_NovaMortar": gun(),
+            "Gun_Spark": {"extends": "Gun_NovaMortar"},
+            "Gun_Lancer_Heavy_Spark": {"extends": "Gun_Spark"},
+            "Gun_NovaMortar_Long": {"extends": "Gun_NovaMortar"},
+            "Gun_Drawn": {"extends": "Gun_NovaMortar", "icon": "WeaponBar_GunIcon_Mine"},
+            "Gun_Lancer_Light": {"extends": "Gun_Drawn"},
+            "Gun_Bare": {"extends": "Gun_Drawn", "unset": ["/icon"]}
+        });
+        let entries = table.as_object_mut().unwrap();
+        assert!(resolve_entries(GUNS, entries).is_empty());
+        let def = |n: &str| gun_from_value(n, entries[n].clone()).unwrap();
+        let nova = "WeaponBar_GunIcon_NovaMortar";
+        assert_eq!((def("Gun_Spark").icon.as_str(), def("Gun_Spark").display_name.as_str()), (nova, "Spark"));
+        assert_eq!(def("Gun_Lancer_Heavy_Spark").icon, nova, "through a chain");
+        assert!(entries["Gun_NovaMortar_Long"].get("icon").is_none(), "no key where the entry's own name says the same");
+        assert_eq!(def("Gun_NovaMortar_Long").icon, nova);
+        assert_eq!(def("Gun_Lancer_Light").icon, "WeaponBar_GunIcon_Mine", "a parent's own key is inherited like any other");
+        assert_eq!(def("Gun_Bare").icon, "WeaponBar_GunIcon_Cannon_Medium", "unset: what the entry's own name gives");
+        assert_eq!(def("Gun_NovaMortar").icon, nova);
+        // a bullet table inherits nothing by name
+        let mut bullets = json!({"Bullet_A": bullet(), "Bullet_B": {"extends": "Bullet_A"}});
+        assert!(resolve_entries(BULLETS, bullets.as_object_mut().unwrap()).is_empty());
+        assert_eq!(bullets["Bullet_B"], bullet());
     }
 
     #[test]
@@ -618,7 +818,7 @@ mod tests {
 
     #[test]
     fn bullets_default_like_the_untyped_reader_and_report_bad_entries_by_name() {
-        let old = BulletDef { family: GunFamily::of("Bullet_Mod"), torpedo: false, ..super::super::legacy::bullet_def(&bullet()) };
+        let old = super::super::legacy::bullet_def(&bullet());
         let b = bullet_from_value("Bullet_Mod", bullet()).unwrap();
         assert_eq!(b, old);
         assert_eq!((b.hitpoints, b.damage["Wood"], b.damage["Stone"], b.payload), (1.0, [1.0, 2.0, 0.0, 0.0, 0.0], [0.0; 5], Payload::Shell));
@@ -684,7 +884,7 @@ mod tests {
             "Odd": {"extends": 4},
             "Child_Of_Lost": {"extends": "Lost"}
         });
-        let problems = extend_entries(table.as_object_mut().unwrap());
+        let problems = extend_entries(table.as_object_mut().unwrap(), &[]);
         // objects merge key by key, arrays replace, `set` reaches inside them, `extends` and `set` are dropped; a chain resolves from its end
         assert_eq!(table["B"], json!({"MuzzleSpeed": 1, "visual": {"pivot": [9, 9, 9], "muzzles": [[0, 1, 0], [5, 5, 5]]}, "SoundName": "a"}));
         assert_eq!(table["C"], json!({"MuzzleSpeed": 3, "visual": {"pivot": [9, 9, 9], "muzzles": [[0, 1, 0], [5, 5, 5]]}, "SoundName": "a"}));

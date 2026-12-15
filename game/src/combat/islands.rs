@@ -308,7 +308,7 @@ pub(super) fn base_fire(
                 state.burst_left = gun.burst;
                 state.request.fired();
                 let target = Some(aim_at.entity).filter(|e| *e != Entity::PLACEHOLDER);
-                fired.write(Fired { shooter: me, target, bullet: gun.bullet.clone(), torpedo: gun.bullet_torpedo, mine: gun.bullet_family.is_mine() });
+                fired.write(Fired { shooter: me, target, bullet: gun.bullet.clone(), torpedo: gun.bullet_torpedo, mine: gun.bullet_mine });
                 state.cooldown = gun.burst_cycle();
                 state.burst_timer = 0.0;
                 if !gun.dev_per_shot {

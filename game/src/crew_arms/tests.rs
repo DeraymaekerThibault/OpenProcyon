@@ -520,15 +520,19 @@ fn a_refused_change_to_the_command_crew_returns_no_message() {
 #[test]
 fn the_arms_table_and_bank_line_read_the_weapon_data() {
     use super::view::{bank_note, mount_size, weapon_columns};
-    let gun = |mount: &str| {
-        crate::data::gun_def(&serde_json::json!({
-            "BulletsPerBurst": 1, "BulletAffectedByGravity": false, "BulletTypeName_Primary": "Bullet_X",
-            "EffectiveRange_Range": 300.0, "LongRange_Range": 600.0, "MaximumRange_Range": 900.0,
-            "EffectiveRange_AccuracyDeviation": 0.2, "LongRange_AccuracyDeviation": 0.4, "MaximumRange_AccuracyDeviation": 0.8,
-            "MuzzleSpeed": 100.0, "TimeBetweenBursts": 5.0, "DuringBurstReloadTime": 0.1, "HorizontalRotationSpeed": 1.0,
-            "VerticalRotationSpeed": 1.0, "VerticalMinAngle": 0.0, "VerticalMaxAngle": 1.0, "Mount Type": mount,
-            "visual": { "muzzles": [], "pivot": [0.0, 0.0, 0.0] },
-        }))
+    let gun = |name: &str, mount: &str| {
+        crate::data::gun_from_value(
+            name,
+            serde_json::json!({
+                "BulletsPerBurst": 1, "BulletAffectedByGravity": false, "BulletTypeName_Primary": "Bullet_X",
+                "EffectiveRange_Range": 300.0, "LongRange_Range": 600.0, "MaximumRange_Range": 900.0,
+                "EffectiveRange_AccuracyDeviation": 0.2, "LongRange_AccuracyDeviation": 0.4, "MaximumRange_AccuracyDeviation": 0.8,
+                "MuzzleSpeed": 100.0, "TimeBetweenBursts": 5.0, "DuringBurstReloadTime": 0.1, "HorizontalRotationSpeed": 1.0,
+                "VerticalRotationSpeed": 1.0, "VerticalMinAngle": 0.0, "VerticalMaxAngle": 1.0, "Mount Type": mount,
+                "visual": { "muzzles": [], "pivot": [0.0, 0.0, 0.0] },
+            }),
+        )
+        .unwrap()
     };
     let bullet = crate::data::bullet_def(&serde_json::json!({
         "lifetime": 1, "impact_vol": 1, "impact_max": 1, "impact_snd": {}, "damage": {"Wood": [10, 24, 0, 0, 0], "Metal": [5, 30, 0, 0, 0]}
@@ -538,7 +542,7 @@ fn the_arms_table_and_bank_line_read_the_weapon_data() {
     class.mounts = vec![mount("Gun_Light_Cannon", 5), mount("Gun_Fixed", 7)];
     let lib = Library {
         classes: vec![],
-        guns: [("Gun_Light_Cannon".to_string(), gun("Medium  Mount")), ("Gun_Fixed".to_string(), gun("Non-Selectable Heavy Mount"))].into(),
+        guns: [("Gun_Light_Cannon".to_string(), gun("Gun_Light_Cannon", "Medium  Mount")), ("Gun_Fixed".to_string(), gun("Gun_Fixed", "Non-Selectable Heavy Mount"))].into(),
         bullets: [("Bullet_X".to_string(), bullet)].into(),
         names: default(),
         clips: default(),

@@ -328,7 +328,7 @@ pub fn rule_schema() -> Value {
 /// `ENGINE_SHIP_KEYS` / `ENGINE_GUN_KEYS` keys). A ship key the engine fills in when the file leaves it out carries `"x-default-from"`:
 /// `model`, `race_and_size`, `navy_cutter`, `hull`, `weapon_panel` or `ship_id` (`data::SHIP_FILLS`); so do the nested keys it fills (`guns` `pos`
 /// `rot` `bank` `parent_layer`, `engines` `pos` `rot` `fx` `parent_layer`, `physics` `MinExtents` ...), on their definitions, and the
-/// gun key `Can Be Fired While Cloaked` (`bullet`, `data::GUN_FILLS`). Every other gun or bullet key the loader tolerates missing
+/// gun keys of `data::GUN_FILLS` (`Can Be Fired While Cloaked`, `lob_cursor`, `lob_marker`: `bullet`; `icon`, `display_name`: `gun_name`). Every other gun or bullet key the loader tolerates missing
 /// publishes the loader's value as its `default`.
 ///
 /// For a form: every key of `ship.json` and its parts, of a gun or bullet entry and of `mod.json` has a short `"title"` on the key
@@ -382,7 +382,7 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         };
         if let Some(props) = schema["$defs"]["entry"]["properties"].as_object_mut() {
             let extends = format!(
-                "Not part of the {what}: the name of another entry of this file. This entry is laid over that one when the game reads the merged table (objects merge key by key, arrays and values replace), so it holds only what differs. The entry's own name still decides its weapon family."
+                "Not part of the {what}: the name of another entry of this file. This entry is laid over that one when the game reads the merged table (objects merge key by key, arrays and values replace), so it holds only what differs. It behaves as that entry whatever its own name (a gun also takes that entry's icon); its shown name stays its own."
             );
             props.insert(
                 "extends".into(),
@@ -1042,6 +1042,9 @@ mod tests {
             ("guns.schema.json", "MuzzleFlashEffect", "effect"),
             ("guns.schema.json", "SoundName", "sound"),
             ("guns.schema.json", "visual.barrel", "model"),
+            ("guns.schema.json", "icon", "sprite"),
+            ("guns.schema.json", "lob_cursor.*", "sprite"),
+            ("guns.schema.json", "lob_marker.*", "model"),
             ("bullets.schema.json", "extends", "bullet"),
             ("bullets.schema.json", "glb", "model"),
             ("bullets.schema.json", "hit_fx", "effect"),

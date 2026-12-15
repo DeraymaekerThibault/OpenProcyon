@@ -206,8 +206,11 @@ pub enum Fill {
     /// The ship's id (its folder name): the shown name made from it, the HUD icon art named after it, cloaking for a `Submersible`,
     /// what a map object of the class is (`kind`, `takes_owner`, `armed`; an extending class gets its parent's from the overlay).
     ShipId,
-    /// The gun's own bullet (`BulletTypeName_Primary`, `GunDoc::into_def`): guns only, see `GUN_FILLS`.
+    /// The gun's own bullet (`BulletTypeName_Primary`, `GunDoc::into_def`, `link_bullets`): guns only, see `GUN_FILLS`.
     Bullet,
+    /// The gun's name (its key in `guns.json`): the icon named after the weapon it names, the shown name made from it. An entry that
+    /// `extends` another gets that entry's icon (`extend_entries`). Guns only, see `GUN_FILLS`.
+    GunName,
 }
 impl Fill {
     /// The name in the schema.
@@ -220,6 +223,7 @@ impl Fill {
             Fill::WeaponPanel => "weapon_panel",
             Fill::ShipId => "ship_id",
             Fill::Bullet => "bullet",
+            Fill::GunName => "gun_name",
         }
     }
 }

@@ -436,9 +436,8 @@ fn gun(h: &mut H, g: &GunDef) {
         gravity,
         bullet,
         secondary,
-        family,
-        bullet_family,
         bullet_torpedo,
+        bullet_mine,
         base,
         barrel,
         pivot,
@@ -449,14 +448,18 @@ fn gun(h: &mut H, g: &GunDef) {
         lob,
         cloak_fire,
         beam,
-        // Looks: the flash and the sound of a shot.
+        // Looks: the flash and the sound of a shot, the HUD's icon, name and lob cursor and marker.
         muzzle_fx: _,
         sound: _,
+        icon: _,
+        display_name: _,
+        lob_cursor: _,
+        lob_marker: _,
     } = g;
     h.opt(mount_type, |h, s| h.s(s));
     h.opt(points, |h, p| h.u(u64::from(*p)));
     h.opt(exclusion, |h, s| h.s(s));
-    [*point_defense, *torpedo_launcher, *dev_per_shot, *gravity, *bullet_torpedo, *cloak_fire].into_iter().for_each(|b| h.b(b));
+    [*point_defense, *torpedo_launcher, *dev_per_shot, *gravity, *bullet_torpedo, *bullet_mine, *cloak_fire].into_iter().for_each(|b| h.b(b));
     h.f(*muzzle);
     h.f(*reload);
     h.u(u64::from(*burst));
@@ -464,8 +467,6 @@ fn gun(h: &mut H, g: &GunDef) {
     range.iter().chain(ricochet).chain(deviation).chain(pitch_limits).for_each(|x| h.f(*x));
     h.s(bullet);
     h.opt(secondary, |h, s| h.s(s));
-    h.s(&format!("{family:?}"));
-    h.s(&format!("{bullet_family:?}"));
     // PROVISIONAL: the turret's parts count, as the shot leaves from their poses.
     h.opt(base, |h, s| h.s(s));
     h.opt(barrel, |h, s| h.s(s));
@@ -489,7 +490,6 @@ fn bullet(h: &mut H, b: &BulletDef) {
         damage,
         payload,
         net,
-        family,
         torpedo,
         // Looks: the model, effects, sounds and scars.
         glb: _,
@@ -523,7 +523,6 @@ fn bullet(h: &mut H, b: &BulletDef) {
         }
     }
     h.opt(net, |h, (d, x)| [*d, *x].into_iter().for_each(|v| h.f(v)));
-    h.s(&format!("{family:?}"));
     h.b(*torpedo);
 }
 

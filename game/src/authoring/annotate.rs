@@ -6,7 +6,7 @@
 //!   `SHIP_REQUIRED_NEW`, PROVISIONAL): the fields a NEW entry must set.
 //! - `x-default-from`: where the engine takes the value when the file leaves the key out, from the `SHIP_FILLS` table next to the
 //!   ship loader (`data/ships.rs`): `model`, `race_and_size`, `navy_cutter`, `hull`, `weapon_panel`, `ship_id`; and from the
-//!   `GUN_FILLS` table next to the gun loader (`data/weapons.rs`): `bullet`. A key so marked drops the `"default": null` schemars
+//!   `GUN_FILLS` table next to the gun loader (`data/weapons.rs`): `bullet`, `gun_name`. A key so marked drops the `"default": null` schemars
 //!   writes for an optional field: the value is not null, it comes from that source.
 //! - `x-ref` (every schema; set on the field next to the loader's type, see [`REF_KINDS`]): the kind of thing a string names.
 use serde_json::Value;
