@@ -286,7 +286,8 @@ pub(super) fn base_fire(
             let (mount_rot, origin) = (tf.rotation * mount.rot, tf.transform_point(mount.pos));
             let dead = mount.parent.is_some_and(|p| health.sections[p] <= 0.0);
             // Mortar towers lob at the target (PROVISIONAL: mines/grav charges on bases are not seen in the data and stay idle).
-            let usable = !is_indirect(&lib, &mount.gun) || gun.lob.is_some();
+            // Not retail: a repair gun is never fired (#257).
+            let usable = (!is_indirect(&lib, &mount.gun) || gun.lob.is_some()) && !fires_repair(&lib, &mount.gun);
             // A volcano fires only the guns of its first bank.
             let mine = !is_volcano || Some(mount.bank) == first;
             let aim_at = held.filter(|_| mine && !dead && !gun.point_defense && usable);

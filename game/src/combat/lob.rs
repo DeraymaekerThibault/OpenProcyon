@@ -140,21 +140,19 @@ pub fn detonate(
             let t = Transform::from_translation(d.at);
             fx::spawn(&mut commands, &fxl, n, None, t, t, true);
         }
-        match b.payload {
-            Payload::Blast { radius, duration } => {
-                commands.spawn((
-                    Blast { bullet: d.bullet.clone(), shooter: d.shooter, owner: d.owner, radius, duration: duration.max(0.1), age: 0.0 },
-                    Transform::from_translation(d.at),
-                    Transient,
-                    crate::Scenario,
-                    crate::Joining,
-                ));
-            }
-            Payload::Grav { radius, duration, magnitude } => {
-                commands.spawn((GravWell::new(radius, magnitude, duration), Transform::from_translation(d.at), Transient, crate::Scenario, crate::Joining));
-            }
-            // A Nova splits in flight (its `cluster`, `shells::shells`); one that lands or strikes first is just spent.
-            Payload::Nova | Payload::Shell | Payload::Mine { .. } => {}
+        // A Nova splits in flight (its `cluster`, `shells::shells`); one that lands or strikes first is just spent. Not retail: a
+        // combined payload leaves both (#257).
+        if let Some(BlastDef { radius, duration }) = b.payload.blast {
+            commands.spawn((
+                Blast { bullet: d.bullet.clone(), shooter: d.shooter, owner: d.owner, radius, duration: duration.max(0.1), age: 0.0 },
+                Transform::from_translation(d.at),
+                Transient,
+                crate::Scenario,
+                crate::Joining,
+            ));
+        }
+        if let Some(GravDef { radius, duration, magnitude }) = b.payload.grav {
+            commands.spawn((GravWell::new(radius, magnitude, duration), Transform::from_translation(d.at), Transient, crate::Scenario, crate::Joining));
         }
     }
 }
@@ -334,7 +332,8 @@ pub fn blasts(
             }
         }
         for (pe, mut shell, ptf) in crate::scenario::in_spawn_order(&spawn_order, shells.iter_mut(), |x| x.0) {
-            if matches!(shell.payload, Payload::Blast { .. }) {
+            // A blast shell is not struck by blasts; a mine that also carries one is (#257).
+            if shell.payload.blast.is_some() && shell.payload.mine.is_none() {
                 continue;
             }
             let Some(f) = passed(ptf.translation) else { continue };

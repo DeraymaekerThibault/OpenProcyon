@@ -134,7 +134,7 @@ const SPLIT_PROBE: Vec3 = Vec3::new(30.0, -2.0, -40.0);
 /// The engine's resolution of gun `name`.
 fn live_gun(lib: &Library, name: &str) -> GunBehaviour {
     let g = &lib.guns[name];
-    let lays_mines = matches!(lib.bullets[&g.bullet].payload, Payload::Mine { .. });
+    let lays_mines = lib.bullets[&g.bullet].payload.mine.is_some();
     let indirect = is_indirect(lib, name);
     GunBehaviour {
         indirect,
@@ -276,15 +276,16 @@ mod frozen {
         let f = |v: &Value, k: &str| v[k].as_f64().unwrap_or(0.0) as f32;
         let (kind, blast, mine) = (b["kind"].as_str().unwrap_or(""), &b["blast"], &b["mine"]);
         let payload = if mine.is_object() {
-            Payload::Mine { sight: f(mine, "sight"), speed: f(mine, "speed") }
+            Payload { mine: Some(MineDef { sight: f(mine, "sight"), speed: f(mine, "speed") }), ..Default::default() }
         } else if kind == "NovaMortar" {
-            Payload::Nova
+            Payload { nova: true, ..Default::default() }
         } else if kind == "GravCharge" {
-            Payload::Grav { radius: f(blast, "radius"), duration: f(blast, "duration"), magnitude: blast["magnitude"].as_f64().map_or(40000.0, |m| m as f32) }
+            let magnitude = blast["magnitude"].as_f64().map_or(40000.0, |m| m as f32);
+            Payload { grav: Some(GravDef { radius: f(blast, "radius"), duration: f(blast, "duration"), magnitude }), ..Default::default() }
         } else if blast.is_object() {
-            Payload::Blast { radius: f(blast, "radius"), duration: f(blast, "duration") }
+            Payload { blast: Some(BlastDef { radius: f(blast, "radius"), duration: f(blast, "duration") }), ..Default::default() }
         } else {
-            Payload::Shell
+            Payload::default()
         };
         // Five children: one straight on, four turned 0.1 rad either way about the parent's up and right axes (PROVISIONAL, as
         // `lob::spread`: not rolled with the shell's spin).
@@ -298,7 +299,7 @@ mod frozen {
             torpedo: torpedo(name),
             steered: b["physics"].is_object(),
             interceptable: torpedo(name) || mine.is_object(),
-            cluster: matches!(payload, Payload::Nova).then(|| Cluster {
+            cluster: payload.nova.then(|| Cluster {
                 separations: 1,
                 child: "Bullet_NovaMortar_Secondary".into(),
                 starts: vec![Vec3::ZERO; 5],

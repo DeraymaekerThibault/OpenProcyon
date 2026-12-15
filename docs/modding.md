@@ -390,6 +390,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 |---|---|---|---|
 | Beam guns: charge, then a held beam that burns ships | a `beam` block on a gun in `data/weapons/guns.json` | simulation | `game/src/combat/beam.rs`, `game/src/data.rs`, `game/src/data/weapons.rs` |
 | Cluster bullets: a shell that splits in flight, as often as the data says, into any bullet (the original's only split is the Nova mortar's, which now runs on the same data) | a `cluster` list on a bullet in `data/weapons/bullets.json` | simulation | `game/src/combat/lob.rs`, `game/src/data.rs`, `game/src/data/weapons.rs` |
+| Combined payloads and repair shells: a bullet carries several of mine, blast, gravity well and net; a repair shell heals friendly ships (#257) | `gravity` or `repair` on a bullet, or more than one payload block, in `data/weapons/bullets.json` | simulation | `game/src/data.rs`, `game/src/data/weapons.rs`, `game/src/combat/shells.rs`, `game/src/combat/lob.rs`, `game/src/combat/status.rs`, `game/src/combat/gunnery.rs`, `game/src/combat/islands.rs` |
 | Manual detonation: the player sets a shell off in flight by clicking its bank's icon, which pulses while it can (#257) | `detonate` on a bullet, or `manual` on a `cluster` entry, in `data/weapons/bullets.json` | simulation | `game/src/combat/fuse.rs`, `game/src/combat/shells.rs`, `game/src/commands.rs`, `game/src/panels.rs`, `game/src/hud_layout.rs`, `content/data/hud/retail.json` |
 | A gun's icon, shown name and lob cursor and marker as keys (without them: from the gun's name and its bullet, as before) | the keys `icon`, `display_name`, `lob_cursor`, `lob_marker` on a gun in `data/weapons/guns.json` | presentation | `game/src/data.rs`, `game/src/data/weapons.rs` |
 | Mission rule extensions (`OP ` Types, `Is Active`, self-completing tasks, `victory`) | the keys in `mission.json` / `script.json` | simulation | `game/src/rules/eval/schema.rs`, `game/src/rules/check.rs` |
@@ -881,7 +882,8 @@ target, point defence shoots at it, currents push it and it goes off at the end 
 starts with `Bullet_Torpedo` is a torpedo that flies straight) and the payload keys `blast` (`radius`, `duration`, and for a gravity
 charge `magnitude`, default 40000; a missing number is 0), `mine` (`sight`, `speed`, a missing number 0; point
 defence shoots at a mine too, and the gun that fires it lays mines; without it, the crew still says nothing when a bullet whose name
-contains `Mine` is fired), `net` and `kind` (`NovaMortar`, `GravCharge`); read the retail bullets that use them. These name rules
+contains `Mine` is fired), `net` and `kind` (`NovaMortar`, `GravCharge`); read the retail bullets that use them. A bullet may
+carry several ("Combined payloads and repair shells" below). These name rules
 (PROVISIONAL) apply only to an entry with no parent that leaves the key out, so give the key and the name does not matter.
 
 **Cluster bullets (not retail).** A bullet with a `cluster` list splits in flight: each entry is one separation, which goes off
@@ -908,6 +910,29 @@ an error naming the bullet. Every rule here but the Nova mortar's is the engine'
 ```json
 {"Bullet_Canister": {"extends": "Bullet_CannonBall_Heavy",
   "cluster": [{"bullet": "Bullet_CannonBall_Light", "count": 7, "shape": "fan", "angle": 0.15, "at": {"time": 0.3}, "sound": ""}]}}
+```
+
+**Combined payloads and repair shells (not retail, #257).** Every payload block of a bullet acts, so one bullet may carry several:
+`mine` (it drifts toward ships and bursts on contact), `blast` (a blast sphere where it bursts), `gravity` (a gravity well where it
+bursts: `radius` and `duration` required, `magnitude` default 40000, as a gravity charge's) and `net` (on a direct hit). Each acts
+as it does alone: a mine with a `blast` strikes the hull it meets, then bursts with a blast sphere there (and blasts still wear it
+down, as any mine); a shell with a `blast` and a `gravity` well leaves both where it bursts. A shell whose only payload is a gravity
+well bursts on a hull without a direct hit, as a gravity charge does; with a `blast` or a `mine` too, it strikes first, then
+bursts. The original's data still reads as before: with `kind` `GravCharge` and no `gravity`, the `blast` block is the gravity
+well; with `kind` `NovaMortar` it is not read; with `gravity` it is a blast whatever the `kind`; a bullet with `mine` ignores its
+`kind`. Before, a `blast` beside a `mine` was ignored.
+`repair` makes a healing shell: `{material: [lower, upper]}` keyed by the six materials of `damage` (another key stops the
+load), one roll (rounded) restored to the struck section
+of a ship of its own side or an ally's, never above the section's maximum; a destroyed section stays down and the core is not mended
+(as the crew's repairs). On any ship it does no damage: on a hostile hull it is spent with its impact sound and effect and does
+nothing else, and on a friendly one it heals and is spent the same way (no net, no burst on a hull). Elsewhere (land, islands,
+rocks) it acts as its other keys say, its `damage` included. A computer captain never fires a gun whose bullet repairs, nor does an
+island tower; the player fires one as any gun. A beam gun's repair bullet does no damage (a beam passes through friendly ships). A value of the wrong type stops the game at launch with an error naming the bullet.
+Every rule here is the engine's own (PROVISIONAL). A mine that bursts into a blast, and a mending shot:
+
+```json
+{"Bullet_BlastMine": {"extends": "Bullet_StarMine_Med", "blast": {"radius": 40, "duration": 1}},
+ "Bullet_Mend": {"extends": "Bullet_CannonBall_Light", "repair": {"Wood": [5, 10], "Reinforced": [3, 6], "Cloth": [5, 10]}}}
 ```
 
 **Manual detonation (not retail).** The player may set a shell off while it flies by clicking the icon of the bank that fired it, if

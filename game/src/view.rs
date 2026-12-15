@@ -213,7 +213,7 @@ fn armed_shot(
     orders.send(Kind::Lob { ship: c.actor, shot: Some((bank, point)) });
     // Retail plays a sound only for gravity charges, a gun whose bullet is a gravity well (PROVISIONAL: star/nova silent as decoded,
     // unconfirmed in play)
-    let grav = |a: &&combat::LobAimed| lib.guns.get(&a.gun).and_then(|g| lib.bullets.get(&g.bullet)).is_some_and(|b| matches!(b.payload, crate::data::Payload::Grav { .. }));
+    let grav = |a: &&combat::LobAimed| lib.guns.get(&a.gun).and_then(|g| lib.bullets.get(&g.bullet)).is_some_and(|b| b.payload.grav.is_some());
     if let Some(a) = lob.0.as_ref().filter(grav) {
         sfx.write(audio::Sfx::ui(if a.solution { "HUD_LobWeapon_Accept" } else { "HUD_LobWeapon_Reject" }));
     }

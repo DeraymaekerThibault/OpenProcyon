@@ -71,7 +71,7 @@ pub(super) fn enlist(
     if start.is_new() {
         made.clear();
     }
-    let new: Vec<Entity> = mines.iter().filter(|(_, s)| matches!(s.payload, Payload::Mine { .. }) && s.mine_scan.clock.is_none()).map(|(e, _)| e).collect();
+    let new: Vec<Entity> = mines.iter().filter(|(_, s)| s.payload.mine.is_some() && s.mine_scan.clock.is_none()).map(|(e, _)| e).collect();
     if new.is_empty() {
         return;
     }
@@ -90,8 +90,7 @@ pub(super) fn enlist(
         }
     }
     for (side, created) in owners {
-        let live =
-            mines.iter().filter(|(_, s)| matches!(s.payload, Payload::Mine { .. }) && s.side == side).map(|(e, _)| (crate::scenario::SpawnIndex::of(&order, e).0, e)).collect();
+        let live = mines.iter().filter(|(_, s)| s.payload.mine.is_some() && s.side == side).map(|(e, _)| (crate::scenario::SpawnIndex::of(&order, e).0, e)).collect();
         for e in over_cap(live, created) {
             crate::queue_removal(&mut commands, e);
         }
@@ -111,14 +110,14 @@ pub(super) fn think(
     mut mines: Query<(Entity, &mut Shell, &mut Transform), (Without<Ship>, Without<crate::Joining>, Without<crate::Removed>)>,
     ships: Query<(Entity, &Transform, &Ship, &Health, Option<&crate::campaign::MissionShip>, Option<&crate::cloak::Cloak>), Without<crate::lifeboats::Lifeboat>>,
 ) {
-    let mut mines: Vec<_> = mines.iter_mut().filter(|(_, s, _)| matches!(s.payload, Payload::Mine { .. })).collect();
+    let mut mines: Vec<_> = mines.iter_mut().filter(|(_, s, _)| s.payload.mine.is_some()).collect();
     if mines.is_empty() {
         return;
     }
     mines.sort_by_key(|(e, ..)| order.get(*e).ok().copied());
     let candidates: Vec<_> = crate::scenario::in_spawn_order(&order, ships.iter(), |x| x.0);
     for (_, s, tf) in &mut mines {
-        let Payload::Mine { sight, speed } = s.payload else { continue };
+        let Some(MineDef { sight, speed }) = s.payload.mine else { continue };
         let age = s.age;
         if s.mine_scan.clock.as_mut().and_then(|c| c.due(age)).is_none() {
             continue;
@@ -281,7 +280,7 @@ mod tests {
             shooter: Entity::PLACEHOLDER,
             target: None,
             angular_velocity: 0.0,
-            payload: Payload::Mine { sight: 50.0, speed: 20.0 },
+            payload: Payload { mine: Some(MineDef { sight: 50.0, speed: 20.0 }), ..default() },
             aim: None,
             pd: false,
             hp: 20.0,
