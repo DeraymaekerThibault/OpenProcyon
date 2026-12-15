@@ -876,7 +876,8 @@ sphere), `glb` (the shell's model, a name under `models/`), `impact_snd` lists p
 `ricochet_snd` (`{material: sound}`), `travel_snd` (`[sound, volume, max distance]`, a loop while the shell flies), `decal`
 (`Small`, `Medium`, `Large`), `physics` (a guided shell: a bullet with it is a torpedo, so it is launched level and leads its
 target, point defence shoots at it, currents push it and it goes off at the end of its lifetime; without it, a bullet whose name
-starts with `Bullet_Torpedo` is a torpedo that flies straight) and the payload keys `blast` (`radius`, `duration`), `mine` (point
+starts with `Bullet_Torpedo` is a torpedo that flies straight) and the payload keys `blast` (`radius`, `duration`, and for a gravity
+charge `magnitude`, default 40000; a missing number is 0), `mine` (`sight`, `speed`, a missing number 0; point
 defence shoots at a mine too, and the gun that fires it lays mines; without it, the crew still says nothing when a bullet whose name
 contains `Mine` is fired), `net` and `kind` (`NovaMortar`, `GravCharge`); read the retail bullets that use them. These name rules
 (PROVISIONAL) apply only to an entry with no parent that leaves the key out, so give the key and the name does not matter.
@@ -895,7 +896,7 @@ captains fit it only when `data/ai/weapons.json` says `{"Gun_Spark_Light": true}
 
 **Beam guns (not retail).** A gun with a `beam` block charges and then holds a beam instead of firing shells:
 `{"charge": s, "duration": s, "tick": s, "ramp": per s, "max_power": x, "width": units, "color": [r, g, b]}` (defaults 1.5, 3, 0.25, 0,
-1, 0.4 and [0.5, 1.5, 2.0]; every key optional). It charges for `charge` seconds with a glow at its first muzzle, then holds a beam
+1, 0.4 and [0.5, 1.5, 2.0]; every key optional, `color` three numbers). It charges for `charge` seconds with a glow at its first muzzle, then holds a beam
 along its barrel for `duration` seconds and reloads for `TimeBetweenBursts`. The beam burns the first enemy ship it crosses once per
 `tick` with the bullet's damage table (so one tick's damage; give the bullet `lifetime` 0), times a power of 1 + `ramp` x the
 seconds it has stayed on that ship (at most `max_power`); `SoundName` plays once when the charge starts, so one sound can carry

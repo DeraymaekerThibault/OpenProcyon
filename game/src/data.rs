@@ -365,19 +365,6 @@ pub struct BeamDef {
 }
 
 impl BeamDef {
-    pub fn from_json(b: &Value) -> Option<BeamDef> {
-        let f = |k: &str, d: f64| b[k].as_f64().unwrap_or(d) as f32;
-        let c = |i: usize, d: f64| b["color"][i].as_f64().unwrap_or(d) as f32;
-        b.is_object().then(|| BeamDef {
-            charge: f("charge", 1.5).max(0.0),
-            duration: f("duration", 3.0).max(0.0),
-            tick: f("tick", 0.25).max(0.02),
-            ramp: f("ramp", 0.0).max(0.0),
-            max_power: f("max_power", 1.0).max(1.0),
-            width: f("width", 0.4).max(0.01),
-            color: [c(0, 0.5), c(1, 1.5), c(2, 2.0)],
-        })
-    }
     /// The damage multiplier after the beam has stayed `seconds` on one ship.
     pub fn power(&self, seconds: f32) -> f32 {
         (1.0 + self.ramp * seconds.max(0.0)).min(self.max_power)
@@ -879,8 +866,22 @@ mod legacy {
                 let b = g["BulletTypeName_Primary"].as_str().unwrap_or_default();
                 b.starts_with("Bullet_Torpedo") || b == "Bullet_Gattling"
             }),
-            beam: BeamDef::from_json(&g["beam"]),
+            beam: beam(&g["beam"]),
         }
+    }
+
+    fn beam(b: &Value) -> Option<BeamDef> {
+        let f = |k: &str, d: f64| b[k].as_f64().unwrap_or(d) as f32;
+        let c = |i: usize, d: f64| b["color"][i].as_f64().unwrap_or(d) as f32;
+        b.is_object().then(|| BeamDef {
+            charge: f("charge", 1.5).max(0.0),
+            duration: f("duration", 3.0).max(0.0),
+            tick: f("tick", 0.25).max(0.02),
+            ramp: f("ramp", 0.0).max(0.0),
+            max_power: f("max_power", 1.0).max(1.0),
+            width: f("width", 0.4).max(0.01),
+            color: [c(0, 0.5), c(1, 1.5), c(2, 2.0)],
+        })
     }
 
     /// `name` gives the name-rule defaults (torpedo, mine, lob art) of a bullet without the data key.
