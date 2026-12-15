@@ -214,7 +214,7 @@ without `Gun_`), `lob_cursor` (two HUD sprites) and `lob_marker` (two models; bo
 entry may also carry the merge keys `extends` (another entry of the same file, laid under this one when the merged table is read),
 `set` and `unset`; they are dropped before the entry is read, like a file's (an optional addition to format 1: without them nothing
 changes). The blocks `beam` (a gun), `blast`, `mine` and `travel_snd` (a bullet) are typed in the schemas (#257): each key has a
-title and a default, and a value of the wrong shape stops the load with an error naming the entry and the block. Behaviour comes from keys; for an entry with no parent that leaves a key out, the default is the name rule of before
+title and a default. Only the schemas change: the loader reads every value as before. Behaviour comes from keys; for an entry with no parent that leaves a key out, the default is the name rule of before
 (PROVISIONAL, `docs/modding.md` "A new weapon"). An entry that `extends` another gets that entry's behaviour, whatever its own name:
 its name-rule defaults (and its `icon`) come from the name at the root of its chain, never its own; its `display_name` stays its own.
 

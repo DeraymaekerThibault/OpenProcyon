@@ -873,7 +873,7 @@ starting strength; a material you leave out takes 0 damage. A
 section's material string picks its key by the first of those words it contains (else `Wood`). Optional: `hitpoints`, `hit_fx` (the
 impact effect), `bullet_fx` (an effect that rides the shell; with neither `bullet_fx` nor `glb` the shell is a small placeholder
 sphere), `glb` (the shell's model, a name under `models/`), `impact_snd` lists per material (one is picked at random),
-`ricochet_snd` (`{material: sound}`), `travel_snd` (`[sound, volume, max distance]`, exactly three values, a loop while the shell flies), `decal`
+`ricochet_snd` (`{material: sound}`), `travel_snd` (`[sound, volume, max distance]`, a loop while the shell flies), `decal`
 (`Small`, `Medium`, `Large`), `physics` (a guided shell: a bullet with it is a torpedo, so it is launched level and leads its
 target, point defence shoots at it, currents push it and it goes off at the end of its lifetime; without it, a bullet whose name
 starts with `Bullet_Torpedo` is a torpedo that flies straight) and the payload keys `blast` (`radius`, `duration`, and for a gravity
@@ -896,8 +896,7 @@ captains fit it only when `data/ai/weapons.json` says `{"Gun_Spark_Light": true}
 
 **Beam guns (not retail).** A gun with a `beam` block charges and then holds a beam instead of firing shells:
 `{"charge": s, "duration": s, "tick": s, "ramp": per s, "max_power": x, "width": units, "color": [r, g, b]}` (defaults 1.5, 3, 0.25, 0,
-1, 0.4 and [0.5, 1.5, 2.0]; every key optional, `color` three numbers). A `beam`, `blast`, `mine` or `travel_snd` of the wrong shape
-(a string where a number is needed, a `travel_snd` of two values) stops the game at launch with an error naming the entry and the block. It charges for `charge` seconds with a glow at its first muzzle, then holds a beam
+1, 0.4 and [0.5, 1.5, 2.0]; every key optional, `color` three numbers). It charges for `charge` seconds with a glow at its first muzzle, then holds a beam
 along its barrel for `duration` seconds and reloads for `TimeBetweenBursts`. The beam burns the first enemy ship it crosses once per
 `tick` with the bullet's damage table (so one tick's damage; give the bullet `lifetime` 0), times a power of 1 + `ramp` x the
 seconds it has stayed on that ship (at most `max_power`); `SoundName` plays once when the charge starts, so one sound can carry
