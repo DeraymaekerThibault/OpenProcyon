@@ -297,3 +297,28 @@ fn a_blast_walks_ships_then_islands_then_dragons() {
     let order = world.run_system_once(|spawn_order: Query<&SpawnIndex>, bodies: Bodies| walk_order(&spawn_order, &bodies)).unwrap();
     assert_eq!(order, vec![ship, island, dragon]);
 }
+
+/// A shell spawned without a gun mount (a Nova mortar's secondaries) draws its bullet's model, like a gun's shell does.
+#[test]
+fn a_shot_without_a_gun_mount_draws_its_bullets_model() {
+    let mut app = crate::testutil::asset_app();
+    let bullet =
+        |glb: Option<&str>| crate::data::bullet_def(&serde_json::json!({"glb": glb, "lifetime": 5.0, "impact_vol": 1.0, "impact_max": 600.0, "impact_snd": {}, "damage": {}}));
+    let bullets = [("Modelled".to_string(), bullet(Some("Shell.glb"))), ("Bare".to_string(), bullet(None))].into();
+    app.add_message::<Shoot>()
+        .init_resource::<FxLib>()
+        .insert_resource(Library { classes: default(), guns: default(), bullets, names: default(), clips: default() })
+        .add_systems(Update, shoot);
+    let shooter = app.world_mut().spawn_empty().id();
+    for bullet in ["Modelled", "Bare"] {
+        let (from, vel, side) = (Vec3::ZERO, Vec3::Y, Side::Player);
+        app.world_mut().write_message(Shoot { bullet: bullet.into(), from, vel, side, shooter, target: None, gravity: 0.0, aim: None, ricochet: 0.0, tether: None });
+    }
+    app.update();
+    let w = app.world_mut();
+    let drawn: Vec<_> = w.query::<(&Shell, Has<WorldAssetRoot>)>().iter(w).map(|(s, m)| (s.bullet.clone(), m)).collect();
+    assert_eq!(drawn.len(), 2);
+    for (bullet, model) in drawn {
+        assert_eq!(model, bullet == "Modelled", "{bullet}");
+    }
+}

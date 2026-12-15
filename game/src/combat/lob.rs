@@ -32,7 +32,7 @@ pub struct Shoot {
     pub tether: Option<Entity>,
 }
 
-pub fn shoot(mut commands: Commands, lib: Res<Library>, fxl: Res<FxLib>, mut msgs: MessageReader<Shoot>) {
+pub fn shoot(mut commands: Commands, lib: Res<Library>, fxl: Res<FxLib>, assets: Res<AssetServer>, mut msgs: MessageReader<Shoot>) {
     for m in msgs.read() {
         let Some(b) = lib.bullets.get(&m.bullet) else { continue };
         let stf = Transform::from_translation(m.from).looking_to(m.vel, Vec3::Y);
@@ -66,6 +66,11 @@ pub fn shoot(mut commands: Commands, lib: Res<Library>, fxl: Res<FxLib>, mut msg
             .id();
         if let Some(t) = m.tether {
             commands.entity(shell).insert(Tether(t));
+        }
+        // The bullet's own model, as `gunnery::launch_shell` gives a gun's shell (a Nova mortar's secondaries, a dragon's breath):
+        // without it a mod's `glb` on `Bullet_NovaMortar_Secondary` is never drawn.
+        if let Some(glb) = &b.glb {
+            commands.entity(shell).insert(crate::data::scene(&assets, glb));
         }
         if let Some(n) = &b.bullet_fx {
             let started = fx::spawn_with(&mut commands, &fxl, n, Some(shell), Transform::default(), stf, false, fx::Origin { shell: Some(shell), ..default() });
