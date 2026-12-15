@@ -963,7 +963,7 @@ fn mark_inherited(found: &mut [Finding], base: &[Finding]) {
 /// What the `map.json` of map `id` (`map`, merged, under `root`) points at: a player's `team` that is no index of `teams` and the
 /// `player` of an object that takes an owner (`scenario::ClassKind`) that is no index of the owners (the map's `players`, or its
 /// `mission.json` `players` when it has one) are errors. With `lookups` (the imported assets are there): a mine `type` that is no
-/// bullet of the merged `bullets.json` is an error; a base (an object that takes an owner) whose type is no ship class, or a class
+/// bullet of the merged `bullets.json` is an error; a base (an object that takes an owner) whose type is no ship class (exact case), or a class
 /// with no guns, stays plain scenery (it never fires and cannot be boarded), and one with no `id` cannot be named by a script:
 /// warnings (PROVISIONAL: retail has gunless bases).
 fn map_index_findings(root: &Path, id: &str, map: &Value, lookups: bool) -> Vec<Finding> {
@@ -984,6 +984,7 @@ fn map_index_findings(root: &Path, id: &str, map: &Value, lookups: bool) -> Vec<
         None => (players.len(), "the map's `players`"),
     };
     let objects = list(&map["objects"]);
+    let classes = std::cell::OnceCell::<std::collections::HashSet<String>>::new();
     for (i, o) in objects.iter().enumerate() {
         let ty = o["type"].as_str().unwrap_or_default();
         if !crate::scenario::ClassKind::in_root(root, ty).takes_owner {
@@ -996,12 +997,17 @@ fn map_index_findings(root: &Path, id: &str, map: &Value, lookups: bool) -> Vec<
         if !lookups {
             continue;
         }
-        let class = crate::data::try_json(&root.join("ships").join(ty).join("ship.json"));
+        // The class ids, matched exactly: a case-insensitive file system would open the `ship.json` of a `type` that differs only in
+        // case, which a case-sensitive one (Linux, a peer in a network battle) does not.
+        let exact = classes.get_or_init(|| crate::data::ship_ids(root).into_iter().collect()).contains(ty);
+        let class = exact.then(|| crate::data::try_json(&root.join("ships").join(ty).join("ship.json"))).flatten();
         match class {
             None => push(
                 Level::Warning,
                 JsonPath::from("objects").index(i).key("type"),
-                format!("'{ty}' is no ship class (no ships/{ty}/ship.json): this base stays plain scenery, never fires and cannot be boarded"),
+                format!(
+                    "'{ty}' is no ship class (no ships/{ty}/ship.json; a class id matches its folder's name in exact case): this base stays plain scenery, never fires and cannot be boarded"
+                ),
             ),
             Some(c) if c["guns"].as_object().is_none_or(serde_json::Map::is_empty) => push(
                 Level::Warning,
@@ -1541,7 +1547,7 @@ mod tests {
             &mod_dir,
             "maps/field/map.json",
             json!({"mines": [{"type": "Bullet_StarMine_Tset", "id": 1}, {"type": "Bullet_StarMine_Test", "id": 2}],
-                "objects": [{"type": "Base_Armed", "id": 3}, {"type": "Base_Bare", "id": 4}, {"type": "Base_None", "id": 5}, {"type": "Base_Armed"}]}),
+                "objects": [{"type": "Base_Armed", "id": 3}, {"type": "Base_Bare", "id": 4}, {"type": "Base_None", "id": 5}, {"type": "Base_Armed"}, {"type": "Base_armed", "id": 6}]}),
         );
         let found = check_mod_with(&mod_dir, Some(&base), &[]);
         let all = lines(&found).join("\n");
@@ -1553,6 +1559,8 @@ mod tests {
         assert!(has(&found, Level::Warning, map, "objects[1].type", "has no `guns`"), "{all}");
         assert!(has(&found, Level::Warning, map, "objects[2].type", "no ship class"), "{all}");
         assert!(has(&found, Level::Warning, map, "objects[3]", "no `id`"), "{all}");
+        // only the case differs from `Base_Armed`: no class on a case-sensitive file system, so flagged on every platform
+        assert!(has(&found, Level::Warning, map, "objects[4].type", "exact case"), "{all}");
         assert!(has(&found, Level::Warning, "ships/Ship_Named/ship.json", "display_name", "'IDS_UNKNOWN' has no text"), "{all}");
         assert!(has(&found, Level::Warning, "ships/Ship_Named/ship.json", "display_name", "\"Named\""), "the name shown instead: {all}");
         assert!(found.iter().all(|f| f.file != "ships/Ship_Known/ship.json" || f.pointer != "/display_name"), "{all}");
