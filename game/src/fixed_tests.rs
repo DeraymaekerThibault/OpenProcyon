@@ -11,7 +11,7 @@ fn clock() -> App {
     app
 }
 
-fn frame(app: &mut App, ms: u64) {
+pub(crate) fn frame(app: &mut App, ms: u64) {
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(ms)));
     app.update();
 }
@@ -111,7 +111,7 @@ pub(crate) fn synthetic_class() -> data::Class {
     data::Class::bare("Synthetic")
 }
 
-fn moving_ship() -> (App, Entity) {
+pub(crate) fn moving_ship() -> (App, Entity) {
     // Hand-authored test physics, not a copy of any imported ship.
     let class = synthetic_class();
     let ship = Ship { heading: 0.0, speed: 2.0, order: EngineOrder::Full, goal: Some(0.5), ..Ship::new(0, Side::Player) };
@@ -141,7 +141,7 @@ fn ship_motion_is_identical_for_one_large_frame_and_ten_small_frames() {
     assert_eq!(large.world().resource::<Time<Fixed>>().elapsed(), BATTLE_TICK * 3);
 }
 
-fn frame_micros(app: &mut App, us: u64) {
+pub(crate) fn frame_micros(app: &mut App, us: u64) {
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_micros(us)));
     app.update();
 }
@@ -161,7 +161,7 @@ fn see_end(q: Query<&Transform, With<Ship>>, mut view: ResMut<TickView>) {
     view.end.push(*q.single().unwrap());
 }
 
-fn interpolated_ship() -> (App, Entity) {
+pub(crate) fn interpolated_ship() -> (App, Entity) {
     let (mut app, e) = moving_ship();
     app.add_plugins(interpolate::plugin).init_resource::<TickView>().add_systems(FixedUpdate, (see_start.in_set(BattleSet::Commands), see_end.after(BattleSet::Simulate)));
     (app, e)

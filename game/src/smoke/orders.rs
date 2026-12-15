@@ -5,6 +5,7 @@
 //! The last step presses another player's alliance icon (#369 phase 3 D): two humans pressing each other's ally on a free-for-all
 //! map; on a team map the press is dropped.
 use crate::commands::{Commander, Engine, Kind, Orders, PlayerId, Players, Replay};
+use crate::interpolate::Interp;
 use crate::{EngineOrder, Ship};
 use bevy::prelude::*;
 
@@ -20,8 +21,8 @@ pub fn orders(
     cfg: Res<crate::Config>,
     loading: Option<Res<crate::loading::Loading>>,
     mut vtime: ResMut<Time<Virtual>>,
-    commanders: Query<(Entity, &Commander, &Ship, &Transform)>,
-    ships: Query<(Entity, &Ship, &crate::combat::Health, &Transform)>,
+    commanders: Query<(Entity, &Commander, &Ship, &Transform, Option<&Interp>)>,
+    ships: Query<(Entity, &Ship, &crate::combat::Health, &Transform, Option<&Interp>)>,
     (replay, players): (Option<Res<Replay>>, Option<Res<Players>>),
     mut orders: Orders,
     mut p: Local<Progress>,
@@ -62,8 +63,19 @@ pub fn orders(
         n if n < at_time.len() && due(at_time[n]) => {}
         _ => return,
     }
-    for &(me, commander, mine, at) in &live {
-        let order = if p.step == 22 { other_player(players.as_deref(), commander.0).map(|with| Kind::Alliance { with }) } else { order(p.step, me, mine, at, &ships) };
+    for &(me, commander, mine, tf, interp) in &live {
+        let order = if p.step == 22 {
+            other_player(players.as_deref(), commander.0).map(|with| Kind::Alliance { with })
+        } else {
+            let at = sim_pose(tf, interp);
+            let enemy = ships
+                .iter()
+                .filter(|(_, s, h, ..)| s.side != mine.side && !h.destroyed)
+                .map(|(e, _, _, tf, interp)| (e, sim_pose(tf, interp).translation.distance_squared(at.translation)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(e, _)| e);
+            order(p.step, me, &at, enemy)
+        };
         if let Some(order) = order {
             info!("--script commands: step {} player {} {order:?}", p.step, commander.0.0);
             orders.send_as(commander.0, order);
@@ -77,23 +89,23 @@ fn other_player(players: Option<&Players>, me: PlayerId) -> Option<PlayerId> {
     players?.list.keys().copied().find(|id| *id != me)
 }
 
-/// Step `step`'s order for the command ship `me` (none for the steps that only pause or resume).
-fn order(step: usize, me: Entity, mine: &Ship, at: &Transform, ships: &Query<(Entity, &Ship, &crate::combat::Health, &Transform)>) -> Option<Kind> {
-    let enemy = || {
-        ships
-            .iter()
-            .filter(|(_, s, h, _)| s.side != mine.side && !h.destroyed)
-            .min_by(|a, b| a.3.translation.distance_squared(at.translation).total_cmp(&b.3.translation.distance_squared(at.translation)))
-            .map(|(e, ..)| e)
-    };
+/// A ship's pose on the battle tick, not the one drawn between ticks (`interpolate`): the drawn pose depends on how the frames
+/// fall between ticks, so an order built from it would differ between a run and its replay with `--as-player` (#792).
+fn sim_pose(tf: &Transform, interp: Option<&Interp>) -> Transform {
+    interp.map_or(*tf, |i| i.sim_pose(tf))
+}
+
+/// Step `step`'s order for the command ship `me` at the tick pose `at`, `enemy` the nearest enemy (none for the steps that only
+/// pause or resume).
+fn order(step: usize, me: Entity, at: &Transform, enemy: Option<Entity>) -> Option<Kind> {
     match step {
         0 => Some(Kind::Engine { ship: me, engine: Engine::To(EngineOrder::Full) }),
-        1 => Some(Kind::Target { ship: me, target: enemy(), spot: Some(Vec3::ZERO) }),
+        1 => Some(Kind::Target { ship: me, target: enemy, spot: Some(Vec3::ZERO) }),
         3 => Some(Kind::Engine { ship: me, engine: Engine::To(EngineOrder::Emergency) }),
         5 => Some(Kind::Engine { ship: me, engine: Engine::Slower }),
         6 => Some(Kind::Engine { ship: me, engine: Engine::Faster }),
         7 => Some(Kind::Target { ship: me, target: None, spot: None }),
-        8 => Some(Kind::Target { ship: me, target: enemy(), spot: None }),
+        8 => Some(Kind::Target { ship: me, target: enemy, spot: None }),
         9 => Some(Kind::Move { ship: me, to: at.translation + at.forward() * 300.0, append: false }),
         10 => Some(Kind::Move { ship: me, to: at.translation + at.right() * 300.0, append: true }),
         11 => Some(Kind::Cancel { ship: me }),
@@ -103,9 +115,36 @@ fn order(step: usize, me: Entity, mine: &Ship, at: &Transform, ships: &Query<(En
         15 => Some(Kind::Stop { ship: me }),
         16 => Some(Kind::Formation { formation: crate::ship::Formation::Diamond, hold: true }),
         17 | 18 => Some(Kind::CeaseFire),
-        19 => Some(Kind::Target { ship: me, target: enemy(), spot: None }),
+        19 => Some(Kind::Target { ship: me, target: enemy, spot: None }),
         20 => Some(Kind::FleetAttack),
         21 => Some(Kind::PanicFire { ship: me }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixed_tests::{frame, frame_micros, interpolated_ship, moving_ship};
+
+    /// #792: the replay with `--as-player 1` desynced because the script's move order was built from the drawn pose, which
+    /// depends on where the frame falls between ticks. Built from the tick's pose, it is the order a run without interpolation
+    /// (or with other frame times) gives.
+    #[test]
+    fn the_scripts_orders_come_from_the_tick_pose_not_the_drawn_one() {
+        let (mut drawn_app, e) = interpolated_ship();
+        let (mut reference, r) = moving_ship();
+        for app in [&mut drawn_app, &mut reference] {
+            frame(app, 33);
+            frame_micros(app, 16_500); // drawn half-way between two ticks
+        }
+        let drawn = *drawn_app.world().get::<Transform>(e).unwrap();
+        let tick = *reference.world().get::<Transform>(r).unwrap();
+        assert_ne!(drawn.translation, tick.translation, "the drawn pose must differ from the tick's for this test to mean anything");
+        let at = sim_pose(&drawn, drawn_app.world().get::<Interp>(e));
+        assert_eq!(at, tick);
+        for (step, to) in [(9, tick.translation + tick.forward() * 300.0), (10, tick.translation + tick.right() * 300.0)] {
+            assert_eq!(order(step, e, &at, None), Some(Kind::Move { ship: e, to, append: step == 10 }));
+        }
     }
 }
