@@ -130,9 +130,7 @@ mod tests {
     #[test]
     fn the_scripts_orders_come_from_the_tick_pose_not_the_drawn_one() {
         let (mut app, e) = interpolated_ship();
-        app.insert_resource(crate::Config { script: Some(crate::smoke::Script::Commands), ..default() })
-            .init_resource::<Outbox>()
-            .add_systems(Update, orders);
+        app.insert_resource(crate::Config { script: Some(crate::smoke::Script::Commands), ..default() }).init_resource::<Outbox>().add_systems(Update, orders);
         app.world_mut().entity_mut(e).insert(Commander(PlayerId(0)));
         let mut moves = 0;
         for _ in 0..2600 {
