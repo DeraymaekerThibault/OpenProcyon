@@ -3,9 +3,12 @@
 //! - `name_rules_against_data_keys`: where a weapon's name decides behaviour, whether the data key that could decide it instead
 //!   says the same. The places where they disagree are listed in `KNOWN_DISAGREEMENTS`, the input of step 2.
 //! - `resolved_behaviour_is_unchanged`: each entry's behaviour as the engine resolves it, compared with a frozen copy of the rules
-//!   of 2026-12 (`frozen`) computed from the same JSON at test time. No retail value is stored here (hard rule 1); a later step that
-//!   moves a rule to data must keep this test passing for retail. Do not edit `frozen` to make a change pass: a retail difference is
+//!   of 2026-12 (`frozen`) computed from the same JSON at test time. No weapon table is copied here (hard rule 1): only names and
+//!   constants the engine already holds; a later step that moves a rule to data must keep this test passing for retail. Do not edit `frozen` to make a change pass: a retail difference is
 //!   a behaviour change. Entries with an `extends` parent are the one planned exception (step 2: they inherit the parent's behaviour).
+//!
+//! Left out: name rules outside play. The Arms screen's swap rule for a gun with no `Mount Type` (`crew_arms::fitting::family`,
+//! checked below to be unused by retail, which writes the key on every gun) and the dev smokes' gun filters (`smoke/`).
 
 use std::collections::BTreeSet;
 
@@ -21,10 +24,16 @@ struct Tables {
     bullets: Map<String, Value>,
 }
 
-/// Retail and every `mods/` directory with weapon files; None without imported assets.
+/// A weapons file: None when it does not exist; a file that does not read fails the test (it must not pass as "no assets").
+fn read_file(path: &std::path::Path) -> Option<Value> {
+    path.exists().then(|| try_json(path).unwrap_or_else(|| panic!("{} does not read", path.display())))
+}
+
+/// Retail and every `mods/` directory with weapon files, each mod alone over retail (no maintained mod's weapons depend on another
+/// mod); None without imported assets.
 fn tables() -> Option<Vec<Tables>> {
     let weapons = crate::assets_dir().join("data/weapons");
-    let (guns, bullets) = (try_json(&weapons.join("guns.json"))?, try_json(&weapons.join("bullets.json"))?);
+    let (guns, bullets) = (read_file(&weapons.join("guns.json"))?, read_file(&weapons.join("bullets.json"))?);
     let read = |label: &str, guns: &Value, bullets: &Value| {
         let (mut guns, mut bullets) = (guns.as_object().unwrap().clone(), bullets.as_object().unwrap().clone());
         assert!(resolve_entries(GUNS, &mut guns).is_empty() && resolve_entries(BULLETS, &mut bullets).is_empty(), "{label}: extends");
@@ -34,7 +43,7 @@ fn tables() -> Option<Vec<Tables>> {
     let mods = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mods");
     for m in std::fs::read_dir(mods).unwrap().flatten() {
         let over = |file: &str, base: &Value| {
-            let over = try_json(&m.path().join("data/weapons").join(file))?;
+            let over = read_file(&m.path().join("data/weapons").join(file))?;
             let mut v = base.clone();
             crate::modding::merge(&mut v, &over);
             Some(v)
@@ -249,7 +258,8 @@ mod frozen {
         } else {
             Payload::Shell
         };
-        // Five children: one straight on, four turned 0.1 rad either way about the parent's up and right axes.
+        // Five children: one straight on, four turned 0.1 rad either way about the parent's up and right axes (PROVISIONAL, as
+        // `lob::nova_split`: not rolled with the shell's spin).
         let split = |v: Vec3| {
             let right = v.cross(Vec3::Y).normalize_or(Vec3::X);
             let up = right.cross(v).normalize_or(Vec3::Y);
@@ -300,7 +310,7 @@ fn resolved_behaviour_is_unchanged() {
 type Check = (&'static str, bool, bool);
 
 /// The name rules of a gun next to the data keys that could replace them.
-fn gun_checks(lib: &Library, name: &str, raw: &Value) -> Vec<Check> {
+fn gun_checks(lib: &Library, name: &str) -> Vec<Check> {
     let g = &lib.guns[name];
     let b = &lib.bullets[&g.bullet];
     let lays_mines = matches!(b.payload, Payload::Mine { .. });
@@ -318,8 +328,6 @@ fn gun_checks(lib: &Library, name: &str, raw: &Value) -> Vec<Check> {
         ("mine-callout-vs-mine", g.bullet_family.is_mine(), lays_mines),
         // A lob cursor (bullet name) against `Is Lobbing Gun`.
         ("lob-cursor-vs-lob", lob_kind(g.bullet_family).is_some(), g.lob.is_some()),
-        // `Can Be Fired While Cloaked` missing: the bullet's name decides (true for a torpedo or the gattling's bullet).
-        ("cloak-default-by-name", raw.get("Can Be Fired While Cloaked").is_none(), false),
     ]
 }
 
@@ -372,7 +380,7 @@ fn name_rules_against_data_keys() {
     let mut found: Vec<BTreeSet<(String, &str)>> = vec![];
     for t in &all {
         let lib = library(t);
-        let guns = t.guns.iter().flat_map(|(n, v)| gun_checks(&lib, n, v).into_iter().map(move |c| (n, c)));
+        let guns = t.guns.keys().flat_map(|n| gun_checks(&lib, n).into_iter().map(move |c| (n, c)));
         let bullets = t.bullets.iter().flat_map(|(n, v)| bullet_checks(&lib, n, v).into_iter().map(move |c| (n, c)));
         let differ: BTreeSet<(String, &str)> = guns.chain(bullets).filter(|(_, (_, name, data))| name != data).map(|(n, (id, ..))| (n.clone(), id)).collect();
         for (n, id) in &differ {
@@ -380,6 +388,11 @@ fn name_rules_against_data_keys() {
         }
         found.push(differ);
     }
+    // Keys a gun may leave out, the name then deciding: `Can Be Fired While Cloaked` (true for a torpedo or the gattling's bullet)
+    // and `Mount Type` (the Arms screen swaps by name). Every retail gun writes both, so on retail these name rules never apply.
+    let by_name: Vec<_> =
+        (all[0].guns.iter()).flat_map(|(n, g)| ["Can Be Fired While Cloaked", "Mount Type"].into_iter().filter(|k| g.get(k).is_none()).map(move |k| (n, k))).collect();
+    assert!(by_name.is_empty(), "retail guns without the key, the name deciding: {by_name:?}");
     let known: BTreeSet<(String, &str)> = KNOWN_DISAGREEMENTS.iter().map(|(n, id)| (n.to_string(), *id)).collect();
     assert_eq!(found[0], known, "retail: name and data disagree elsewhere than the known places (update KNOWN_DISAGREEMENTS and the step 2 list in #257)");
     for (t, differ) in all.iter().zip(&found).skip(1) {
