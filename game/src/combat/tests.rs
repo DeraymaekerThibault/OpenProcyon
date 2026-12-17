@@ -2364,6 +2364,11 @@ fn a_lancer_burst_is_whole_when_clicked_and_in_panic_fire() {
 fn comet_bolts_in_six_seconds(fire: impl Fn(usize) -> ManualFire) -> usize {
     let (mut app, me, enemy, lancer) = comet_and_sloop();
     order_target(app.world_mut(), Some(enemy), None, fire(lancer));
+    lancer_bolts_in_six_seconds(&mut app, me)
+}
+
+/// Lancer bolts the ship `me` launches in 6 s.
+fn lancer_bolts_in_six_seconds(app: &mut App, me: Entity) -> usize {
     let mut bolts = std::collections::HashSet::new();
     for _ in 0..300 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.02));
@@ -2384,6 +2389,17 @@ fn a_bank_click_fires_that_bank_once_and_only_auto_fire_keeps_firing() {
     assert_eq!(comet_bolts_in_six_seconds(|bank| ManualFire { bank: Some(bank), ..default() }), 4, "one click: one whole burst");
     assert_eq!(comet_bolts_in_six_seconds(|bank| ManualFire { bank: Some(bank + 100), ..default() }), 0, "another bank's click");
     assert_eq!(comet_bolts_in_six_seconds(|_| ManualFire { volley: true, ..default() }), 4, "a click on the enemy: every ready bank, once");
+}
+
+/// The Dummy stance silences a computer captain's ship, not a human's command ship: mission 9's derelict StarHammer is a Dummy when the
+/// player takes it over, and must fire its mortar.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_command_ship_taken_over_as_a_dummy_fires() {
+    let (mut app, me, enemy, _) = comet_and_sloop();
+    app.world_mut().entity_mut(me).insert(crate::campaign::MissionShip { visible: true, stance: crate::rules::Stance::Dummy, ..default() });
+    order_target(app.world_mut(), Some(enemy), None, ManualFire { volley: true, ..default() });
+    assert_eq!(lancer_bolts_in_six_seconds(&mut app, me), 4, "the human's volley");
 }
 
 #[test]

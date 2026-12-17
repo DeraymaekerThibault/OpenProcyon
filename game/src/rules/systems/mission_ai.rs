@@ -44,7 +44,7 @@ pub(super) fn mission_ai(
         if boats.contains(e) {
             continue; // drifts or sits where it was placed; no captain AI
         }
-        let hold = ms.stance == Stance::Dummy || sc.holds_fire(&table.owner(ship.side)) || abandoned;
+        let hold = (ms.stance == Stance::Dummy && !primary) || sc.holds_fire(&table.owner(ship.side)) || abandoned;
         if ms.hold_fire != hold {
             ms.hold_fire = hold;
         }
