@@ -132,7 +132,7 @@ Usage: openprocyon [FLAGS]
 Play:
   --map <id>                  start a skirmish battle on the map <id>
   --mission <n>               start campaign mission <n>
-  --menu <name>               open the front end at the screen <name> (skirmish, games, create-network, ...)
+  --menu <name>               open the front end at the screen <name> (skirmish, games, create-network, graphics, ...)
   --mod <folder>              load a mod folder over the assets (repeatable, later ones win)
   --only-mod                  with --mod: load only the --mod folders, not the installed mods
   --try-weapon <gun id>       start a test battle to try one gun (takes --mod): the gun on every mount of the human's ship (--ship,

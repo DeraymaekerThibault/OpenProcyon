@@ -1058,6 +1058,8 @@ fn the_in_game_menu_overlay_walks_its_transitions() {
     assert_eq!(Overlay::after_esc(Some(Page::Controls)), Overlay::Open(Page::Options));
     assert_eq!(Overlay::after_esc(Some(Page::Audio)), Overlay::Open(Page::Options));
     assert_eq!(Overlay::after_esc(Some(Page::Display)), Overlay::Open(Page::Options));
+    assert_eq!(Overlay::after_esc(Some(Page::Graphics)), Overlay::Open(Page::Options));
+    assert_eq!(Overlay::after_esc(Some(Page::Comfort)), Overlay::Open(Page::Options));
     assert_eq!(Overlay::after_esc(Some(Page::Options)), Overlay::Open(Page::Menu));
     assert_eq!(Overlay::after_esc(Some(Page::Save)), Overlay::Open(Page::Menu));
     assert_eq!(Overlay::after_esc(Some(Page::Summary)), Overlay::Open(Page::Menu));

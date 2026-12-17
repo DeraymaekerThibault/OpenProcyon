@@ -419,14 +419,16 @@ pub(super) fn sails(
                         // never cuts it off
                         shade_normals(&mut fine, &b.leader, b.parts[k].clone());
                         add_fold(&mut fine, &rows[b.parts[k].clone()]);
-                        entity.try_insert((Mesh3d(meshes.add(fine)), fold_bounds(b, s), NoAutoAabb));
+                        let styled_mesh = meshes.add(fine);
+                        entity.try_insert((Mesh3d(styled_mesh), fold_bounds(b, s), NoAutoAabb));
                     }
                     // an uncut sail is drawn as it is, but its mesh still carries (empty) fold data for the shared pipeline
                     _ => {
                         if let Some(mut whole) = meshes.get(mesh).cloned() {
                             let n = whole.count_vertices();
                             add_fold(&mut whole, &vec![[Vec4::ZERO; FOLD_ROWS]; n]);
-                            entity.try_insert(Mesh3d(meshes.add(whole)));
+                            let styled_mesh = meshes.add(whole);
+                            entity.try_insert(Mesh3d(styled_mesh));
                         }
                     }
                 }
