@@ -151,13 +151,14 @@ impl Ship {
     }
 
     /// Gives the ship a new course from `pos`: every waypoint is clamped to its border zone as it is given (`border::Zone::clamp`).
-    /// The one way a course is set, except a fleet follower's formation slot (`follow_station`), which skips the clamp.
+    /// The one way a course is set, except a script's path (`helm::path`), the collision avoider's detour and a fleet follower's
+    /// formation slot (`follow_station`), which skip the clamp.
     pub fn set_course(&mut self, pos: Vec3, points: impl IntoIterator<Item = Vec3>) {
         self.waypoints = points.into_iter().map(|p| self.zone.clamp(pos, p)).collect();
     }
 
-    /// Adds one waypoint, clamped as `set_course`, at `index` of the course (the end: an appended move order; the front: the collision
-    /// avoider's detour). Returns the point stored.
+    /// Adds one waypoint, clamped as `set_course`, at `index` of the course (the end: an appended move order). Returns the point
+    /// stored.
     pub fn add_waypoint(&mut self, pos: Vec3, index: usize, p: Vec3) -> Vec3 {
         let p = self.zone.clamp(pos, p);
         self.waypoints.insert(index.min(self.waypoints.len()), p);
