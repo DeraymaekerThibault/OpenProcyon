@@ -419,6 +419,11 @@ pub fn preload() -> Result<(), String> {
     Ok(())
 }
 
+/// `f` of the data `preload` loaded (none before it, or once `plugin` has taken it): what a launch flag checks before the app is built.
+pub fn with_preloaded<R>(f: impl FnOnce(&Library) -> R) -> Option<R> {
+    PRELOADED.lock().ok()?.as_ref().map(f)
+}
+
 pub fn plugin(app: &mut App) {
     crate::scenario::number_spawns::<Ship>(app);
     crate::scenario::number_spawns::<Shell>(app);

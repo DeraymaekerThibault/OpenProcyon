@@ -6,6 +6,7 @@ mod outcome;
 mod script;
 pub mod setup;
 mod spawn;
+pub mod try_weapon;
 
 pub use lighting::{Lighting, MapLighting, apply_lighting, lighting_of};
 #[cfg(test)]
@@ -403,6 +404,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<NextMission>()
         .init_resource::<MapLighting>()
         .add_systems(Update, apply_lighting.run_if(resource_changed::<MapLighting>))
+        .add_systems(Update, try_weapon::open_fire.in_set(crate::battle::BattleActive))
         .add_systems(OnEnter(menu::Screen::Battle), enter_battle)
         .add_systems(OnExit(menu::Screen::Battle), (reset_fleets, despawn_battle).chain());
 }

@@ -186,6 +186,7 @@ or map files to schemas once in `.vscode/settings.json`:
 | load a mod without installing it | `--mod <folder>` (repeatable; a relative path is relative to where you start the game, `tools/shot.sh` makes it absolute against your directory first; a folder that does not exist, or a file, stops the launch with an error naming the path; no need to switch it on; later `--mod`s win). A ship or weapon file the game cannot load stops the launch with the loader's message, which names the mod's own file. From a checkout: `make run ARGS='--mod mods/x'` |
 | play-test only this mod | `--only-mod` together with one or more `--mod <folder>`: the player's installed mods are not loaded at all (`mods.json` is neither read nor written), only the `--mod` folders, in order. The engine's own `content/` overlay still applies. `--only-mod` without a `--mod` stops the launch with an error. |
 | start a battle at once | `--map <id>` (a skirmish map such as `red_rover`, or your mod's map), `--mission N`, with `--ship Ship_Id` (your own ship; on a mission it replaces the mission's command ship, `docs/missions.md` "The human's ship"), `--allies A,B`, `--enemies A,B` (`none` for no enemies) and `--speed N` (fast-forward); `--menu skirmish` (or `mods`) opens that screen; `--lobby "map=border_dispute;points=1000;limit=10;slots=human,7*computer"` sets the skirmish lobby up (see `docs/development.md`) |
+| try one gun | `./openprocyon --mod <folder> --try-weapon <gun id> [--ship Ship_Id] [--enemies A,B]` (not retail; the editor's "Try this weapon" runs it) starts a test battle with no map: the gun (a key of the merged `data/weapons/guns.json`, so a mod's own gun, an `extends` variant and its bullet's cluster children work) on every mount of your ship (`--ship`, else `Ship_Navy_Cutter`), whatever the mount type, and one target, a `Ship_Pirate_Schooner` (`--enemies` for others), 70 units to starboard (more targets go ahead, to port, astern, then farther out). A target never fires and never moves; your ship starts with auto fire on (`A` switches it off) and an attack order on the first one, so direct-fire guns fire on every reload (a lobbing or mine-laying gun fires as in a battle: arm its bank and click the sea; a point-defence gun fires only at torpedoes and mines, and a repair shell heals only friendly ships, so neither shows anything here). An unknown gun, ship or target class stops the launch with the message and exit code 2, as does `--try-weapon` with `--map`, `--mission`, `--lobby`, `--menu`, a network flag (`--host`, `--join`, `--join-code`, `--invite`) or `--allies`. Add `--shot out.png --shot-frame 300` for a picture. PROVISIONAL: the arena, the target and where it sits are the engine's choice |
 | a picture | `./openprocyon --mod x --map red_rover --ship Ship_Id --shot out.png --shot-frame 300 [--dist D --yaw Y --pitch P]` writes a 1280x720 PNG and exits; a list `--shot-frame 100,300` writes `out_100.png`, `out_300.png`. `--shot` implies `--fixed-step`: every frame is one 33 ms tick at 1x whatever the frame rate, the cosmetic draws (ship names, stars) use a fixed seed, and the battle seed is the default one, so the same command gives the same picture on every run (`PROCYON_FIXED_STEP=0` switches the fixed step off; `--seed N` / `PROCYON_SEED=N` pick another battle seed and still apply). In a checkout `tools/shot.sh local/x.png` does the same through cargo and checks the picture is not black (`--script damage`, `fxtest`, `victory`, ... stage a situation; the names are listed in `game/src/smoke/mod.rs`) |
 | what the merged files look like | open them in `local/overlay/` (above) |
 | the engine version | `--version` prints `OpenProcyon <version>` and exits, with no window or assets (compare with a mod's `game_version`) |
@@ -209,9 +210,9 @@ tables name and every ship class that is scenery, with its kind, scenes, the `sc
 tables it has an entry in, its whole resolved `class_kind` and whether it is armed (has guns and an armed kind); `is_armed(root, type, class)` is that last answer for a `ship.json` value the tool
 holds, saved or not); `class_tables()` (the per-class tables, below);
 `gun_mount(entry)` (a gun's `Mount Type` normalised, its class Heavy / Medium / Light / Fixed, and whether the Arms screen can swap
-it: not `Non-Selectable`, not point defence); `lobby_check(map)` (whether the skirmish lobby lists a map, its rows, whether an
+it: not `Non-Selectable`, not point defence); `lobby_check_folder(map, mission)` (whether a map is a campaign map, given whether its folder has a `mission.json`, whether the skirmish lobby lists it, its rows, whether an
 opponent can be opened, the historical map's rows without ships, and every reason a listed map cannot start, located; the rules
-`--check-mod` reports); `Race` (the fleet types: `twt()` / `from_twt(n)` for a map's `race` number, `class_name()` /
+`--check-mod` reports; `lobby_check(map)` is it for a folder without a `mission.json`); `Race` (the fleet types: `twt()` / `from_twt(n)` for a map's `race` number, `class_name()` /
 `from_class(name)` for a ship's `race`, `Race::PLAYABLE` the fleet races; `ship.json` `race` has no `enum` in the schema, since the
 retail ships also use `Civilian` and an empty race and the readers fall back for any other); `shown_ship_name(id, display_name,
 strings)` (the name the menus show); `mod_string_id(mod_id, key)` and `RETAIL_STRING_PREFIX` (below, "Strings and names");
@@ -400,6 +401,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Skirmish map scripts and their speech | `maps/<id>/script.json`, `maps/<id>/media.json` | simulation | `game/src/rules/battle_script.rs`, `game/src/layout/messages.rs` |
 | Custom missions a mod adds, and the Single Player > Custom Missions page (missions grouped under a folding heading per campaign, # and Map columns, a scrollbar, a count) | a mod's `maps/<id>/mission.json` + `media.json` (the button is always there) | control | `game/src/campaign.rs`, `game/src/menu.rs`, `game/src/menu/missions.rs`, `game/src/classic/menu.rs` |
 | Debug launch options `--fire-rule`, `--start-at` | the command line | control | `game/src/campaign.rs` |
+| Launch option `--try-weapon`: a test battle to try one gun on every mount of a ship, against targets that do not fire back (#1039) | the command line | control | `game/src/scenario/try_weapon.rs` |
 | Developer console | always (`~` or F12; in a release build Display Options > Developer Console or `--console`) | control (it runs rule actions) | `game/src/rules/console.rs`, `game/src/bindings.rs`, `game/src/menu/settings.rs` |
 | Game-speed buttons | `data/hud/speed.json` (the bundled `game-speed` mod, on by default) and the mod's `data/hud/layout.json` | control | `game/src/panels.rs`, `mods/game-speed/data/hud/layout.json` |
 | Data-drawn HUD layouts | `data/hud/layout.json` | presentation | `game/src/hud_layout.rs`, `game/src/layout/` |
@@ -777,7 +779,8 @@ no sections.
 A gun is an entry in `data/weapons/guns.json`, the shell it fires an entry in `data/weapons/bullets.json`, and a ship mounts it in
 its `guns` object. Both files are merged key by key, so the mod's files hold only your entries. Do not copy a retail entry: read
 one in your imported `assets/data/weapons/` to learn what a field means, then write your own numbers. The names and numbers
-below are an illustration (PROVISIONAL: tune them in play).
+below are an illustration (PROVISIONAL: tune them in play). To see a gun fire without building a map or a ship: `./openprocyon --mod <folder>
+--try-weapon <gun id>` ("Testing a mod").
 
 `data/weapons/guns.json`:
 
@@ -1058,7 +1061,7 @@ How loud a sound is: the player's volume sliders times the `*Volume` of the data
 the engine-loop level 0.25 and the music level). A sound with no position (interface, music) ignores distance. Use
 `SoundMaxDistance` / `impact_max` (a few hundred units for a gun, thousands for a big explosion) to make a sound carry further.
 To hear one quickly: the developer console's `music <track>` and `say <speech event>` (see "The developer console"), or fire the
-gun in a `--map` test (see "Testing a mod").
+gun with `--try-weapon <gun id>` (see "Testing a mod").
 
 ## Strings and names
 

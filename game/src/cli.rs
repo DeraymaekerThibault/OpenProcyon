@@ -20,7 +20,7 @@ const fn flag(name: &'static str, value: bool, scripted: bool, recorded: bool) -
     Flag { name, value, scripted, recorded }
 }
 /// The flags the game knows by kind. Flags that only need their text in `HELP` and are read where they are used are not listed.
-pub const FLAGS: [Flag; 33] = [
+pub const FLAGS: [Flag; 34] = [
     flag("--script", true, true, false),
     flag("--replay", true, false, false),
     flag("--as-player", true, false, false),
@@ -53,6 +53,7 @@ pub const FLAGS: [Flag; 33] = [
     flag("--menu", true, true, true),
     flag("--map", true, true, true),
     flag("--mission", true, true, true),
+    flag("--try-weapon", true, true, true),
     flag("--seed", true, false, true),
 ];
 
@@ -134,6 +135,9 @@ Play:
   --menu <name>               open the front end at the screen <name> (skirmish, games, create-network, ...)
   --mod <folder>              load a mod folder over the assets (repeatable, later ones win)
   --only-mod                  with --mod: load only the --mod folders, not the installed mods
+  --try-weapon <gun id>       start a test battle to try one gun (takes --mod): the gun on every mount of the human's ship (--ship,
+                                 else Ship_Navy_Cutter), a target that never fires back (--enemies), which the ship opens fire on
+                                 (auto fire on); an unknown gun, ship or target: the message and exit 2
   --lobby <spec>              set the skirmish lobby up from <spec> (map=<id>;points=N;limit=N;seed=N;slots=human,2*computer)
                                  and launch; leaving the battle (the summary's continue arrow, F10) then exits the process instead of
                                  opening the main menu, so a tool that started the game sees it end
@@ -359,6 +363,7 @@ mod tests {
             "--check-mission",
             "--dump-schemas",
             "--dump-rule-schema",
+            "--try-weapon",
             "--rule-trace",
             "--why",
             "--rule-report",
@@ -410,7 +415,7 @@ mod tests {
             assert!(HELP.contains(f.name) || INTERNAL.contains(&f.name), "{} is in the table but neither in --help nor internal", f.name);
         }
         let scripted: Vec<&str> = FLAGS.iter().filter(|f| f.scripted).map(|f| f.name).collect();
-        assert_eq!(scripted, ["--script", "--find-games", "--shot", "--menu", "--map", "--mission"]);
+        assert_eq!(scripted, ["--script", "--find-games", "--shot", "--menu", "--map", "--mission", "--try-weapon"]);
         assert_eq!(flag_named("--seed").map(|f| (f.value, f.recorded)), Some((true, true)));
         assert!(flag_named("nonsense").is_none());
     }

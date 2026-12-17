@@ -67,7 +67,7 @@ scripts! {
     MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake", ModsPick => "mods-pick", NetJoin => "net-join", NetMenuHost => "net-menu-host", NetMenuJoin => "net-menu-join", NetPlayHost => "net-play-host", NetPlayJoin => "net-play-join", WaitingScreen => "waiting-screen", NetDialogs => "net-dialogs", NetDialogBattle => "net-dialog-battle", GameListVersions => "game-list-versions", RelayOption => "relay-option",
     Mission => "mission", OpeningM4 => "opening-m4", Pause => "pause", PauseRestart => "pause-restart", Quick => "quick",
     Restart => "restart", Shells => "shells", Sight => "sight", Speedtest => "speedtest",
-    AllStop => "allstop", StormFlash => "stormflash", StormM3 => "storm-m3", StormM3Damage => "storm-m3-damage", Talk => "talk", Target => "target", Victory => "victory",
+    AllStop => "allstop", StormFlash => "stormflash", StormM3 => "storm-m3", StormM3Damage => "storm-m3-damage", Talk => "talk", Target => "target", TryWeapon => "try-weapon", Victory => "victory",
 }
 
 impl Script {
@@ -92,6 +92,7 @@ pub fn plugin(app: &mut App) {
                 stormflash,
                 allstop,
                 detonate,
+                try_weapon,
                 fire,
                 impacts,
                 console,
@@ -850,6 +851,38 @@ fn detonate(
         error!("detonate: no bank had a shell to set off in 300 s");
         exit.write(crate::exit::app_exit(1));
         *sent = Some((usize::MAX, 0.0));
+    }
+}
+
+/// `--script try-weapon --try-weapon <gun>` (#1039): PASS once every mount of the player's ship carries the gun and the ship has fired
+/// the gun's bullet at its target (a `Fired` naming it); exit 1 if it has not within 60 s of game time.
+fn try_weapon(
+    cfg: Res<Config>,
+    loading: Option<Res<crate::loading::Loading>>,
+    time: Res<Time>,
+    lib: Res<crate::combat::Library>,
+    me: Query<(Entity, &crate::combat::GunStates, &crate::scenario::try_weapon::TryGun), With<crate::PlayerShip>>,
+    mut fired: MessageReader<crate::combat::Fired>,
+    mut exit: MessageWriter<AppExit>,
+    (mut clock, mut shot, mut done): (Local<f32>, Local<bool>, Local<bool>),
+) {
+    if cfg.script != Some(Script::TryWeapon) || loading.is_some() || *done {
+        fired.clear();
+        return;
+    }
+    *clock += time.delta_secs();
+    let Ok((e, guns, tried)) = me.single() else { return };
+    let names = guns.names();
+    let bullet = &lib.guns[&tried.0].bullet;
+    *shot |= fired.read().filter(|m| m.shooter == e && m.target.is_some()).any(|m| &m.bullet == bullet);
+    if *shot && names.iter().all(|g| *g == tried.0) {
+        info!("try-weapon: PASS all {} mounts carry {} and fired {bullet}", names.len(), tried.0);
+        exit.write(AppExit::Success);
+        *done = true;
+    } else if *clock > 60.0 {
+        error!("try-weapon: no {bullet} fired at the target in 60 s (mounts: {names:?})");
+        exit.write(crate::exit::app_exit(1));
+        *done = true;
     }
 }
 
