@@ -9,6 +9,8 @@
 //! outline and the hub stay. With `fan` a Navy sail does not fold like a roller blind but
 //! like a hand fan: its ribs swing in from both sides and up onto the mast while its hub slides onto the mast, so the shut sail
 //! lies against it (side sails close flat), and the cloth between the ribs pleats.
+//! Not retail: with `glow_strength` (or `line_width`) the bolt pattern is replaced by a thin energy line in the sail's colour
+//! (a race in `colors`, else `glow`). Unset, the bolts stay as they are.
 //!
 //! The bellying and folding run on the GPU: the engine's vertex stage (`sail_vertex.wesl`, `sail_prepass.wesl` for depth and shadows,
 //! both through `sail_fold.wesl`) moves the cut mesh from per-vertex data baked once into the mesh itself (`fold_rows`, attributes
@@ -17,7 +19,7 @@
 //!
 //! Batching: what differs from sail to sail is in its mesh (the fold data) and in two shared buffers indexed by the sail's row, which
 //! the sail carries as its `MeshTag`: `STATE` (what moves) and `INFO` (its phase, size and pattern scale). So the sails of one retail
-//! texture share one material and draw as one batch in every pass. With a material of their own (their fold data in it) each
+//! texture and one glow colour share one material and draw as one batch in every pass. With a material of their own (their fold data in it) each
 //! sail was a batch of its own in the main pass and again in every shadow cascade: 2.2 ms a frame on a port with 27 ships.
 
 use bevy::asset::RenderAssetUsages;
@@ -48,8 +50,21 @@ pub struct Sails {
     pub matching: Names,
     /// Sails whose material name contains one of these billow but get glow colour 0 (patched pirate cloth, civilian canvas).
     pub plain: Names,
-    /// Glow colour (linear) times strength; black = no glow.
+    /// Glow colour (linear); black = no glow. A race in `colors` uses that colour instead.
     pub glow: Vec3,
+    /// Not retail: glow colour per ship race (the class's `race`). A race with no entry keeps `glow`. Empty unless the
+    /// profile sets `colors`.
+    pub colors: std::collections::HashMap<String, Vec3>,
+    /// Not retail: cells from one energy crest to the next. 0 unless `wave` is set beside a `params` array; without that
+    /// array `wave` stays the shader alias (`params.y`) and the shader uses its own spacing of 5.
+    pub crest: f32,
+    /// Not retail: additive energy on the honeycomb edge. 0 unless the profile sets `glow_strength`.
+    pub glow_strength: f32,
+    /// Not retail: how far each sail's energy may differ from `glow_strength`, as a share (0.25 is ±25%). 0 unless the
+    /// profile sets `glow_vary`. Stable per sail, from its entity index.
+    pub glow_vary: f32,
+    /// Not retail: how far into a cell the energy line reaches (the centre is 0.5). 0 unless the profile sets `line_width`.
+    pub line_width: f32,
     /// How fast the sail's clock runs at full speed.
     pub speed: f32,
     /// Pattern cells across the sail's longer side; the shader gets cells per UV unit, kept regular however the texture is
@@ -97,6 +112,17 @@ impl Sails {
     fn is_plain(&self, name: &GltfMaterialName) -> bool {
         self.plain.matches(&name.0)
     }
+
+    /// The energy colour for a ship's race: its `colors` entry, or `glow` when the race is missing or unknown.
+    fn glow_for(&self, race: Option<&str>) -> Vec3 {
+        let Some(race) = race else { return self.glow };
+        self.colors.iter().find(|(k, _)| k.eq_ignore_ascii_case(race)).map(|(_, c)| *c).unwrap_or(self.glow)
+    }
+
+    /// Not retail: the energy line replaces the bolt pattern. Off unless `glow_strength` or `line_width` is set.
+    fn energy_on(&self) -> bool {
+        self.glow_strength > 0.0 || self.line_width > 0.0
+    }
 }
 
 /// The `sails` block. The shader's four numbers are `params`, or one by one `line`, `wave`, `steady` and `fill`.
@@ -109,6 +135,13 @@ pub fn parse(s: &Value) -> Option<Sails> {
         matching: Names::parse_or(&s["match"], &["sail"]),
         plain: Names::parse(&s["plain"]),
         glow: rgb(&s["glow"]).unwrap_or(Vec3::ZERO),
+        colors: s["colors"].as_object().into_iter().flatten().filter_map(|(k, c)| Some((k.clone(), rgb(c)?))).collect(),
+        // Not retail: `wave` beside a `params` array is the crest spacing. Without that array `wave` is the shader
+        // alias above, and the crest spacing stays 0 so the shader keeps its own.
+        crest: if s["params"].is_array() { num(&s["wave"], 0.0).clamp(0.0, 64.0) } else { 0.0 },
+        glow_strength: num(&s["glow_strength"], 0.0).clamp(0.0, 2.0),
+        glow_vary: num(&s["glow_vary"], 0.0).clamp(0.0, 1.0),
+        line_width: num(&s["line_width"], 0.0).clamp(0.0, 0.2),
         speed: num(&s["speed"], 0.6),
         cells: num(&s["cells"], 16.0),
         params,
@@ -154,7 +187,8 @@ pub const STATE: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("2d9a6c1f-3b58
 const MAX_SAILS: usize = 1024;
 
 /// What stays the same on a sail, two rows a sail (row `2 r` and `2 r + 1` for the sail of row `r`), bound at `@binding(103)`:
-/// (phase in radians, size in mesh units, 1 when the mesh carries fold data, 0), (pattern cells per UV unit along u and v, pleats,
+/// (phase in radians, size in mesh units, 1 when the mesh carries fold data, Not retail: this sail's energy strength, else 0),
+/// (pattern cells per UV unit along u and v, pleats,
 /// pleat depth in mesh units). Written when a sail is made, at a fixed size like `STATE`.
 pub const INFO: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("8b1f4c2e-6d3a-4f59-9e70-2c5a8d1b7e46");
 
@@ -164,9 +198,21 @@ fn make_state(mut buffers: ResMut<Assets<ShaderBuffer>>) {
 }
 
 /// The per-sail numbers `INFO` holds for a sail.
-fn info(phase: f32, cut: Option<&Billow>, cells: Vec2) -> [Vec4; 2] {
+fn info(phase: f32, cut: Option<&Billow>, cells: Vec2, strength: f32) -> [Vec4; 2] {
     let (size, data, pleats, depth) = cut.map_or((0.0, 0.0, 0.0, 0.0), |b| (b.size, 1.0, b.pleats, b.depth * b.size));
-    [Vec4::new(phase, size, data, 0.0), Vec4::new(cells.x, cells.y, pleats, depth)]
+    [Vec4::new(phase, size, data, strength), Vec4::new(cells.x, cells.y, pleats, depth)]
+}
+
+/// Bits of a glow colour, so sails of one texture and one colour still share a material.
+fn color_key(c: Vec3) -> [u32; 3] {
+    [c.x.to_bits(), c.y.to_bits(), c.z.to_bits()]
+}
+
+/// Not retail: this sail's energy strength. `glow_vary` 0 is `glow_strength` on every sail. A positive vary shifts each sail
+/// by up to that share, from a stable hash of its entity index.
+fn glow_strength_for(s: &Sails, index: u32) -> f32 {
+    let signed = (index as f32 * 0.754_877_7).fract() * 2.0 - 1.0;
+    (s.glow_strength * (1.0 + s.glow_vary * signed)).max(0.0)
 }
 
 /// What the sail shader gets at `@group(MATERIAL_BIND_GROUP) @binding(100)`, besides the StandardMaterial bindings: the same for
@@ -179,6 +225,9 @@ pub struct SailGlowUniform {
     pub params: Vec4,
     /// w: `backlit` (the sun's direction is the frame data's)
     pub sun: Vec4,
+    /// Not retail: x `line_width` (0 = no energy line), y cells from one crest to the next (0 = the shader's 5).
+    /// z: the profile's `furl` (a gathered sail fades the line against it). w: 1 when the energy line replaces the bolts.
+    pub energy: Vec4,
 }
 
 /// The sail extension; see `SailGlowUniform`. A cut sail's mesh (`billow` or `furl` on) also carries `uv_b`, the cloth from where
@@ -311,7 +360,7 @@ pub(super) fn sails(
     mut meshes: ResMut<Assets<Mesh>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut next_row: Local<usize>,
-    mut shared: Local<std::collections::HashMap<(AssetId<StandardMaterial>, bool), Handle<SailMaterial>>>,
+    mut shared: Local<std::collections::HashMap<(AssetId<StandardMaterial>, bool, [u32; 3]), Handle<SailMaterial>>>,
 ) {
     let Some(s) = &look.sails else { return };
     // the new sail meshes by model node
@@ -361,6 +410,7 @@ pub(super) fn sails(
             let parts: Vec<_> = group.iter().map(|&k| &items[k]).collect();
             // one row and phase for the layers of a cloth, so they breathe and fold together
             let phase = (parts[0].0.index().index() as f32 * 0.618).fract() * std::f32::consts::TAU;
+            let strength = glow_strength_for(s, parts[0].0.index().index());
             let row = *next_row;
             *next_row = (row + 1) % MAX_SAILS;
             let fan = s.fan.as_ref().filter(|f| parts.iter().any(|p| f.applies(p.1, race)));
@@ -382,8 +432,9 @@ pub(super) fn sails(
                 let span = meshes.get(mesh).and_then(uv_world_scale).unwrap_or(Vec2::ONE);
                 let cells = span / span.max_element().max(1e-6) * s.cells;
                 let plain = s.is_plain(name);
+                let tint = if plain { Vec3::ZERO } else { s.glow_for(race) };
                 let handle = shared
-                    .entry((mat.id(), plain))
+                    .entry((mat.id(), plain, color_key(tint)))
                     .or_insert_with(|| {
                         let mut base = StandardMaterial { diffuse_transmission: s.transmission, reflectance: 0.25, ..base.clone() };
                         base.perceptual_roughness = base.perceptual_roughness.max(0.7);
@@ -391,7 +442,12 @@ pub(super) fn sails(
                             base.alpha_mode = AlphaMode::Opaque;
                             base.base_color = base.base_color.with_alpha(1.0);
                         }
-                        let u = SailGlowUniform { color: if plain { Vec4::ZERO } else { s.glow.extend(0.0) }, params: s.params, sun: Vec4::new(0.0, 0.0, 0.0, s.backlit) };
+                        let u = SailGlowUniform {
+                            color: tint.extend(0.0),
+                            params: s.params,
+                            sun: Vec4::new(0.0, 0.0, 0.0, s.backlit),
+                            energy: Vec4::new(s.line_width, s.crest, s.furl, if s.energy_on() { 1.0 } else { 0.0 }),
+                        };
                         sail_mats.add(SailMaterial { base, extension: SailGlow { u, frame: default(), state: STATE, info: INFO } })
                     })
                     .clone();
@@ -399,7 +455,7 @@ pub(super) fn sails(
                 if let Some(mut table) = buffers.get_mut(&INFO)
                     && let Some(r) = table.cast_slice_mut::<Vec4>()
                 {
-                    [r[2 * row], r[2 * row + 1]] = info(phase, b, cells);
+                    [r[2 * row], r[2 * row + 1]] = info(phase, b, cells, strength);
                 }
                 let mut sail = Sail { ship, wind: 0.0, clock: 0.0, row, furl, size: 0.0, pleats: 0.0, depth: 0.0 };
                 if let Some(b) = b {
