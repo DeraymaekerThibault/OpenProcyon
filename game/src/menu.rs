@@ -56,6 +56,8 @@ pub enum Screen {
     /// Options > Sound Options (`Audio_Options.tst`) and Display Options (`Display Options Screen.tst`).
     Audio,
     Display,
+    /// Not retail: Options > Graphics. The look and the five cost groups. Comfort is a later page, not this one.
+    Graphics,
     /// Main menu > Multiplayer: the LAN game list (`Multiplayer Lan Screen.tst`, `net_menu`).
     GameList,
     /// The game list's Create (`Create Network Game Screen.tst`).
@@ -205,6 +207,8 @@ pub enum Page {
     Controls,
     Audio,
     Display,
+    /// Not retail: Options > Graphics, the same page as [`Screen::Graphics`].
+    Graphics,
     /// Game Summary (`Multiplayer Stats Screen.tst`): opened by the in-game menu's Summary button and when a skirmish is decided.
     Summary,
     /// The mission's journal (`Journal Screen.tst`, `journal.rs`): the layout draws it, not the menu view.
@@ -226,12 +230,12 @@ impl Overlay {
             Overlay::Open(p) => Some(p),
         }
     }
-    /// The page Esc leads to from `page` (None: closed): open -> Menu, Menu -> closed, Controls / Audio / Display -> Options, others -> Menu.
+    /// The page Esc leads to from `page` (None: closed): open -> Menu, Menu -> closed, Controls / Audio / Display / Graphics -> Options, others -> Menu.
     pub fn after_esc(page: Option<Page>) -> Overlay {
         match page {
             None => Overlay::Open(Page::Menu),
             Some(Page::Menu) => Overlay::Closed,
-            Some(Page::Controls | Page::Audio | Page::Display) => Overlay::Open(Page::Options),
+            Some(Page::Controls | Page::Audio | Page::Display | Page::Graphics) => Overlay::Open(Page::Options),
             Some(_) => Overlay::Open(Page::Menu),
         }
     }
@@ -1183,6 +1187,12 @@ fn buttons(
             Action::ToggleModGroup(name) => mods.toggle_group(name),
             Action::MoveMod(n, later) => mods.move_mod(*n, *later),
             Action::BakeSkies => mods.bake_or_stop(&mut bake),
+            Action::Setting(Setting::Look) => mods.cycle_look(),
+            Action::Setting(Setting::RestoreGraphics) => {
+                settings.step(Setting::RestoreGraphics);
+                mods.set_look(None);
+                settings.save();
+            }
             Action::Setting(s) => {
                 settings.step(*s);
                 settings.save();

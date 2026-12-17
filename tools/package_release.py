@@ -43,6 +43,16 @@ This download contains no game content: you need your own copy of the original g
    Then run {game} (add --mission 1 to go straight into Mission 1).
 3. Optional HD skies: in Mods, pick "Remaster look" and press "Bake HD skies" (a few minutes, once). They are made from your
    own game files, so they cannot be part of the download. From a terminal: {importer} --bake-skies
+4. Graphics (Options > Graphics, or Esc > Options during a battle) turns the Remaster look on or off and sets how heavy it is.
+   Quality Low, Medium or High sets every group at once. The groups, each Low, Medium or High on its own:
+     Lighting and shadows — sun shadows, lights placed on ships and towns, lights on explosions, and the sky's light.
+     Volumes — nebula and black-hole detail, and the layers of gas in the sky.
+     Particles and smoke — smoke, blasts, shell trails, engine plumes, wakes and beam effects.
+     Crew, sails and deck — how many crew are drawn, and how far away.
+     Screen effects — contact shadows and ambient occlusion.
+   With nothing saved, the game starts in the classic look. Once Remaster is on, High leaves that look as it was made.
+   A change of Remaster or of a group applies the next time the game starts. In a battle, L compares Remaster and Classic
+   while Remaster is on (Control Options lists the key; it does nothing while Remaster is off).
 
 Updates: at start the game asks GitHub once whether a newer release exists, and the main menu says so when there is
 one. The request carries no personal data: it names the program only as "OpenProcyon" (GitHub sees your
