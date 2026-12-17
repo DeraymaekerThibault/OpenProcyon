@@ -240,7 +240,7 @@ pub(super) fn render_mesh_fx(
                 (mesh, material)
             });
             let weight = def.weight.at(age, 0.0).clamp(0.0, 1.0);
-            let colour = [prim.rgb[0].at(age, 1.0), prim.rgb[1].at(age, 1.0), prim.rgb[2].at(age, 1.0), prim.alpha.at(age, 1.0)];
+            let colour = [prim.rgb[0].at(age, 1.0), prim.rgb[1].at(age, 1.0), prim.rgb[2].at(age, 1.0), prim.alpha.at(age, 1.0)].map(|c| c * fx.opacity);
             // Once the curves settle the mesh is not touched again (a touched mesh asset is re-uploaded whole).
             let key = [weight, scale, colour[0], colour[1], colour[2], colour[3]];
             if fx.mesh_keys[i] == Some(key) {

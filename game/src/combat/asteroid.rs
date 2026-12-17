@@ -1,6 +1,18 @@
 //! Asteroids: scripted path motion, breakup on destruction and the demo field.
 use super::*;
 
+/// A breakup child, for drawing only. `slot` is its place in the parent's child list. `at` is where the parent broke.
+/// The simulation does not read it: fragment count, colliders, motion, damage and timing are unchanged.
+#[derive(Component, Copy, Clone, Debug)]
+pub struct BreakShard {
+    pub slot: u8,
+    /// Where the parent broke.
+    pub at: Vec3,
+    /// The parent's full size (twice its radius), so chips can be a fraction of it.
+    pub extent: f32,
+    pub parent: Entity,
+}
+
 /// Ordinary asteroid state; authored strength, breakup and rule-driven physics (docs/re/asteroids.md).
 #[derive(Component)]
 #[require(crate::collision::Drift, crate::field::FieldVelocity)]
@@ -265,6 +277,8 @@ pub fn asteroid_deaths(
             if let Some(body) = shapes.obstacle(kind, &child_tf) {
                 entity.insert(body);
             }
+            // Visual only: which slice of the parent this child is, and where the rock broke. Nothing in the simulation reads it.
+            entity.insert(BreakShard { slot: slot as u8, at: tf.translation, extent: (parent.radius * 2.0).max(1.0), parent: death.victim });
         }
         // A command ship's attack click on the rock ends with it.
         for mut slot in &mut commanders {

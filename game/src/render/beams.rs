@@ -157,7 +157,7 @@ pub struct View {
 }
 
 /// A repeatable number in 0..1 from two integers (the effects' shapes only: not the game's random numbers).
-fn hash(a: u32, b: u32) -> f32 {
+pub(crate) fn hash(a: u32, b: u32) -> f32 {
     let mut x = a.wrapping_mul(0x9e37_79b1) ^ b.wrapping_mul(0x85eb_ca6b).rotate_left(15);
     x ^= x >> 16;
     x = x.wrapping_mul(0x7feb_352d);
