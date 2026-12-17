@@ -201,6 +201,20 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
         exit::quit(1);
     }
     let arg = |k: &str| cli::value_of(args, k);
+    // `--try-weapon <gun>`: an unknown gun, ship or target ends the launch here, as bad data does.
+    let try_weapon = scenario::try_weapon::from_args(args).unwrap_or_else(|error| {
+        eprintln!("error: {error}");
+        exit::quit(2)
+    });
+    let enemies = arg("--enemies").unwrap_or_else(|| if try_weapon.is_some() { scenario::try_weapon::TARGET } else { "Ship_Pirate_Schooner,Ship_Pirate_Sloop" }.into());
+    let enemies: Vec<String> = enemies.split(',').filter(|n| *n != "none").map(String::from).collect();
+    let player = arg("--ship").unwrap_or(ship::DEFAULT_SHIP.into());
+    if let Some(gun) = &try_weapon
+        && let Some(Err(error)) = combat::with_preloaded(|lib| scenario::try_weapon::check(lib, gun, &player, &enemies))
+    {
+        eprintln!("error: {error}");
+        exit::quit(2);
+    }
     let shot = arg("--shot");
     set_fixed_step(wants_fixed_step(args, std::env::var("PROCYON_FIXED_STEP").ok().as_deref()));
     // Debug aids for mission authors: fire named rules at the start (repeatable) and place the primary ship (x,y in game units).
@@ -209,11 +223,11 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
     let shot_frames = shot::parse_shot_frames(arg("--shot-frame").as_deref());
     let cfg = Config {
         groups: vec![],
-        player: arg("--ship").unwrap_or(ship::DEFAULT_SHIP.into()),
+        player,
         mission_ship: arg("--ship"),
         allies: arg("--allies").map(|v| v.split(',').map(String::from).collect()).unwrap_or_default(),
         map: arg("--mission").map(|id| format!("mission{:02}", id.parse::<u32>().expect("--mission takes a number"))).or_else(|| arg("--map")),
-        enemies: arg("--enemies").unwrap_or("Ship_Pirate_Schooner,Ship_Pirate_Sloop".into()).split(',').filter(|n| *n != "none").map(String::from).collect(),
+        enemies,
         shot: shot.clone(),
         frame: 0,
         speed: arg("--speed").and_then(|v| v.parse().ok()).unwrap_or(1.0),
@@ -223,6 +237,7 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
         shot_frame: shot_frames.last().copied().unwrap_or(500),
         shot_frames,
         late_frame: arg("--late-frame").and_then(|v| v.parse().ok()).unwrap_or(0), // 0: no _late shot
+        try_weapon: try_weapon.clone(),
     };
     let result = App::new()
         .add_plugins(
@@ -288,7 +303,7 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
                     menu::Screen::CreateNetwork
                 }
             }
-            _ if args.iter().any(|a| a == "--menu") || (shot.is_none() && arg("--map").is_none() && arg("--mission").is_none()) => menu::Screen::Main,
+            _ if args.iter().any(|a| a == "--menu") || (shot.is_none() && arg("--map").is_none() && arg("--mission").is_none() && try_weapon.is_none()) => menu::Screen::Main,
             _ => menu::Screen::Battle,
         })
         .insert_resource(cfg)
@@ -374,7 +389,7 @@ mod tests {
     #[test]
     fn scripted_runs_never_get_the_import_screen() {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        for flag in ["--shot", "--script", "--menu", "--map", "--mission"] {
+        for flag in ["--shot", "--script", "--menu", "--map", "--mission", "--try-weapon"] {
             assert!(is_scripted(&args(&["game", flag, "x"])), "{flag}");
         }
         assert!(!is_scripted(&args(&["game"])));

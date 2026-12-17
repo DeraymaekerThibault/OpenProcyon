@@ -89,7 +89,7 @@ fn a_star_blast_strikes_every_section_once_as_its_ring_passes_and_spares_nobody(
     let data = crate::testutil::lib();
     let c = &data.classes[class];
     let bullet = "Bullet_StarMortar";
-    let Payload::Blast { radius, .. } = lib.bullets[bullet].payload else { panic!("star mortar is a blast") };
+    let Some(BlastDef { radius, .. }) = lib.bullets[bullet].payload.blast else { panic!("star mortar is a blast") };
     let damage = lib.bullets[bullet].damage.clone();
     let mut app = App::new();
     app.insert_resource(lib)
@@ -137,7 +137,7 @@ fn a_blast_rolls_its_damage_in_creation_order_not_query_order() {
         let lib = crate::testutil::lib();
         let class = lib.index("Ship_Navy_Cutter");
         let bullet = "Bullet_StarMortar";
-        let Payload::Blast { radius, .. } = lib.bullets[bullet].payload else { panic!("star mortar is a blast") };
+        let Some(BlastDef { radius, .. }) = lib.bullets[bullet].payload.blast else { panic!("star mortar is a blast") };
         let mut app = App::new();
         app.insert_resource(lib)
             .insert_resource(SimRng::new(5))
@@ -321,4 +321,32 @@ fn a_shot_without_a_gun_mount_draws_its_bullets_model() {
     for (bullet, model) in drawn {
         assert_eq!(model, bullet == "Modelled", "{bullet}");
     }
+}
+
+/// Not retail (#257 step 5): a bullet with a blast and a gravity well leaves both where it bursts; one with neither (a Nova) leaves
+/// nothing.
+#[test]
+fn a_combined_payload_leaves_a_blast_and_a_gravity_well() {
+    let bullet = |extra: serde_json::Value| {
+        let mut b = serde_json::json!({"lifetime": 5.0, "impact_vol": 1.0, "impact_max": 600.0, "impact_snd": {}, "damage": {}});
+        b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        crate::data::bullet_def(&b)
+    };
+    let left = |b: BulletDef| {
+        let mut app = App::new();
+        app.insert_resource(Library { classes: vec![], guns: default(), bullets: [("Bullet_X".to_string(), b)].into(), names: default(), clips: default() })
+            .init_resource::<FxLib>()
+            .insert_resource(SimRng::new(7))
+            .add_message::<Detonate>()
+            .add_message::<Sfx>()
+            .add_systems(Update, detonate);
+        app.world_mut().write_message(Detonate { bullet: "Bullet_X".into(), at: Vec3::ZERO, shooter: None, owner: None });
+        app.update();
+        let blasts = app.world_mut().query::<&Blast>().iter(app.world()).map(|b| b.radius).collect::<Vec<_>>();
+        let wells = app.world_mut().query::<&GravWell>().iter(app.world()).map(|w| w.radius).collect::<Vec<_>>();
+        (blasts, wells)
+    };
+    assert_eq!(left(bullet(serde_json::json!({"blast": {"radius": 9, "duration": 1}, "gravity": {"radius": 40, "duration": 5}}))), (vec![9.0], vec![40.0]));
+    assert_eq!(left(bullet(serde_json::json!({"kind": "GravCharge", "blast": {"radius": 40, "duration": 5}}))), (vec![], vec![40.0]), "a gravity charge");
+    assert_eq!(left(bullet(serde_json::json!({"kind": "NovaMortar"}))), (vec![], vec![]), "a Nova");
 }

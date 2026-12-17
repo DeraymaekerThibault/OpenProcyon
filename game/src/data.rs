@@ -346,8 +346,8 @@ pub const ENGINE_SHIP_KEYS: &[&str] = &["extends", "model", "geometry", "fuel", 
 /// whose defaults come from the gun's name and its bullet, #257). Checked like `ENGINE_SHIP_KEYS`.
 pub const ENGINE_GUN_KEYS: &[&str] = &["beam", "icon", "display_name", "lob_cursor", "lob_marker"];
 /// Not retail: the bullet keys of `bullets.json` the engine adds (`cluster`, a bullet that splits in flight; `detonate`, a shell the
-/// player may set off early; #257).
-pub const ENGINE_BULLET_KEYS: &[&str] = &["cluster", "detonate"];
+/// player may set off early; `gravity`, a gravity well besides any other payload; `repair`, a shell that heals friendly ships; #257).
+pub const ENGINE_BULLET_KEYS: &[&str] = &["cluster", "detonate", "gravity", "repair"];
 
 /// Not retail: a beam gun's `beam` block in `guns.json` (for mods). The gun's bullet supplies the damage table (one tick's damage)
 /// and the impact effect; `SoundName` plays once when the charge starts, so one sound can carry the charge and the beam.
@@ -391,21 +391,54 @@ impl GunDef {
         if self.gravity && self.range[2] > 0.0 { self.muzzle * self.muzzle / (std::f32::consts::SQRT_2 * self.range[2]) } else { 0.0 }
     }
 }
-/// What a bullet does besides hitting a hull: its WOT custom-info factory (`kind`) and the fields that go with it.
+/// What a bullet does besides hitting a hull, resolved from its payload keys (`mine`, `blast` with `kind`, `gravity`; the energy net
+/// is `BulletDef::net`). In the original a bullet has one, chosen by its WOT custom-info factory (`kind`); every retail bullet has at
+/// most one block, so it resolves to one. Not retail: a bullet may carry several (#257 step 5), each acting as it does alone.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
-pub enum Payload {
-    /// Plain shell or torpedo: damage where it strikes.
-    #[default]
-    Shell,
-    /// Star mortar (and the Nova mortar's secondaries, mission 9's dark matter): a blast sphere growing to `radius` over `duration`.
-    Blast { radius: f32, duration: f32 },
-    /// Nova mortar: bursts into secondary blasts where it lands.
-    Nova,
-    /// Gravity charge: a well of `radius` that pulls everything inside toward its centre for `duration` seconds, with force
-    /// `magnitude` at its strongest.
-    Grav { radius: f32, duration: f32, magnitude: f32 },
-    /// Mine: drifts at `speed` toward ships within `sight` and bursts on contact.
-    Mine { sight: f32, speed: f32 },
+pub struct Payload {
+    /// Star mortar (and the Nova mortar's secondaries, mission 9's dark matter): a blast sphere where it bursts.
+    pub blast: Option<BlastDef>,
+    /// Gravity charge: a gravity well where it bursts.
+    pub grav: Option<GravDef>,
+    /// Mine: it drifts toward ships and bursts on contact.
+    pub mine: Option<MineDef>,
+    /// Nova mortar (`kind` `NovaMortar`): it splits in flight (`BulletDef::cluster`); one that strikes a hull first is spent there
+    /// without a direct hit.
+    pub nova: bool,
+}
+
+impl Payload {
+    /// It leaves something where it bursts (`lob::detonate`): a blast sphere or a gravity well.
+    pub fn bursts(&self) -> bool {
+        self.blast.is_some() || self.grav.is_some()
+    }
+    /// It has any payload (a plain shell or torpedo has none).
+    pub fn any(&self) -> bool {
+        self.bursts() || self.mine.is_some() || self.nova
+    }
+}
+
+/// A blast sphere growing to `radius` over `duration` seconds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct BlastDef {
+    pub radius: f32,
+    pub duration: f32,
+}
+
+/// A gravity well of `radius` that pulls everything inside toward its centre for `duration` seconds, with force `magnitude` at its
+/// strongest.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct GravDef {
+    pub radius: f32,
+    pub duration: f32,
+    pub magnitude: f32,
+}
+
+/// A mine: drifts at `speed` toward ships within `sight`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct MineDef {
+    pub sight: f32,
+    pub speed: f32,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct BulletDef {
@@ -444,6 +477,9 @@ pub struct BulletDef {
     /// Not retail: the player may set the shell off early by clicking its bank's icon while it flies (key `detonate`, #257); it bursts
     /// where it is (`combat::fuse`).
     pub detonate: bool,
+    /// Not retail: a repair shell (key `repair`, #257 step 5): hit points restored to the struck section of a friendly ship, by the
+    /// section's material (`combat::MATERIALS`), `[lower, upper]`; a material it leaves out restores none.
+    pub repair: Option<HashMap<String, [f32; 2]>>,
 }
 
 impl BulletDef {
@@ -1010,14 +1046,14 @@ mod legacy {
         let family = ORDER.into_iter().find(|n| name.contains(n));
         def.mine |= matches!(family, Some("StarMine" | "Mine"));
         // The Nova mortar's split (the untyped reader had no `cluster` key).
-        def.cluster = if matches!(def.payload, Payload::Nova) { vec![Separation::nova()] } else { vec![] };
+        def.cluster = if def.payload.nova { vec![Separation::nova()] } else { vec![] };
         def.lob_art = crate::data::default_lob_art(&def.payload);
         if def.lob_art.is_none() {
             def.lob_art = crate::data::default_lob_art(&match family.unwrap_or_default() {
-                "GravCharge" => Payload::Grav { radius: 0.0, duration: 0.0, magnitude: 0.0 },
-                "NovaMortar" => Payload::Nova,
-                "StarMortar" => Payload::Blast { radius: 0.0, duration: 0.0 },
-                _ => Payload::Shell,
+                "GravCharge" => Payload { grav: Some(GravDef { radius: 0.0, duration: 0.0, magnitude: 0.0 }), ..default() },
+                "NovaMortar" => Payload { nova: true, ..default() },
+                "StarMortar" => Payload { blast: Some(BlastDef { radius: 0.0, duration: 0.0 }), ..default() },
+                _ => Payload::default(),
             });
         }
         def
@@ -1059,20 +1095,22 @@ mod legacy {
             lob_art: None,
             cluster: vec![],
             detonate: false,
+            repair: None,
             net: b["net"].as_object().map(|n| (n["duration"].as_f64().unwrap_or(0.0) as f32, n["dissipated"].as_f64().unwrap_or(0.0) as f32)),
             hit_fx: b["hit_fx"].as_str().map(String::from),
             bullet_fx: b["bullet_fx"].as_str().map(String::from),
             payload: {
                 let f = |v: &Value, k: &str| v[k].as_f64().unwrap_or(0.0) as f32;
                 match (b["kind"].as_str().unwrap_or(""), &b["blast"], &b["mine"]) {
-                    (_, _, m) if m.is_object() => Payload::Mine { sight: f(m, "sight"), speed: f(m, "speed") },
-                    ("NovaMortar", ..) => Payload::Nova,
+                    (_, _, m) if m.is_object() => Payload { mine: Some(MineDef { sight: f(m, "sight"), speed: f(m, "speed") }), ..default() },
+                    ("NovaMortar", ..) => Payload { nova: true, ..default() },
                     // 40000: the retail value, for imports made before `magnitude` was exported.
                     ("GravCharge", bl, _) => {
-                        Payload::Grav { radius: f(bl, "radius"), duration: f(bl, "duration"), magnitude: bl["magnitude"].as_f64().map_or(40000.0, |m| m as f32) }
+                        let grav = GravDef { radius: f(bl, "radius"), duration: f(bl, "duration"), magnitude: bl["magnitude"].as_f64().map_or(40000.0, |m| m as f32) };
+                        Payload { grav: Some(grav), ..default() }
                     }
-                    (_, bl, _) if bl.is_object() => Payload::Blast { radius: f(bl, "radius"), duration: f(bl, "duration") },
-                    _ => Payload::Shell,
+                    (_, bl, _) if bl.is_object() => Payload { blast: Some(BlastDef { radius: f(bl, "radius"), duration: f(bl, "duration") }), ..default() },
+                    _ => Payload::default(),
                 }
             },
             travel_snd: b["travel_snd"].as_array().and_then(|a| Some((a.first()?.as_str()?.to_string(), a.get(1)?.as_f64()? as f32, a.get(2)?.as_f64()? as f32))),
@@ -1107,6 +1145,13 @@ mod weapons_equivalence {
             }
             if b.get("detonate").is_some() {
                 new.detonate = old.detonate;
+            }
+            // So are `gravity` and `repair`, and the untyped reader let `mine` win over `blast` (#257 step 5).
+            if b.get("gravity").is_some() || (b.get("mine").is_some() && b.get("blast").is_some()) {
+                new.payload = old.payload;
+            }
+            if b.get("repair").is_some() {
+                new.repair = old.repair.clone();
             }
             assert_eq!(new, old, "{what}: bullet {name}");
         }

@@ -66,6 +66,11 @@ pub fn is_indirect(lib: &Library, gun: &str) -> bool {
     lib.guns.get(gun).is_some_and(|g| g.indirect)
 }
 
+/// Not retail: a gun whose bullet repairs (`BulletDef::repair`, #257). Computer captains and island towers never fire one.
+pub fn fires_repair(lib: &Library, gun: &str) -> bool {
+    lib.guns.get(gun).and_then(|g| lib.bullets.get(&g.bullet)).is_some_and(|b| b.repair.is_some())
+}
+
 /// The armed lob bank's aim under the mouse (docs/re/gunnery.md "Lob targeting cursor"); None when not armed or no ground point.
 #[derive(Resource, Default)]
 pub struct LobAim(pub Option<LobAimed>);

@@ -1,7 +1,8 @@
 //! The border zone of the waypoint follower ships and dragons share (#951, docs/re/movement.md "Border zone"): every waypoint a ship
 //! or dragon is given is clamped to its zone when it is given (`Zone::clamp`, through `Ship::set_course` and `Dragon::set_course`),
-//! and nothing steers one that is already outside back in. With no rule-set polygon the zone is the map's world box, buffer band included (`world_min`..`world_max`, else the square of
-//! `world_half`), so no ship is ever sent off the map. A human captain's ship outside its zone has its throttle zeroed at every think
+//! except a script's path, the collision avoider's detour, a formation slot and a dragon's flee; nothing steers one that is already
+//! outside back in. With no rule-set polygon the zone is the map's world box, buffer band included (`world_min`..`world_max`, else the square of
+//! `world_half`), so only a script's path sends a ship off the map. A human captain's ship outside its zone has its throttle zeroed at every think
 //! (the helm's `leash`, `helm/steer.rs`); the helmsman's line is `crew.rs`'s. PROVISIONAL: the default zone's exact edge is not yet checked against a stored
 //! waypoint in play.
 use bevy::prelude::*;

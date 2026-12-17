@@ -587,7 +587,7 @@ pub(super) fn fire(
             watch.rock
         };
         let line_blocked = rock_busy.is_none() && !primary && ship_target.is_some_and(|t| blocked(&t));
-        let is_mine = |gun: &str| matches!(lib.bullets[&lib.guns[gun].bullet].payload, Payload::Mine { .. });
+        let is_mine = |gun: &str| lib.bullets[&lib.guns[gun].bullet].payload.mine.is_some();
         let laying = states.0.iter().any(|s| is_mine(&s.gun)) && {
             let hostile = contacts.iter().any(|c| table.hostile(c.party, us) && c.visible && !hidden(c));
             let nearest = seen.iter().filter(|c| table.hostile(c.party, us) && c.visible).map(|c| c.aim_point.distance(tf.translation)).fold(f32::MAX, f32::min);
@@ -641,6 +641,8 @@ pub(super) fn fire(
                 state.request.clear();
             }
             let gun_target = match (primary && is_indirect(&lib, &state.gun), pending) {
+                // Not retail: a computer captain never fires a repair gun (#257); only a human's command ship does.
+                _ if !primary && fires_repair(&lib, &state.gun) => None,
                 // Mine guns never aim: while the ship lays mines they drop them along the mount's rest direction.
                 _ if is_mine(&state.gun) => laying.then(|| AimTarget {
                     entity: Entity::PLACEHOLDER,
@@ -940,7 +942,7 @@ pub(super) fn launch_shell(
     let mat = if shot.ours { look.shell.clone() } else { look.enemy_shell.clone() };
     let vel = shot.vel.unwrap_or_else(|| launch_velocity(dir, g.muzzle, g.bullet_torpedo));
     let stf = Transform::from_translation(from).looking_to(vel, Vec3::Y);
-    let mine = matches!(b.payload, Payload::Mine { .. });
+    let mine = b.payload.mine.is_some();
     let shell = commands
         .spawn((
             Shell {

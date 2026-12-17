@@ -496,6 +496,7 @@ fn bullet(h: &mut H, b: &BulletDef) {
         mine,
         cluster,
         detonate,
+        repair,
         // Looks: the default lob art of a gun that fires it.
         lob_art: _,
         // Looks: the model, effects, sounds and scars.
@@ -513,27 +514,17 @@ fn bullet(h: &mut H, b: &BulletDef) {
     h.f(*lifetime);
     h.f(*hitpoints);
     h.map(damage, |h, d| d.iter().for_each(|x| h.f(*x)));
-    match *payload {
-        Payload::Shell => h.u(0),
-        Payload::Blast { radius, duration } => {
-            h.u(1);
-            [radius, duration].into_iter().for_each(|x| h.f(x));
-        }
-        Payload::Nova => h.u(2),
-        Payload::Grav { radius, duration, magnitude } => {
-            h.u(3);
-            [radius, duration, magnitude].into_iter().for_each(|x| h.f(x));
-        }
-        Payload::Mine { sight, speed } => {
-            h.u(4);
-            [sight, speed].into_iter().for_each(|x| h.f(x));
-        }
-    }
+    let Payload { blast, grav, mine: mine_def, nova } = payload;
+    h.opt(blast, |h, b| [b.radius, b.duration].into_iter().for_each(|x| h.f(x)));
+    h.opt(grav, |h, g| [g.radius, g.duration, g.magnitude].into_iter().for_each(|x| h.f(x)));
+    h.opt(mine_def, |h, m| [m.sight, m.speed].into_iter().for_each(|x| h.f(x)));
+    h.b(*nova);
     h.opt(net, |h, (d, x)| [*d, *x].into_iter().for_each(|v| h.f(v)));
     h.b(*torpedo);
     h.b(*mine);
     h.list(cluster, separation);
     h.b(*detonate);
+    h.opt(repair, |h, r| h.map(r, |h, x| x.iter().for_each(|v| h.f(*v))));
 }
 
 /// A cluster separation: what it spawns, when and how they fly. Its effect and sound are looks.

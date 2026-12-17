@@ -31,6 +31,10 @@ MAP = [
     (r"^game/src/(classic/|panels|menu|options_menu)", ["pause", "fleet", "mods"]),
     (r"^game/src/(menu/journal|layout/|hud_layout)|^content/data/hud/", ["journal"]),
     (r"^game/src/(fx/|render/|nebula|cloak)", ["fxtest"]),
+    (
+        r"^game/src/(scenario/try_weapon|crew_arms/fitting)",
+        ["try-weapon", "try-weapon-mod"],
+    ),
     # Wiring: only a real run finds system conflicts, so everything runs.
     (r"^game/src/(lib\.rs|loading|smoke/)|^game/(Cargo|build)", ["all"]),
 ]
