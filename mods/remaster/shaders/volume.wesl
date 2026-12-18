@@ -206,7 +206,13 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     let len = t1 - t0;
     let steps = ceil(clamp(len / (radius * 0.05), 4.0, vol.axes.w));
     let dt = len / steps;
-    let jitter = fract(52.9829189 * fract(dot(in.position.xy, vec2<f32>(0.06711056, 0.00583715))));
+    // Interleaved gradient noise, one full step. That is what stops the slices banding.
+    let ign = fract(52.9829189 * fract(dot(in.position.xy, vec2<f32>(0.06711056, 0.00583715))));
+    // Not retail: on a thick cloud a full step of that noise is film grain, stuck to the screen. The storm look
+    // (a rim, wisps, grain, or a filament colour) keeps a quarter of the offset, still enough that the steps do not band.
+    // With none of those keys the offset is the full step, as before.
+    let storm_look = vol.edge.y > 0.0 || vol.edge.z > 0.0 || vol.seam.y > 0.0 || vol.seam.z > 0.0 || vol.seam.w > 0.0 || abs(vol.edge.x - 0.5) > 0.001;
+    let jitter = select(ign, mix(0.5, ign, 0.25), storm_look);
     let clock = frame.clock.y * vol.look.z;
     let sun = vol.sun.xyz;
     let light_steps = i32(vol.tint.w);
