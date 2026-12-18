@@ -31,8 +31,8 @@ use crate::nebula::Cloud;
 
 pub const SHADER: &str = "shaders/nebula.wesl";
 
-/// Most steps a ray takes through a cloud.
-pub const MAX_STEPS: f32 = 24.0;
+/// Most steps a ray takes through a cloud. The volume shader's march is bounded by the same number.
+pub const MAX_STEPS: f32 = 64.0;
 
 /// Half the cloud's size along each axis, shares of its radius (`docs/re/nebula-landmark.md`; the same box for a solar storm's
 /// mesh, PROVISIONAL).
@@ -89,7 +89,7 @@ pub struct Rule {
     pub matching: super::kit::Names,
     /// Strength of the gas; above 1 the cores bloom.
     pub density: f32,
-    /// Ray steps through the cloud (4..=24).
+    /// Ray steps through the cloud (4..=64).
     pub steps: f32,
     /// Noise patches across the cloud.
     pub scale: f32,
