@@ -947,9 +947,8 @@ fn every_gun_has_a_panel_icon_and_pd_is_hidden() {
     let hud: serde_json::Value = crate::data::read_json(&assets_dir().join("hud/hud.json"));
     let (g, _) = load_weapons(assets_dir());
     for name in g.keys() {
-        assert!(hud.get(gun_icon(name)).is_some(), "{name} -> {} missing", gun_icon(name));
+        assert!(hud.get(&g[name].icon).is_some(), "{name} -> {} missing", g[name].icon);
     }
-    assert!(GunFamily::of("Gun_NovaMortar").is_indirect() && !GunFamily::of("Gun_CannonBall_Med").is_indirect());
     assert!(g["Gun_Lancer_PD_Light"].point_defense);
 }
 #[test]
@@ -1635,7 +1634,7 @@ fn a_map_mine_rests_where_the_map_put_it_and_fights_for_no_one_until_given_an_ow
     let shell = app.world().get::<Shell>(e).expect("the map mine became a shell");
     assert_eq!((shell.vel, shell.aim), (Vec3::ZERO, Some(at)));
     assert_eq!(shell.side, crate::alliance::NEUTRAL, "allied with every ship (it damages none) until the script names an owner");
-    assert!(matches!(shell.payload, Payload::Mine { sight, .. } if sight == 50.0));
+    assert!(matches!(shell.payload.mine, Some(MineDef { sight, .. }) if sight == 50.0));
 }
 
 /// A mine picks its target only every 5 s, the first time 5 s after it was laid.
@@ -1759,12 +1758,26 @@ fn seg_mesh_world(tf: &Transform, s: &Section, a: Vec3, b: Vec3) -> Option<f32> 
 
 #[test]
 fn lob_cursor_sprites_follow_weapon_and_solution() {
-    assert_eq!(lob_kind(GunFamily::of("Bullet_NovaMortar")), Some(LobKind::NovaMortar));
-    assert_eq!(lob_kind(GunFamily::of("Bullet_CannonBall")), None);
-    let a = LobAimed { kind: LobKind::StarMortar, solution: true, point: Vec3::ZERO };
-    assert_eq!(a.cursor(), "Cursor_PrimaryShip_SetLobTarget_StarMortar");
-    let b = LobAimed { kind: LobKind::GravCharge, solution: false, ..a };
-    assert_eq!(b.cursor(), "Cursor_PrimaryShip_SetLobTarget_GravCharge_HAS_NO_FIRING_SOLUTION");
+    let blast = crate::data::default_lob_art(&Payload { blast: Some(BlastDef { radius: 1.0, duration: 1.0 }), ..default() }).unwrap();
+    assert_eq!(blast.0, ["Cursor_PrimaryShip_SetLobTarget_StarMortar", "Cursor_PrimaryShip_SetLobTarget_StarMortar_HAS_NO_FIRING_SOLUTION"]);
+    assert_eq!(blast.1, ["LOBTARGET_STARMORTAR.glb", "LOBTARGET_STARMORTAR_HAS_NO_FIRING_SOLUTION.glb"]);
+    let grav = crate::data::default_lob_art(&Payload { grav: Some(GravDef { radius: 1.0, duration: 1.0, magnitude: 1.0 }), ..default() }).unwrap();
+    assert_eq!(grav.0[1], "Cursor_PrimaryShip_SetLobTarget_GravCharge_HAS_NO_FIRING_SOLUTION");
+    assert_eq!(crate::data::default_lob_art(&Payload { nova: true, ..default() }).unwrap().1[0], "LOBTARGET_NOVAMORTAR.glb");
+    assert!(
+        crate::data::default_lob_art(&Payload::default()).is_none()
+            && crate::data::default_lob_art(&Payload { mine: Some(MineDef { sight: 1.0, speed: 1.0 }), ..default() }).is_none()
+    );
+    // The aim reads its gun's art: with or without a firing solution, none for a gun without.
+    let mut gun = beam_gun(false);
+    gun.lob_cursor = Some(["Yes".into(), "No".into()]);
+    gun.lob_marker = Some(["yes.glb".into(), "no.glb".into()]);
+    let lib = Library { classes: vec![], guns: [("G".into(), gun), ("Plain".into(), beam_gun(false))].into(), bullets: default(), names: default(), clips: default() };
+    let a = LobAimed { gun: "G".into(), solution: true, point: Vec3::ZERO };
+    assert_eq!((a.cursor(&lib), a.marker(&lib)), (Some("Yes"), Some("yes.glb")));
+    let b = LobAimed { solution: false, ..a };
+    assert_eq!((b.cursor(&lib), b.marker(&lib)), (Some("No"), Some("no.glb")));
+    assert_eq!(LobAimed { gun: "Plain".into(), ..b }.cursor(&lib), None);
 }
 
 /// A Cutter with one burning fire of `intensity` on a section that has neighbours, the section at `left` hit points under a script
@@ -1909,7 +1922,126 @@ fn a_new_shell_first_moves_in_the_tick_after_it_was_created() {
     assert!((z + 3.3).abs() < 1e-3, "next tick: one step of 0.033 s at 100 units/s, got {z}");
 }
 
-/// A torpedo that outlives its `Lifetime` goes off with its impact sound (#712); a cannon shell just disappears.
+/// Not retail: each separation of a bullet's `cluster` goes off once, with its sound once (not once per child); one that keeps
+/// the parent leaves it flying, and the parent is gone after one that does not.
+#[test]
+fn cluster_separations_go_off_once_each_and_keep_the_parent_only_when_asked() {
+    let bullet =
+        |cluster: serde_json::Value| bullet_def(&serde_json::json!({"lifetime": 5.0, "impact_vol": 1.0, "impact_max": 600.0, "impact_snd": {}, "damage": {}, "cluster": cluster}));
+    let bullets = std::collections::HashMap::from([
+        ("Child".to_string(), bullet(serde_json::json!([]))),
+        (
+            "Parent".to_string(),
+            bullet(serde_json::json!([
+                {"bullet": "Child", "count": 3, "shape": "fan", "angle": 0.2, "at": {"time": 0.05}, "keep_parent": true, "sound": "Split", "effect": ""},
+                {"bullet": "Child", "count": 2, "angle": 0.3, "at": {"time": 0.2}, "sound": "Last", "offset": 2.0}
+            ])),
+        ),
+    ]);
+    let lib = Library { classes: vec![], guns: Default::default(), bullets, names: Default::default(), clips: Default::default() };
+    let mut app = App::new();
+    app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+        .init_resource::<Time>()
+        .init_resource::<FxLib>()
+        .insert_resource(SimRng::new(7))
+        .init_resource::<crate::scenario::Difficulty>()
+        .add_message::<Sfx>()
+        .add_message::<Hit>()
+        .add_message::<Destroyed>()
+        .add_message::<Detonate>()
+        .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
+        .add_message::<crate::decals::Scar>()
+        .insert_resource(Spawn(None))
+        .add_systems(Update, (crate::tick_start, spawn_once, shells).chain());
+    let shell = Shell { vel: Vec3::NEG_Z * 100.0, ..test_shell(&lib, "Parent", Entity::PLACEHOLDER) };
+    app.insert_resource(lib);
+    app.world_mut().resource_mut::<Spawn>().0 = Some(shell);
+    let mut ticks = vec![];
+    for _ in 0..12 {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.033));
+        app.update();
+        let shoots: Vec<_> = app.world_mut().resource_mut::<Messages<Shoot>>().drain().map(|m| (m.from, m.vel)).collect();
+        let sounds: Vec<_> = app.world_mut().resource_mut::<Messages<Sfx>>().drain().map(|m| m.name).collect();
+        let parent = app.world_mut().query::<&Shell>().iter(app.world()).count();
+        ticks.push((shoots, sounds, parent));
+    }
+    let split: Vec<_> = ticks.iter().enumerate().filter(|t| !t.1.0.is_empty()).map(|(i, t)| (i, t.0.len(), t.1.clone(), t.2)).collect();
+    // Created on tick 0, flying from tick 1: 0.066 s old at tick 3, 0.231 s at tick 8.
+    assert_eq!(split, [(3, 3, vec!["Split".to_string()], 1), (8, 2, vec!["Last".to_string()], 1)], "{ticks:?}");
+    assert_eq!((ticks[7].2, ticks[9].2), (1, 0), "kept after the first, removed after the second");
+    let (first, last) = (&ticks[3].0, &ticks[8].0);
+    assert!(first.iter().all(|(from, v)| from == &first[0].0 && v.y.abs() < 1e-4), "a level fan from the parent: {first:?}");
+    // Offset 2: each child starts 2 units out from the parent along its own direction.
+    let parent_at = |(from, v): &(Vec3, Vec3)| *from - v.normalize() * 2.0;
+    assert!(last[0].0.distance(last[1].0) > 0.5 && parent_at(&last[0]).distance(parent_at(&last[1])) < 1e-4, "{last:?}");
+}
+
+/// Not retail: the player's detonation order (`commands::Kind::Detonate`) sets off, in the next step, the fused shells of the
+/// command ship's clicked bank: a `manual` separation goes off once (not again on a second click, nor at its own time), a `detonate`
+/// bullet bursts where it is; another bank's shell flies on, and an order for a ship the player does not command sets nothing off.
+#[test]
+fn a_detonation_order_sets_off_the_clicked_banks_shells_once() {
+    use crate::commands::{Kind, PlayerId};
+    let bullet = |extra: serde_json::Value| {
+        let mut b = serde_json::json!({"lifetime": 5.0, "impact_vol": 1.0, "impact_max": 600.0, "impact_snd": {}, "damage": {}});
+        b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        bullet_def(&b)
+    };
+    let manual = serde_json::json!({"cluster": [{"bullet": "Child", "count": 3, "at": {"time": 0.1}, "manual": true, "sound": "Split", "effect": ""}]});
+    let bullets = std::collections::HashMap::from([
+        ("Child".to_string(), bullet(serde_json::json!({}))),
+        ("Split".to_string(), bullet(manual)),
+        ("Boom".to_string(), bullet(serde_json::json!({"detonate": true}))),
+    ]);
+    let lib = Library { classes: vec![], guns: Default::default(), bullets, names: Default::default(), clips: Default::default() };
+    let mut app = App::new();
+    app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+        .init_resource::<Time>()
+        .init_resource::<FxLib>()
+        .insert_resource(SimRng::new(7))
+        .init_resource::<crate::scenario::Difficulty>()
+        .add_message::<Sfx>()
+        .add_message::<Hit>()
+        .add_message::<Destroyed>()
+        .add_message::<Detonate>()
+        .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
+        .add_message::<crate::decals::Scar>()
+        .add_systems(Update, (crate::tick_start, shells).chain());
+    let (me, captain, _) = crate::commands::tests::fleet(&mut app);
+    let shell = |bullet: &str, shooter: Entity| Shell { vel: Vec3::NEG_Z * 10.0, ..test_shell(&lib, bullet, shooter) };
+    let at = Transform::from_translation(Vec3::Y * 500.0);
+    let split = app.world_mut().spawn((shell("Split", me), Fuse::new(2), at)).id();
+    let boom = app.world_mut().spawn((shell("Boom", me), Fuse::new(2), at)).id();
+    let other = app.world_mut().spawn((shell("Split", me), Fuse::new(3), at)).id();
+    let theirs = app.world_mut().spawn((shell("Boom", captain), Fuse::new(2), at)).id();
+    app.insert_resource(lib);
+    let step = |app: &mut App, order: Option<Kind>| {
+        if let Some(kind) = order {
+            crate::commands::apply(app.world_mut(), PlayerId(0), &kind);
+        }
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.033));
+        app.update();
+        let shoots = app.world_mut().resource_mut::<Messages<Shoot>>().drain().count();
+        let bursts: Vec<Vec3> = app.world_mut().resource_mut::<Messages<Detonate>>().drain().map(|d| d.at).collect();
+        let sounds: Vec<String> = app.world_mut().resource_mut::<Messages<Sfx>>().drain().map(|m| m.name).collect();
+        (shoots, bursts, sounds)
+    };
+    assert_eq!(step(&mut app, None), (0, vec![], vec![]), "no order: nothing goes off");
+    assert_eq!(step(&mut app, Some(Kind::Detonate { ship: captain, bank: 2 })), (0, vec![], vec![]), "a captain's shells are not the player's to set off");
+    let alive = |app: &App, e: Entity| app.world().get_entity(e).is_ok_and(|e| !e.contains::<crate::battle::Removed>());
+    let (shoots, bursts, sounds) = step(&mut app, Some(Kind::Detonate { ship: me, bank: 2 }));
+    assert_eq!((shoots, sounds), (3, vec!["Split".to_string()]), "the manual separation goes off once, on the order's step");
+    assert_eq!(bursts.len(), 1, "the detonate shell bursts");
+    assert!(bursts[0].y == 500.0 && bursts[0].z < 0.0, "where it is: {bursts:?}");
+    assert!(!alive(&app, split) && !alive(&app, boom), "both are gone");
+    assert!(alive(&app, other) && alive(&app, theirs), "another bank's shell and another ship's fly on");
+    assert_eq!(step(&mut app, Some(Kind::Detonate { ship: me, bank: 2 })), (0, vec![], vec![]), "nothing left of the bank to set off");
+    let (shoots, ..) = step(&mut app, None);
+    assert_eq!(shoots, 3, "the other bank's shell splits at its own time (0.1 s)");
+}
+
 #[test]
 #[ignore = "needs imported assets"]
 fn an_expiring_torpedo_plays_its_impact_and_a_shell_does_not() {
@@ -2232,6 +2364,11 @@ fn a_lancer_burst_is_whole_when_clicked_and_in_panic_fire() {
 fn comet_bolts_in_six_seconds(fire: impl Fn(usize) -> ManualFire) -> usize {
     let (mut app, me, enemy, lancer) = comet_and_sloop();
     order_target(app.world_mut(), Some(enemy), None, fire(lancer));
+    lancer_bolts_in_six_seconds(&mut app, me)
+}
+
+/// Lancer bolts the ship `me` launches in 6 s.
+fn lancer_bolts_in_six_seconds(app: &mut App, me: Entity) -> usize {
     let mut bolts = std::collections::HashSet::new();
     for _ in 0..300 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.02));
@@ -2254,12 +2391,20 @@ fn a_bank_click_fires_that_bank_once_and_only_auto_fire_keeps_firing() {
     assert_eq!(comet_bolts_in_six_seconds(|_| ManualFire { volley: true, ..default() }), 4, "a click on the enemy: every ready bank, once");
 }
 
+/// The Dummy stance silences a computer captain's ship, not a human's command ship: mission 9's derelict StarHammer is a Dummy when the
+/// player takes it over, and must fire its mortar.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_command_ship_taken_over_as_a_dummy_fires() {
+    let (mut app, me, enemy, _) = comet_and_sloop();
+    app.world_mut().entity_mut(me).insert(crate::campaign::MissionShip { visible: true, stance: crate::rules::Stance::Dummy, ..default() });
+    order_target(app.world_mut(), Some(enemy), None, ManualFire { volley: true, ..default() });
+    assert_eq!(lancer_bolts_in_six_seconds(&mut app, me), 4, "the human's volley");
+}
+
 #[test]
 fn state_enums_keep_the_frame_and_art_indices() {
     assert_eq!([BankState::Ready, BankState::Recharging, BankState::Destroyed, BankState::OutOfRange].map(BankState::index), [0, 1, 2, 3]);
-    assert_eq!([LobKind::GravCharge, LobKind::NovaMortar, LobKind::StarMortar].map(LobKind::index), [0, 1, 2]);
-    assert_eq!(lob_kind(GunFamily::of("Bullet_GravCharge")), Some(LobKind::GravCharge));
-    assert_eq!(lob_kind(GunFamily::of("Bullet_StarMortar")), Some(LobKind::StarMortar));
 }
 
 /// A synthetic gun with the fields `gun_def` needs; a beam gun when `beam`.
@@ -2455,7 +2600,7 @@ pub(crate) fn test_shell(lib: &Library, bullet: &str, shooter: Entity) -> Shell 
         lifetime: 5.0,
         gravity: 0.0,
         bullet: bullet.into(),
-        torpedo: is_torpedo_bullet(bullet),
+        torpedo: lib.bullets.get(bullet).is_some_and(|b| b.torpedo),
         side: Side::Player,
         shooter,
         target: None,
@@ -2467,6 +2612,7 @@ pub(crate) fn test_shell(lib: &Library, bullet: &str, shooter: Entity) -> Shell 
         harmless: false,
         ricochet: -1000.0,
         mine_scan: Default::default(),
+        split: 0,
     }
 }
 
@@ -2537,7 +2683,13 @@ fn note_fired(mut fired: MessageReader<Fired>, mut seen: ResMut<FiredAt>) {
 /// An asset-free world for `fire`: a computer ship of `Side::Enemy` with one `gun` (all-round arc), holding as its captain's target a
 /// `Side::Player` ship 50 units ahead; `shooter` and `target` cloaks as given. Returns the app, the shooter and the target.
 fn cloak_fire_world(gun: crate::data::GunDef, shooter: Option<crate::cloak::Cloak>, target: Option<crate::cloak::Cloak>) -> (App, Entity, Entity) {
-    let bullet = serde_json::json!({"lifetime": 1.0, "hitpoints": 1.0, "impact_vol": 1.0, "impact_max": 100.0, "impact_snd": {}, "damage": {}});
+    fire_world(gun, serde_json::json!({}), shooter, target)
+}
+
+/// `cloak_fire_world` with `Bullet_X` given the keys of `extra`.
+fn fire_world(gun: crate::data::GunDef, extra: serde_json::Value, shooter: Option<crate::cloak::Cloak>, target: Option<crate::cloak::Cloak>) -> (App, Entity, Entity) {
+    let mut bullet = serde_json::json!({"lifetime": 1.0, "hitpoints": 1.0, "impact_vol": 1.0, "impact_max": 100.0, "impact_snd": {}, "damage": {}});
+    bullet.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     let mut class = crate::fixed_tests::synthetic_class();
     class.mounts = vec![crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: std::f32::consts::TAU, gun: "Gun_X".into(), bank: 0, parent: None }];
     let make = || Library {
@@ -2641,4 +2793,99 @@ fn a_held_gun_neither_fires_nor_tracks_while_cloaked() {
             assert!(yaw.abs() > 1.0 && shots > 0, "free: the turret turns ({yaw}) and fires ({shots})");
         }
     }
+}
+
+/// Not retail (#257 step 5): a computer captain never fires a gun whose bullet repairs; the same gun without `repair` fires.
+/// Asset-free.
+#[test]
+fn a_computer_captain_never_fires_a_repair_gun() {
+    let shots = |extra: serde_json::Value| {
+        let mut gun = beam_gun(false);
+        gun.bullet = "Bullet_X".into();
+        let (mut app, me, _) = fire_world(gun, extra, None, None);
+        run_for(&mut app, 2.0);
+        app.world().resource::<FiredAt>().0.iter().filter(|f| f.0 == me).count()
+    };
+    assert!(shots(serde_json::json!({})) > 0, "a plain gun fires");
+    assert_eq!(shots(serde_json::json!({"repair": {"Wood": [5, 10]}})), 0, "a repair gun never does");
+}
+
+/// Not retail (#257 step 5): a repair hit adds one rounded roll of the section's material to a living section, never above its maximum;
+/// a section at 0, a destroyed ship or a material the table leaves out mends nothing. Asset-free.
+#[test]
+fn a_repair_hit_mends_a_living_section_up_to_its_maximum() {
+    let mut class = crate::fixed_tests::synthetic_class();
+    let section = |hp, material: &str| crate::data::Section { hp, material: material.into(), ..default() };
+    class.sections = vec![section(100.0, "Hull Wood"), section(100.0, "Hull Wood"), section(50.0, "Iron")];
+    let repair: std::collections::HashMap<String, [f32; 2]> = [("Wood".to_string(), [10.0, 10.0])].into();
+    let mut hp = Health::new(&class);
+    hp.sections = vec![60.0, 0.0, 20.0];
+    let mut rng = Rng::default();
+    let mend = |hp: &mut Health, k, rng: &mut Rng| super::shells::repair_section(&class, hp, k, &repair, rng);
+    assert_eq!((mend(&mut hp, 0, &mut rng), hp.sections[0]), (10.0, 70.0), "one roll of the Wood values");
+    hp.sections[0] = 95.0;
+    assert_eq!((mend(&mut hp, 0, &mut rng), hp.sections[0]), (5.0, 100.0), "capped at the section's maximum");
+    assert_eq!((mend(&mut hp, 1, &mut rng), hp.sections[1]), (0.0, 0.0), "a destroyed section stays down");
+    assert_eq!((mend(&mut hp, 2, &mut rng), hp.sections[2]), (0.0, 20.0), "Iron: not in the table");
+    hp.sections[0] = 50.0;
+    hp.destroyed = true;
+    assert_eq!((mend(&mut hp, 0, &mut rng), hp.sections[0]), (0.0, 50.0), "a destroyed ship mends nothing");
+    assert_eq!(hp.core, class.core_hp, "the core is never mended nor hurt");
+}
+
+/// Not retail (#257 step 5): a repair shell striking an own-side hull heals the struck section and does no damage; one striking a
+/// hostile hull does nothing to it. Either is spent, and neither is a Hit.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_repair_shell_heals_a_friendly_hull_and_leaves_a_hostile_one_alone() {
+    let mut lib = crate::testutil::lib();
+    let c = lib.index("Ship_Navy_Torpedo");
+    let (k, sec) = lib.classes[c].sections.iter().enumerate().find(|(_, s)| s.vital).map(|(k, s)| (k, s.clone())).unwrap();
+    let [ta, tb, tc] = sec.tris[0];
+    let normal = (tb - ta).cross(tc - ta).normalize();
+    let at = (ta + tb + tc) / 3.0 + normal * 12.0;
+    let mut mend = lib.bullets["Bullet_CannonBall_Heavy"].clone();
+    mend.repair = Some(crate::combat::MATERIALS.iter().map(|m| (m.to_string(), [7.0, 7.0])).collect());
+    lib.bullets.insert("Bullet_Mend".into(), mend);
+    let mut app = App::new();
+    app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+        .init_resource::<Time>()
+        .init_resource::<FxLib>()
+        .insert_resource(SimRng::new(7))
+        .init_resource::<crate::scenario::Difficulty>()
+        .add_message::<Sfx>()
+        .add_message::<Hit>()
+        .add_message::<Destroyed>()
+        .add_message::<Detonate>()
+        .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
+        .add_message::<crate::decals::Scar>()
+        .add_systems(Update, (crate::tick_start, shells).chain());
+    let shooter = app.world_mut().spawn_empty().id();
+    let mut hulls = Vec::new();
+    let mut shots = Vec::new();
+    for (i, side) in [Side::Player, Side::Enemy].into_iter().enumerate() {
+        let ship = Ship { heading: 0.0, ..Ship::new(c, side) };
+        let pos = Vec3::new(1000.0 * i as f32, 0.0, 0.0);
+        let mut hp = Health::new(&lib.classes[c]);
+        hp.sections[k] = sec.hp - 20.0;
+        hulls.push(app.world_mut().spawn((Transform::from_translation(pos), ship, hp, Fires::default())).id());
+        let shell = Shell { vel: -normal * 200.0, lifetime: 1000.0, hp: 1.0, ..test_shell(&lib, "Bullet_Mend", shooter) };
+        shots.push(app.world_mut().spawn((shell, Transform::from_translation(at + pos))).id());
+    }
+    app.insert_resource(lib);
+    let before: Vec<Vec<f32>> = hulls.iter().map(|h| app.world().get::<Health>(*h).unwrap().sections.clone()).collect();
+    let mut hit = false;
+    for _ in 0..3 {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.1));
+        app.update();
+        hit |= app.world().resource::<Messages<Hit>>().iter_current_update_messages().next().is_some();
+    }
+    let after: Vec<Vec<f32>> = hulls.iter().map(|h| app.world().get::<Health>(*h).unwrap().sections.clone()).collect();
+    let mut healed = before[0].clone();
+    healed[k] += 7.0;
+    assert_eq!(after[0], healed, "the own-side hull's struck section gains one roll, nothing else changes");
+    assert_eq!(after[1], before[1], "the hostile hull is untouched");
+    assert!(shots.iter().all(|s| app.world().get_entity(*s).is_err()), "both shells are spent");
+    assert!(!hit, "a repair is not a Hit");
 }

@@ -492,6 +492,7 @@ fn a_command_keeps_its_meaning_through_the_file() {
         Kind::Lob { ship: me, shot: None },
         Kind::FireBank { ship: me, bank: 4 },
         Kind::AutoFire { ship: me, on: false },
+        Kind::Detonate { ship: me, bank: 5 },
         Kind::Alliance { with: PlayerId(2) },
     ];
     for kind in kinds {
@@ -554,6 +555,7 @@ fn a_lobby_battle_keeps_its_setup_and_replays_without_arguments() {
     assert!(!menu.from_menu, "a skirmish set up by hand in the menus replays");
     assert!(Header::new(0, &a(&["game"]), None, None).from_menu, "a campaign mission from the menus is still refused");
     assert_eq!(Header::new(0, &a(&["game", "--map", "x"]), None, None).args, ["--map", "x"]);
+    assert!(!Header::new(0, &a(&["game", "--try-weapon", "Gun_X"]), None, None).from_menu, "a try-weapon battle replays (#1039)");
     // The header line round-trips, and `recorded_setup` finds the setup for the launch.
     let path = std::env::temp_dir().join(format!("openprocyon-commands-setup-{}.jsonl", std::process::id()));
     std::fs::write(&path, format!("{}\n{{\"frames\":[]}}\n", serde_json::to_string(&header).unwrap())).unwrap();

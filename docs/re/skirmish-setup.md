@@ -98,6 +98,9 @@ shows a tooltip "Heavy Mount / 4 Guns" and the list *Available Weapons* for that
 max range, best range, damage range and Point Cost. Dragging a weapon from the list onto the bank swaps it; the left panel then says
 "Total Cost: N / Weapon Upgrade Successful". The change is the price difference times the number of guns in the bank: four heavy guns
 from a 10-point to an 8-point weapon read -8 and the budget rose by 8. Load Arms / Save Arms and Auto Assign sit beside it.
+A bank holds one gun: every mount of a retail ship's bank names the same gun (all 865 mounts of the imported ships), the swap above
+replaces the gun on every mount of the bank, and the retail battle saves record one gun per bank. What the original does with a bank
+whose mounts name different guns is unchecked against play; `--check-mod` warns about such a bank (#930).
 
 **Crew tab.** A roster list (Sort By: name, victory points, leadership, gunnery, navigation, rigging, engineering, combat, spotting)
 of named crew, each with a Point Cost and seven skills (Gunnery, Leadership, Navigation, Engineering, Rigging, Spotting, Combat; a

@@ -1050,11 +1050,14 @@ fn rivals(a: &Slot, b: &Slot) -> bool {
     !(a.team >= 0 && a.team == b.team) && a.player != b.player
 }
 
-/// What the skirmish lobby makes of a map (`map.json` of a folder without a `mission.json`; a mission is never listed), read with
-/// the lobby's own rules (`skirmish_entry`, `new_slots`, `launch_error`): whether it lists, its rows, and why a listed map cannot start.
+/// What the skirmish lobby makes of a map (`map.json`, and whether its folder has a `mission.json`: a mission is never listed), read
+/// with the lobby's own rules (`skirmish_entry`, `new_slots`, `launch_error`): whether it lists, its rows, and why a listed map cannot start.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LobbyCheck {
-    /// The map is no campaign map (`campaign` not `true`): the lobby lists it.
+    /// The map is a campaign map (`MapDoc::is_campaign`): its `campaign`, else whether the folder has a `mission.json`.
+    pub campaign: bool,
+    /// The lobby lists the map: it is no campaign map and its folder has no `mission.json` (a mission is played from the Custom
+    /// Missions list).
     pub listed: bool,
     /// The lobby's rows: the indices into `players` of the playable players, in order; the first is the human's.
     pub rows: Vec<usize>,
@@ -1070,15 +1073,22 @@ pub struct LobbyCheck {
     pub problems: Vec<(crate::rules::check::JsonPath, String)>,
 }
 
-/// The [`LobbyCheck`] of a map's `map.json` value. Needs no assets.
+/// The [`LobbyCheck`] of a map's `map.json` value in a folder without a `mission.json` ([`lobby_check_folder`] with `false`).
+/// Needs no assets.
 pub fn lobby_check(map: &Value) -> LobbyCheck {
+    lobby_check_folder(map, false)
+}
+
+/// The [`LobbyCheck`] of a map's `map.json` value whose folder has a `mission.json` when `mission`. Needs no assets.
+pub fn lobby_check_folder(map: &Value, mission: bool) -> LobbyCheck {
     use crate::rules::check::JsonPath;
     let doc = MapDoc::from_value(map);
     let slots = new_slots(&doc);
     let rows: Vec<usize> = slots.iter().map(|s| s.player).collect();
     let opponent = slots.first().is_some_and(|h| slots.iter().skip(1).any(|s| rivals(h, s)));
     let without_ships: Vec<usize> = if doc.assemble.unwrap_or(false) { vec![] } else { rows.iter().copied().filter(|&i| ships_of(&doc, i).is_empty()).collect() };
-    let listed = !doc.is_campaign(false);
+    let campaign = doc.is_campaign(mission);
+    let listed = !mission && !campaign;
     let mut problems = vec![];
     if listed {
         let players = JsonPath::default().key("players");
@@ -1109,7 +1119,7 @@ pub fn lobby_check(map: &Value) -> LobbyCheck {
             }
         }
     }
-    LobbyCheck { listed, rows, opponent, without_ships, problems }
+    LobbyCheck { campaign, listed, rows, opponent, without_ships, problems }
 }
 
 /// The skirmish list: every map that is not a campaign map (the original filters its map lists by the map's campaign flag, #939),

@@ -31,6 +31,8 @@ pub struct Shell {
     pub(super) ricochet: f32,
     /// A mine's think clock and target (`minefield::think`).
     pub(super) mine_scan: MineScan,
+    /// The separations of its bullet's `cluster` that went off, one bit each.
+    pub(super) split: u32,
 }
 /// A mine's AI: its think clock (set when the mine is counted in, `minefield::enlist`), when it last picked a target (its age then)
 /// and whom.
@@ -61,6 +63,10 @@ pub(super) fn core_bleed(class: &Class, hp: &Health, roll: f32) -> f32 {
     (roll * pct / 100.0).round()
 }
 
+/// Whether point defence shoots at a shell: a torpedo or a mine (`torpedo`: `BulletDef::torpedo`, today the name prefix).
+pub(super) fn interceptable(torpedo: bool, payload: &Payload) -> bool {
+    torpedo || payload.mine.is_some()
+}
 /// One point-defence bolt against a torpedo or mine: it loses the bolt's hitpoints; true once it is destroyed.
 pub(super) fn wear_down(threat_hp: &mut f32, bolt_hp: f32) -> bool {
     *threat_hp -= bolt_hp;
@@ -303,6 +309,21 @@ pub(super) fn apply_hit(class: &Class, hp: &mut Health, k: usize, damage: Potent
     HitOutcome { fire, core: core_lost(core, hp.core), guns: guns_on(class, &fallen), fallen, criticals: walk.criticals }
 }
 
+/// Not retail: a repair shell's hit on section `k` of a friendly ship (#257): one roll between its `repair` values for the section's
+/// material (`material_key`; a material it leaves out restores none), rounded as a damage roll, added to the section, never above
+/// its maximum. A destroyed ship, or a section at 0, mends nothing and draws no roll (as the crew's repairs, `damage_control`). The
+/// core is not mended. Returns the hit points restored.
+pub(super) fn repair_section(class: &Class, hp: &mut Health, k: usize, repair: &std::collections::HashMap<String, [f32; 2]>, rng: &mut Rng) -> f32 {
+    let sec = &class.sections[k];
+    if hp.destroyed || hp.sections[k] <= 0.0 {
+        return 0.0;
+    }
+    let [lo, hi] = repair.get(material_key(&sec.material)).copied().unwrap_or_default();
+    let before = hp.sections[k];
+    hp.sections[k] = (before + damage_roll(lo, hi, rng)).min(sec.hp);
+    hp.sections[k] - before
+}
+
 /// The material effect a struck section throws (decoded): wood and reinforced wood splinter, stone throws chunks, iron, cloth and
 /// dragon nothing; only for shells whose upper damage on that material is strictly over 10 (the lower damage does not matter).
 fn splinter_fx(key: &str, upper: f32) -> Option<&'static str> {
@@ -472,7 +493,13 @@ pub(super) fn shells(
     time: Res<Time>,
     lib: Res<Library>,
     fxl: Res<FxLib>,
-    (mut rng, spawn_order, difficulty, mut tally): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>, super::DamageScale, crate::stats::Tallies),
+    (mut rng, spawn_order, difficulty, mut tally, slots): (
+        ResMut<SimRng>,
+        Query<&crate::scenario::SpawnIndex>,
+        super::DamageScale,
+        crate::stats::Tallies,
+        Query<&crate::ship::TargetSlot>,
+    ),
     mut sfx: MessageWriter<Sfx>,
     mut hits: MessageWriter<Hit>,
     mut destroyed: MessageWriter<Destroyed>,
@@ -484,19 +511,19 @@ pub(super) fn shells(
     // Shells pass through lifeboats (no weapon-vs-lifeboat response is registered in the original; PROVISIONAL, docs/re/lifeboats.md §2.4).
     mut ships: ShipTargets,
     mut detonate: MessageWriter<Detonate>,
-    (mut dragons, mut scars, mut shoot, land, tethers, mut tethered): (
+    (mut dragons, mut scars, mut shoot, land, tethers, mut tethered, mut fuses): (
         Query<(&crate::dragons::Dragon, &mut Health), (Without<Ship>, Without<ArmedBase>)>,
         MessageWriter<crate::decals::Scar>,
         MessageWriter<Shoot>,
         Query<(Entity, &crate::collision::Obstacle, Option<&Visibility>), (Without<Shell>, Without<Ship>, Without<Asteroid>)>,
         Query<&Tether>,
         MessageWriter<Tethered>,
+        Query<&mut super::Fuse>,
     ),
 ) {
     let dt = time.delta_secs();
     // Torpedoes and mines in flight, for point-defence intercepts; each is shot down at most once.
-    let threats: Vec<(Entity, Vec3, Side)> =
-        q.iter().filter(|(_, s, _)| s.torpedo || matches!(s.payload, Payload::Mine { .. })).map(|(e, s, t)| (e, t.translation, s.side)).collect();
+    let threats: Vec<(Entity, Vec3, Side)> = q.iter().filter(|(_, s, _)| interceptable(s.torpedo, &s.payload)).map(|(e, s, t)| (e, t.translation, s.side)).collect();
     let mut threat_hp: std::collections::HashMap<Entity, f32> = q.iter().filter(|(e, ..)| threats.iter().any(|t| t.0 == *e)).map(|(e, s, _)| (e, s.hp)).collect();
     let mut downed: Vec<Entity> = vec![];
     for (e, mut s, mut tf) in crate::scenario::in_spawn_order(&spawn_order, q.iter_mut(), |x| x.0) {
@@ -505,21 +532,55 @@ pub(super) fn shells(
         }
         let p0 = tf.translation;
         let bd = &lib.bullets[&s.bullet];
-        let rising = s.vel.y >= 0.0;
+        // Climbing before this step's gravity: a separation at the apex goes off the step it starts to fall.
+        let rising = s.vel.y > 0.0;
         s.vel.y -= s.gravity * dt;
-        // A Nova mortar splits at the top of its arc into five secondaries (each a star blast when it comes down), with a flash.
-        if matches!(s.payload, Payload::Nova) && rising && s.vel.y < 0.0 {
-            let at = Transform::from_translation(p0);
-            fx::spawn(&mut commands, &fxl, "Lancer_Muzzle_Flash", None, at, at, true);
-            sfx.write(Sfx { name: "Weapon_Novamortar_Detonate".into(), at: Some(p0), vol: 1.0, max: 900.0 });
-            for vel in lob::nova_split(s.vel) {
-                let (bullet, side, shooter, target, gravity, aim, ricochet) = (lob::NOVA_SECONDARY.into(), s.side, s.shooter, s.target, s.gravity, s.aim, s.ricochet);
-                shoot.write(Shoot { bullet, from: p0, vel, side, shooter, target, gravity, aim, ricochet, tether: None });
+        // Not retail: the player's order to set it off (`fuse`), once, in this step.
+        let lit = fuses.get_mut(e).ok().is_some_and(|mut f| f.lit && std::mem::take(&mut f.lit));
+        // A cluster bullet's separations, each once (the Nova mortar's: at the top of its arc into five secondaries, each a star
+        // blast when it comes down, with a flash), a `manual` one also when the player sets it off. The parent is gone after any that
+        // does not keep it.
+        let mut spent = false;
+        for (i, sep) in bd.cluster.iter().enumerate() {
+            if s.split & (1 << i) != 0 || !((lit && sep.manual) || lob::separates(sep, rising, s.vel.y, s.age, p0, s.aim)) {
+                continue;
             }
+            s.split |= 1 << i;
+            if let Some(name) = &sep.effect {
+                let at = Transform::from_translation(p0);
+                fx::spawn(&mut commands, &fxl, name, None, at, at, true);
+            }
+            if let Some((name, vol, max)) = &sep.sound {
+                sfx.write(Sfx { name: name.clone(), at: Some(p0), vol: *vol, max: *max });
+            }
+            // The firing ship's target (its target slot), for the children that fly at it.
+            let aimed = matches!(sep.aim, ClusterAim::Target | ClusterAim::Lob);
+            let picked = aimed.then(|| slots.get(s.shooter).ok().and_then(|t| t.target())).flatten();
+            // As a torpedo's target: a hostile ship that is not destroyed and the script shows, else such an island or base.
+            let target = picked.and_then(|t| {
+                let ship = ships.get(t).ok().filter(|(_, _, ship, hp, _, mission, _)| !hp.destroyed && table.hostile(ship.side, s.side) && mission.is_none_or(|m| m.visible));
+                let base = || bases.get(t).ok().filter(|(.., hp, base, v)| !hp.destroyed && *v != Some(&Visibility::Hidden) && table.hostile(base.side, s.side));
+                ship.map(|x| x.1.translation).or_else(|| base().map(|x| x.1.translation))
+            });
+            let (side, shooter, ricochet) = (s.side, s.shooter, s.ricochet);
+            let child_target = if target.is_some() { picked } else { s.target };
+            for (from, vel, gravity, aim) in lob::children(sep, p0, s.vel, s.gravity, s.aim, target) {
+                shoot.write(Shoot { bullet: sep.bullet.clone(), from, vel, side, shooter, target: child_target, gravity, aim, ricochet, tether: None });
+            }
+            spent |= !sep.keep_parent;
+        }
+        // Not retail: a `detonate` bullet set off bursts where it is, as a lob shell landing (a warning shot only vanishes).
+        if !spent && lit && bd.detonate {
+            if !s.harmless {
+                detonate.write(Detonate { bullet: s.bullet.clone(), at: p0, shooter: Some(s.shooter), owner: Some(s.side) });
+            }
+            spent = true;
+        }
+        if spent {
             crate::queue_removal(&mut commands, e);
             continue;
         }
-        let p1 = if matches!(s.payload, Payload::Mine { .. }) {
+        let p1 = if s.payload.mine.is_some() {
             // A mine drifts along its facing at its own speed, which only its think sets (`minefield::think`, after this step).
             minefield::drift(p0, &mut s.vel, dt)
         } else if let Some(physics) = &bd.physics {
@@ -586,7 +647,7 @@ pub(super) fn shells(
         let ground = land.iter().filter(|(oe, _, v)| exempt != Some(*oe) && *v != Some(&Visibility::Hidden)).filter_map(|(_, o, _)| o.segment_hit(p0, p1)).min_by(f32::total_cmp);
         let p1 = ground.map_or(p1, |t| p0.lerp(p1, (t + 0.5 / p0.distance(p1).max(1e-3)).min(1.0))); // PROVISIONAL: the 0.5-unit overshoot past the surface is eyeballed
         // Lob shells burst where they come down through the height they were aimed at.
-        if let Some(a) = s.aim.filter(|a| !matches!(s.payload, Payload::Mine { .. }) && s.vel.y < 0.0 && p1.y <= a.y) {
+        if let Some(a) = s.aim.filter(|a| s.payload.mine.is_none() && s.vel.y < 0.0 && p1.y <= a.y) {
             let t = if (p0.y - p1.y).abs() > 1e-4 { ((p0.y - a.y) / (p0.y - p1.y)).clamp(0.0, 1.0) } else { 1.0 };
             detonate.write(Detonate { bullet: s.bullet.clone(), at: p0.lerp(p1, t), shooter: Some(s.shooter), owner: Some(s.side) });
             crate::queue_removal(&mut commands, e);
@@ -682,7 +743,7 @@ pub(super) fn shells(
             let inv = btf.to_matrix().inverse();
             let normal = seg_mesh_hit(inv.transform_point3(p0), inv.transform_point3(p1), sec).map(|(_, n)| (btf.rotation * n).normalize());
             // A mine glances off an island allied with the mine's side, as off an allied hull.
-            let allied = matches!(s.payload, Payload::Mine { .. }) && table.allied(s.side, mb.side);
+            let allied = s.payload.mine.is_some() && table.allied(s.side, mb.side);
             if let Some(n) = normal
                 && ricochet(&mut s, &mut tf, bd, key, at, n, Vec3::ZERO, allied, &mut rng, &mut sfx)
             {
@@ -711,7 +772,7 @@ pub(super) fn shells(
             section_fx(&mut commands, bd, key, at, s.vel, (be, btf));
             scars.write_batch(scar(bd, &hp, &class.sections[k].material, k, (be, btf), at, s.vel));
             // A star mortar bursts where it struck, after its direct hit.
-            if matches!(s.payload, Payload::Blast { .. }) {
+            if s.payload.blast.is_some() {
                 detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some(s.side) });
             }
             crate::queue_removal(&mut commands, e);
@@ -728,23 +789,39 @@ pub(super) fn shells(
             let key = material_key(&class.sections[k].material);
             hull_normal = seg_mesh_hit(inv.transform_point3(p0), inv.transform_point3(p1), &class.sections[k]).map(|(_, n)| (stf.rotation * n).normalize());
             // A mine bounces off any ship allied with the mine's side (its own included).
-            let allied_hull = matches!(s.payload, Payload::Mine { .. }) && table.allied(s.side, ship.side);
+            let allied_hull = s.payload.mine.is_some() && table.allied(s.side, ship.side);
             if let Some(n) = hull_normal
                 && ricochet(&mut s, &mut tf, bd, key, at, n, hull, allied_hull, &mut rng, &mut sfx)
             {
                 continue;
             }
         }
-        // A gravity charge bursts on the hull it strikes, a Nova is spent there (star mortars hit, then burst, below); warning shots
-        // splash harmlessly.
-        if let (Some((_, k, at)), true) = (best, s.harmless || matches!(s.payload, Payload::Nova | Payload::Grav { .. })) {
+        // Not retail: a repair shell (#257) heals the struck section of a friendly ship and does nothing to a hostile one; on either
+        // it is spent with its impact sound and effect: no damage, net or burst. A warning shot glances off as any (below).
+        if let (Some((_, k, at)), Some(si), Some(repair), false) = (best, best_ship, &bd.repair, s.harmless)
+            && let Ok((se, stf, ship, mut hp, ..)) = ships.get_mut(si)
+        {
+            let class = &lib.classes[ship.class];
+            let key = material_key(&class.sections[k].material);
+            if table.allied(s.side, ship.side) {
+                repair_section(class, &mut hp, k, repair, &mut rng);
+            }
+            sfx.write_batch(bd.impact_sound(key, at, &mut rng));
+            hit_fx(&mut commands, &fxl, bd, at, s.vel, Some((se, stf)), Surface { body: Some(se), normal: hull_normal, material: Some(key) });
+            crate::queue_removal(&mut commands, e);
+            continue;
+        }
+        // A gravity charge (a gravity well its only payload) bursts on the hull it strikes, a Nova is spent there (star mortars hit,
+        // then burst, below; so does a well carried with a blast or by a mine, #257); warning shots splash harmlessly.
+        let charge = s.payload.grav.is_some() && s.payload.blast.is_none() && s.payload.mine.is_none();
+        if let (Some((_, k, at)), true) = (best, s.harmless || s.payload.nova || charge) {
             if s.harmless {
                 // A warning shot glances off: the bullet's ricochet sound for the struck material.
                 let material = best_ship.and_then(|si| ships.get(si).ok()).map(|x| lib.classes[x.2.class].sections[k].material.clone()).unwrap_or_default();
                 let key = material_key(&material);
                 ricochet_sound(&mut sfx, bd, key, at);
                 hit_fx(&mut commands, &fxl, bd, at, s.vel, None, Surface::default());
-            } else if !matches!(s.payload, Payload::Nova) {
+            } else if s.payload.bursts() {
                 detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some(s.side) });
             }
             crate::queue_removal(&mut commands, e);
@@ -760,7 +837,7 @@ pub(super) fn shells(
                 tethered.write(Tethered { tether: t.0, victim: se, at });
             }
             hit_fx(&mut commands, &fxl, bd, at, s.vel, Some((se, stf)), surface);
-            if matches!(s.payload, Payload::Blast { .. }) {
+            if s.payload.bursts() {
                 detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some(s.side) });
             }
             crate::queue_removal(&mut commands, e);
@@ -768,7 +845,7 @@ pub(super) fn shells(
             // Land: the shot is spent with its impact; explosive and lobbed shells burst there. A hit on the island or base mesh
             // between sections plays only the shell's own impact effect (#964): no material effect, no scar.
             let at = p0.lerp(p1, t.min(1.0));
-            if !s.harmless && (s.aim.is_some() || matches!(s.payload, Payload::Blast { .. } | Payload::Nova | Payload::Grav { .. } | Payload::Mine { .. })) {
+            if !s.harmless && (s.aim.is_some() || s.payload.any()) {
                 detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some(s.side) });
             } else {
                 sfx.write_batch(bd.impact_sound("Stone", at, &mut rng));

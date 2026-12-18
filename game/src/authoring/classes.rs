@@ -76,12 +76,13 @@ pub fn class_role(root: &Path, id: &str, ship: &Value) -> ClassRole {
 /// - `points`: the hardpoint nodes of that model; none when it is missing (the retail bases, whose mounts' `pos` and `rot` are written
 ///   in `ship.json`).
 ///
-/// An error is the loader's: a geometry.json that is missing (and no model to derive from) or unreadable.
-pub fn class_geometry(root: &Path, id: &str, ship: &Value) -> Result<Facts, String> {
+/// An error is a [`super::Finding`] with the loader's message: a geometry.json that is missing (and no model to derive from) or
+/// unreadable.
+pub fn class_geometry(root: &Path, id: &str, ship: &Value) -> Result<Facts, super::Finding> {
     let ship = &merged_class(root, id, ship);
     let points = super::class_models(root, id, ship).points;
     let facts = std::fs::read(root.join(&points)).ok().and_then(|b| crate::data::derive::read(&b));
-    let (layers, _) = crate::data::hit_layers(root, id, ship["geometry"].as_str(), facts.as_ref(), &points)?;
+    let (layers, _) = crate::data::hit_layers(root, id, ship["geometry"].as_str(), facts.as_ref(), &points).map_err(|e| super::failure("", e))?;
     Ok(Facts { layers, points: facts.map(|f| f.points).unwrap_or_default() })
 }
 
@@ -173,7 +174,8 @@ mod tests {
         }
         let docks = crate::data::try_json(&root.join("data/docks.json")).unwrap();
         assert!(docks.get("Rock_Null").is_some_and(Value::is_null), "a null entry is the class's own");
-        let types = crate::authoring::scenery_types(&root);
+        let (types, problems) = crate::authoring::scenery_types(&root);
+        assert!(problems.is_empty(), "{problems:?}");
         let gun = types.iter().find(|t| t.name == "Rock_Gun").expect("a scenery class is listed");
         assert_eq!((gun.kind, gun.takes_owner, gun.armed, gun.class_scene.as_deref()), (SceneryKind::Asteroid, true, true, Some("RockArmed")));
         assert_eq!(gun.tables, super::super::class_tables(), "every table, through extends");
@@ -201,7 +203,7 @@ mod tests {
         assert!(facts.points.is_empty(), "no model of its own: no hardpoint nodes");
         let shared = class_geometry(&root, "Base_X_Variant", &json!({"geometry": "Base_X"})).unwrap();
         assert_eq!(shared.layers.len(), 2, "the folder `geometry` names");
-        assert!(class_geometry(&root, "Base_Y", &json!({})).err().unwrap().contains("geometry.json"), "nothing to build it from");
+        assert!(class_geometry(&root, "Base_Y", &json!({})).err().unwrap().message.contains("geometry.json"), "nothing to build it from");
         put(&root, "ships/Base_Bad/geometry.json", b"{\"L\": {\"aabb\": 1}}");
         assert!(class_geometry(&root, "Base_Bad", &json!({})).is_err());
         std::fs::remove_dir_all(&root).unwrap();

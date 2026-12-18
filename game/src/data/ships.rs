@@ -52,20 +52,20 @@ pub(super) struct ShipDoc {
     _schema: Option<String>,
     /// Not retail: the ship folder whose `geometry.json` this ship uses (default: its own folder; a class that `extends` another and has no
     /// `geometry.json` of its own gets its parent's, written here by the merge).
-    #[schemars(title = "Geometry from ship", extend("x-group" = "Advanced"))]
+    #[schemars(title = "Geometry from ship", extend("x-ref" = "ship_class", "x-group" = "Advanced"))]
     geometry: Option<String>,
     /// Not retail: the ship folder whose `model.glb` this ship uses (default: its own folder; a class that `extends` another and has no
     /// `model.glb` of its own gets its parent's, written here by the merge).
-    #[schemars(title = "Model from ship", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Model from ship", extend("x-ref" = "ship_class", "x-group" = "Look and sound"))]
     model: Option<String>,
     /// Name of the scene the ship appears in on the fleet screen; none when absent. With no `model.glb` of its own the ship is drawn
     /// with the model `<scene>.glb` under `models/`, and with no `geometry.json` either it takes its layers and hardpoints from that
     /// model (a base drawn as map scenery).
-    #[schemars(title = "Fleet screen scene", extend("x-group" = "Basics"))]
+    #[schemars(title = "Fleet screen scene", extend("x-ref" = "model", "x-group" = "Basics"))]
     scene: Option<String>,
     /// Race of the hull (empty when absent).
     #[serde(default)]
-    #[schemars(title = "Race", extend("x-group" = "Basics"))]
+    #[schemars(title = "Race", extend("x-ref" = "race", "x-group" = "Basics"))]
     race: String,
     /// Engine type, retail `EngineType`: "Solar Sail" (the default) or "Dark Matter" (the Procyon ironclads). The lookout's line for a
     /// sighted Procyon ship reads it, and a draining nebula never slows a Dark Matter hull.
@@ -103,10 +103,10 @@ pub(super) struct ShipDoc {
     #[schemars(title = "Flags", extend("x-group" = "Look and sound"))]
     flags: Option<Vec<FlagDoc>>,
     /// Effect played when the ship blows up. Default: by race and size.
-    #[schemars(title = "Explosion effect", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Explosion effect", extend("x-ref" = "effect", "x-group" = "Look and sound"))]
     explosion_fx: Option<String>,
     /// Engine sound names. Default: by race and size.
-    #[schemars(title = "Engine sounds", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Engine sounds", extend("x-ref" = "sound", "x-group" = "Look and sound"))]
     engine_snd: Option<Vec<Option<String>>>,
     /// Selection ring size (default 0.65).
     #[schemars(title = "Selection ring size", extend("x-group" = "Look and sound"))]
@@ -115,7 +115,7 @@ pub(super) struct ShipDoc {
     #[schemars(title = "Sight range", extend("x-group" = "Combat"))]
     sight: Option<f64>,
     /// Effect played while the ship is repaired. Default: by race and size.
-    #[schemars(title = "Repair effect", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Repair effect", extend("x-ref" = "effect", "x-group" = "Look and sound"))]
     repair_fx: Option<String>,
     /// Whether the ship can cloak. Default: `true` only for ids containing `Submersible`.
     #[schemars(title = "Can cloak", extend("x-group" = "Combat"))]
@@ -133,10 +133,10 @@ pub(super) struct ShipDoc {
     crew_posts: Option<HashMap<String, u64>>,
     /// Name shown for the hull: a key of the game's strings. Default (also for a value that is not such a key): the ship id without
     /// `Ship_`, `_` read as spaces.
-    #[schemars(title = "Name", extend("x-group" = "Basics"))]
+    #[schemars(title = "Name", extend("x-ref" = "string_id", "x-group" = "Basics"))]
     display_name: Option<String>,
     /// Icon name. Default: named from the ship id.
-    #[schemars(title = "Icon", extend("x-group" = "Basics"))]
+    #[schemars(title = "Icon", extend("x-ref" = "ship_icon", "x-group" = "Basics"))]
     icon: Option<String>,
     /// Number of lifeboats (default 0).
     #[serde(default)]
@@ -206,8 +206,11 @@ pub enum Fill {
     /// The ship's id (its folder name): the shown name made from it, the HUD icon art named after it, cloaking for a `Submersible`,
     /// what a map object of the class is (`kind`, `takes_owner`, `armed`; an extending class gets its parent's from the overlay).
     ShipId,
-    /// The gun's own bullet (`BulletTypeName_Primary`, `GunDoc::into_def`): guns only, see `GUN_FILLS`.
+    /// The gun's own bullet (`BulletTypeName_Primary`, `GunDoc::into_def`, `link_bullets`): guns only, see `GUN_FILLS`.
     Bullet,
+    /// The gun's name (its key in `guns.json`): the icon named after the weapon it names, the shown name made from it. An entry that
+    /// `extends` another gets that entry's icon (`extend_entries`). Guns only, see `GUN_FILLS`.
+    GunName,
 }
 impl Fill {
     /// The name in the schema.
@@ -220,6 +223,7 @@ impl Fill {
             Fill::WeaponPanel => "weapon_panel",
             Fill::ShipId => "ship_id",
             Fill::Bullet => "bullet",
+            Fill::GunName => "gun_name",
         }
     }
 }
@@ -382,7 +386,7 @@ struct SectionDoc {
     #[schemars(title = "Debris")]
     debris: Option<DebrisDoc>,
     /// Effect played by the debris.
-    #[schemars(title = "Debris effect")]
+    #[schemars(title = "Debris effect", extend("x-ref" = "effect"))]
     debris_fx: Option<String>,
     /// Layers of the neighbouring sections (empty when absent).
     #[serde(default)]
@@ -400,7 +404,7 @@ fn yes() -> bool {
 #[derive(Deserialize, JsonSchema)]
 struct DestructDoc {
     /// Effect name.
-    #[schemars(title = "Effect")]
+    #[schemars(title = "Effect", extend("x-ref" = "effect"))]
     fx: Option<String>,
     /// Seconds after destruction when the effect starts.
     #[schemars(title = "Start (seconds)")]
@@ -416,7 +420,7 @@ struct DestructDoc {
 #[derive(Deserialize, JsonSchema)]
 struct DebrisDoc {
     /// Debris model name.
-    #[schemars(title = "Model")]
+    #[schemars(title = "Model", extend("x-ref" = "model"))]
     model: String,
     /// Pivot point, ship frame, game axes.
     #[schemars(title = "Pivot")]
@@ -436,9 +440,9 @@ struct MountDoc {
     #[schemars(title = "Firing arc (degrees)")]
     arc_deg: f64,
     /// The gun fitted: a key of `data/weapons/guns.json`.
-    #[schemars(title = "Gun")]
+    #[schemars(title = "Gun", extend("x-ref" = "gun"))]
     gun: String,
-    /// Weapon-panel bank (`Bank1`, ...). Default: the nearest weapon-panel slot.
+    /// Weapon-panel bank: `Bank` and its number (`Bank00`, `Bank1`, ...). Default: the nearest weapon-panel slot.
     #[schemars(title = "Weapon bank")]
     bank: Option<String>,
     /// The section layer the mount sits on (none when absent).
@@ -461,7 +465,7 @@ struct EngineDoc {
     #[schemars(title = "Rotation")]
     rot: Option<[f64; 3]>,
     /// Exhaust effect.
-    #[schemars(title = "Exhaust effect")]
+    #[schemars(title = "Exhaust effect", extend("x-ref" = "effect"))]
     fx: Option<String>,
 }
 /// One wake emitter.
@@ -472,7 +476,7 @@ struct WakeDoc {
     pos: [f64; 3],
     /// Effect name. Default: by the hull's size (`Wake_Light`, `Wake_Medium`, `Wake_Heavy`), as a wake derived from the model gets;
     /// a ship with no model gets no wake for an entry without one.
-    #[schemars(title = "Effect")]
+    #[schemars(title = "Effect", extend("x-ref" = "effect"))]
     fx: Option<String>,
     /// Retail name of the emitter, as for guns and flags (PROVISIONAL: exported, not read by the engine).
     #[allow(dead_code)]
@@ -657,19 +661,46 @@ pub(crate) fn hit_layers(root: &Path, name: &str, geometry: Option<&str>, facts:
     }
 }
 
+/// The number of a mount's `bank` as the loader reads it: `BankNN` is NN (any leading `Bank`s dropped, so a bare `3` is 3 too);
+/// `None` when no number is left, which the loader takes as bank 0 and `--check-mod` reports.
+pub fn bank_number(bank: &str) -> Option<usize> {
+    bank.trim_start_matches("Bank").parse().ok()
+}
+
+/// Whether a mount's `bank` is written as the format says: `Bank` and digits (`Bank03`).
+pub fn bank_well_formed(bank: &str) -> bool {
+    bank.strip_prefix("Bank").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) && bank_number(bank).is_some()
+}
+
+/// The models of ship `name` (`ship_models`: the one drawn, the one its points come from), that model's bytes and facts, and `j`
+/// completed from them (`derive::complete`): what the document leaves out, as the loader fills it in.
+fn complete(root: &Path, name: &str, j: &mut ShipDoc) -> (String, String, Vec<u8>, Option<derive::Facts>) {
+    let (glb, source) = ship_models(root, name, j.model.as_deref(), j.geometry.as_deref(), j.scene.as_deref());
+    let model_bytes = std::fs::read(root.join(&source)).unwrap_or_default();
+    let facts = derive::read(&model_bytes);
+    if let Some(f) = &facts {
+        derive::complete(j, f, root);
+    }
+    (glb, source, model_bytes, facts)
+}
+
+/// Each gun mount of ship `name` whose (merged) `ship.json` is `doc`, in file order: its label and the bank the loader gives it (the
+/// one it names, else the weapon-panel slot `derive::complete` picks). Reads the model, renders nothing. Errors are the loader's
+/// reading of `doc`.
+pub fn effective_banks(root: &Path, name: &str, doc: &serde_json::Value) -> Result<Vec<(String, usize)>, String> {
+    let mut j = ShipDoc::deserialize(doc).map_err(|e| format!("ships/{name}/ship.json: {e}"))?;
+    complete(root, name, &mut j);
+    Ok(j.guns.iter().map(|(label, m)| (label.clone(), m.bank.as_deref().and_then(bank_number).unwrap_or(0))).collect())
+}
+
 /// The loader. With `guns` it checks each mount's gun and averages their ranges; without it (`authoring::resolved_ship`) it does
 /// neither. Returns what `resolved` needs besides the class.
 pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDef>>) -> Result<(Class, resolved::Parts), String> {
     let path = root.join(format!("ships/{name}/ship.json"));
     let mut j: ShipDoc = read_typed(&path)?;
-    let (glb, source) = ship_models(root, name, j.model.as_deref(), j.geometry.as_deref(), j.scene.as_deref());
+    let (glb, source, model_bytes, facts) = complete(root, name, &mut j);
     let source = &source;
-    let model_bytes = std::fs::read(root.join(source)).unwrap_or_default();
-    let facts = derive::read(&model_bytes);
     let (geometry, geo_context) = hit_layers(root, name, j.geometry.as_deref(), facts.as_ref(), source)?;
-    if let Some(f) = &facts {
-        derive::complete(&mut j, f, root);
-    }
     let context = asset_context(&path);
     let sections = j
         .sections
@@ -718,7 +749,7 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
                 rot: mount_rotation(rot),
                 arc: (g.arc_deg as f32).to_radians(),
                 gun: g.gun.clone(),
-                bank: g.bank.as_deref().and_then(|b| b.trim_start_matches("Bank").parse().ok()).unwrap_or(0),
+                bank: g.bank.as_deref().and_then(bank_number).unwrap_or(0),
                 parent: g.parent_layer.as_deref().and_then(|l| j.sections.iter().position(|(_, s)| s.layer == l)),
             })
         })

@@ -6,32 +6,32 @@
 //! - [`ENGINE_VERSION`]: the version of this engine, for "made with" stamps and compatibility checks.
 //! - [`overlay_into`]: the merged asset tree of a base plus mods, built into a folder the tool chooses. The game's shared
 //!   `local/overlay` is never used, so several tools and game instances can run side by side (#136).
-//! - [`read_merged`] / [`read_map`]: a JSON file of such a root (or of the base folder), read like the game reads it, as a
-//!   [`DataError`] that names the file and the mod that provided it.
+//! - [`read_merged`] / [`read_map`]: a JSON file of such a root (or of the base folder), read like the game reads it; an error names
+//!   the file and the mod that provided it.
 //! - [`read_resolved`] / [`resolve_doc`]: a file as the game loads it, entry-level `extends` of the weapon tables resolved too, read
 //!   from such a root or made from a document a tool holds unsaved.
 //! - [`ship_classes`]: the ship class ids a root offers (what a mission ship's `type` may name); [`mission_files`]: the files of a map
 //!   folder that are its mission's rather than its map's.
 //! - [`rule_schema`]: the mission rule vocabulary as JSON, the same document `--dump-rule-schema` writes.
-//! - [`RuleReport`] / [`rule_report_schema`]: the file `--rule-report <file>` writes (what each rule of a mission did in one play), to parse.
+//! - [`RuleReport`]: the file `--rule-report <file>` writes (what each rule of a mission did in one play), to parse.
 //! - [`sound_duration`]: how long a sound file (Ogg Vorbis) plays, read with the decoder the game plays it with.
 //! - [`schemas`]: JSON Schemas of `ship.json`, `guns.json`, `bullets.json`, `data/crew_nodes.json`, `data/lights.json`, `mod.json`, `maps/<id>/map.json`, `mission.json`, `script.json` and `media.json` of a map, `data/collision.json` and `data/docks.json` (`--dump-schemas <dir>`).
-//! - [`extensions`]: the engine's additions to the original (the table of docs/modding.md), as data.
-//! - [`check_mission`] / [`known_names`]: the mission checker behind `--check-mission`, on JSON values in memory.
+//! - [`check_mission`]: the mission checker behind `--check-mission`, on JSON values in memory.
+//! - [`check_mission_in`] with [`MissionLookups`]: `--check-mission` itself on documents in memory: the rules and the ship classes,
+//!   sounds and pictures they name, looked up in an asset tree as the game looks them up.
 //! - [`defined_names`] / [`accepted_names`]: the names a mission defines per kind of rule field, and exactly the names a field of
 //!   that kind accepts (derived from the checker's own test, so a `group` field also offers players and placed ships' groups).
 //! - [`visit_fields`] / [`visit_fields_mut`] / [`split_group`]: every rule field that names something (group, volume, point, point set,
 //!   speech event, rule ...) with its kind and JSON pointer, read or for rewriting; the walk the checker itself runs.
 //! - [`Finding`]: what the checkers find, located by `path` (printed) and `pointer` (a JSON pointer); [`unknown_key_findings`] gives
 //!   the unknown-key warnings of any document with the nearest known key.
-//! - [`extend_entries`]: a gun or bullet entry's `extends` (another entry of the same table) resolved as the loader resolves it.
 //! - [`merge_rule`] / [`extends_parent`] / [`MERGED`]: how a mod file combines with the overlay below it, and what an `extends` file
 //!   is laid over.
 //! - [`keyed_lists`] / [`extend`] / [`merge_keyed`]: which lists of a map or mission file merge by key (and by which field), and the
 //!   whole `extends` merge (keyed lists, `merge`, `$remove`, `set`, `unset`) a mod file gets over its parent.
 //! - [`scenery_transform`] / [`game_rotation`]: a map object's `pos` / `rot` as the world transform the map spawner places it at.
 //! - [`Formation`] / [`formation_slots`]: the fleet formations and their slot offsets in the leader's frame.
-//! - [`game_to_bevy`] / [`bevy_to_game`] / [`mount_rotation`] / [`mount_rot`]: the files' axes and `rot` triples as the loader reads them.
+//! - [`game_to_bevy`] / [`bevy_to_game`] / [`mount_rotation`]: the files' axes and `rot` triples as the loader reads them.
 //! - [`resolved_ship`]: a ship as the loader sees it ([`ResolvedShip`]): speed, thrust, mass, hit points, mounts and every hardpoint
 //!   in game axes, each value with its [`Source`] (a JSON pointer into `ship.json`, a model node, or a fallback rule), serializable.
 //!   It is built from the merged document the loader hands back, so which of `ship.json` and the model wins is decided once.
@@ -43,42 +43,63 @@
 //!   `ship.json` keys, else the class it `extends`, else its name (PROVISIONAL), for a `ship.json` value that may be unsaved.
 //! - [`class_role`] / [`ClassRole`]: whether a ship class is a ship or the class of a base, island, asteroid or wreck (its
 //!   [`class_kind`], then whether the loader draws it with a scenery model); [`class_geometry`]: the hit layers (its
-//!   `geometry.json`, or its model's) and model hardpoints the loader builds a class from, as `data::derive::Facts`.
-//! - [`ship_art`]: the command-bar icon and weapon-panel outline (PNG bytes) and each gun's bank the engine generates for a ship from a
-//!   model, with nothing written.
-//! - [`templates`] / [`expand_template`] / [`template_schema`]: the mission templates of `content/templates/` (dialogue, cutscene, failsafe,
+//!   `geometry.json`, or its model's) and model hardpoints the loader builds a class from, as [`Facts`] (the shape
+//!   [`read_model`] reads from a model: [`Layer`]s and [`Point`]s).
+//! - [`effective_banks`] / [`panel_banks`]: each gun mount's bank as the loader gives it (stated, or the weapon-panel slot it derives),
+//!   and the banks the weapon panel shows with their mounts, for a `ship.json` value that may be unsaved; nothing is drawn.
+//! - [`templates`] / [`expand_template`]: the mission templates of `content/templates/` (dialogue, cutscene, failsafe,
 //!   reach a point, ambush on arrival, escort, sink a group) and their expansion into plain rules and tasks.
-//! - [`crew_kind`] / [`CREW_KINDS`] / [`CREW_NODE`]: crew node names, and the kind of a model's crew nodes in `data::derive::Facts`.
-//! - [`scenery_kind`] / [`SceneryKind`] / [`takes_owner`] / [`may_be_armed`]: what a scenery type is, whether a map object of it takes
-//!   an owner and whether it can be armed, by the name rule alone (what a type with no class gets); [`scenery_types`]: every scenery
+//! - [`crew_kind`] / [`CREW_KINDS`]: crew node names.
+//! - [`SceneryKind`]: what a scenery type is (see [`class_kind`]); [`scenery_types`]: every scenery
 //!   type and scenery class of a folder with what the engine has for it; [`is_armed`]: whether a type is armed, from its class's
 //!   `ship.json` value; [`class_tables`]: the per-class tables, whose entries a class inherits through `extends`.
-//! - [`weapon_users`] / [`weapon_users_with`] / [`weapon_users_among`] / [`WeaponUse`] / [`BULLET_KEYS`]: every place that names a gun or bullet (mounts, guns
-//!   firing it, a mission's `arms_pool`, mines, dragons, `OP Place Mines`, entries extending it, `data/ai/weapons.json`): what deleting
-//!   or renaming it breaks.
-//! - [`gun_mount`] / [`GunMount`] / [`mount_class`] / [`is_fixed_mount`] / [`normal_mount_type`]: a gun's mount class and whether the
-//!   Arms screen can swap it.
-//! - [`lobby_check`] / [`LobbyCheck`]: whether the skirmish lobby lists a map, its rows, and why it cannot start.
+//! - [`weapon_users_among`] / [`WeaponUse`] / [`BULLET_KEYS`]: every place that names a gun or bullet (mounts, guns firing it, a
+//!   mission's `arms_pool`, mines, dragons, `OP Place Mines`, entries extending it, `data/ai/weapons.json`): what deleting or renaming
+//!   it breaks.
+//! - [`gun_mount`] / [`GunMount`] / [`is_fixed_mount`]: a gun's mount class and whether the Arms screen can swap it.
+//! - [`lobby_check_folder`] / [`lobby_check`] / [`LobbyCheck`]: whether a map is a campaign map, whether the skirmish lobby lists it
+//!   (its folder's `mission.json` counts), its rows, and why it cannot start.
 //! - [`Race`]: the fleet types, their `race` numbers in a map (`Race::from_twt` / `twt`) and the ship `race` names
 //!   (`Race::class_name` / `from_class`); `Race::PLAYABLE` are the fleet races.
 //! - [`shown_ship_name`]: the name the menus show for a ship class; [`RETAIL_STRING_PREFIX`] / [`mod_string_id`]: string ids for a
 //!   mod's own texts that no retail id has.
+//! - [`swap_candidates`]: the guns the Arms screen offers in place of a stock gun.
+//! - [`skies`] / [`map_sky`] / [`scene_models`]: the skies and models a map can name, and the sky a map's `sky` draws.
+//! - [`next_dock_label`] / [`dock_number`]: a new dock point's label and the number a label gives; [`game_rot`]: the inverse of
+//!   [`game_rotation`], a rotation as the nine numbers of `rot`.
+//! - [`ref_ids`]: the ids a field marked `x-ref` may name in a root, for a picker.
+//! - [`is_retail_mission`] / [`MOD_FOLDERS`] / [`bundled_mods_dir_for`]: the retail mission ids, the top folders of a mod, and the
+//!   bundled mods folder of a game binary.
+//! - Items of other modules that the editor needs, re-exported so it can import them from here: [`MOD_FORMAT`] /
+//!   [`parse_version`] / [`Installed`] / [`installed`] / [`installed_in`] / [`ONLY_MOD`] (`modding`), [`Equivalence`] (the
+//!   comparison choice of the rule language), [`user_dir`] / [`human_ship`] (`campaign`), [`DEFAULT_SHIP`], [`Imported`] /
+//!   [`imported`] (whether a folder holds an import of this engine's version).
+//!
+//! Errors: what a user should read comes as a [`Finding`], one type for every call here. A call that can fail returns
+//! `Result<_, Finding>` (level [`Level::Error`], `file` the file of the tree it is about, empty when none); a checker returns every
+//! [`Finding`] it has; a list read from several files ([`scenery_types`], [`ref_ids`]) returns what reads and a [`Finding`] for each
+//! file that is there but does not read (a missing file is no error). A `Finding` converts into its message (`String::from`), so a
+//! tool's `?` in a function returning `Result<_, String>` keeps working; printed with `{}` it reads `ERROR: <message>`. What only code reads (a missing optional file: `None`) stays
+//! as it is.
 //!
 //! Shared code: no UI and no view imports.
+
+// A `Finding` is large, and every `Result` here carries one: the error path reads files and is no hot path.
+#![allow(clippy::result_large_err)]
 
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 mod annotate;
-mod art;
+mod banks;
 mod check_mod;
 mod classes;
 mod collision;
-mod extensions;
 mod json;
 #[cfg(test)]
 mod keyed_tests;
+mod lists;
 mod rule_report;
 mod scenery_types;
 mod sound;
@@ -88,25 +109,25 @@ mod weapon_users;
 /// part of the intact hull: true when the name contains `Damage_`. The one rule the game, `--check-mod` and the ship art use, so a tool
 /// listing a model's sections must skip these layers too.
 pub use crate::data::derive::is_damage_layer;
-pub use crate::data::resolved::{Hardpoint, HardpointKind, ResolvedMount, ResolvedSection, ResolvedShip, Source, Sourced, resolved_ship};
-pub use art::{GunBank, ShipArt, ship_art};
-pub use check_mod::{CHECK_MOD_VERSION, check_mod, check_mod_in, check_mod_with, unknown_key_findings, unknown_keys};
+pub use crate::data::resolved::{Hardpoint, HardpointKind, ResolvedMount, ResolvedSection, ResolvedShip, Source, Sourced};
+pub use annotate::REF_KINDS;
+pub use banks::{GunBank, effective_banks, panel_banks};
+pub use check_mod::{CHECK_MOD_VERSION, check_mod, check_mod_in, unknown_key_findings, unknown_keys};
 pub use classes::{ClassRole, class_geometry, class_kind, class_role};
 pub use collision::scenery_collision;
-pub use extensions::{Extension, ExtensionKind, extensions};
 pub use json::to_json_string;
-pub use rule_report::{RULE_REPORT_VERSION, RuleReport, RuleReportEntry, RuleReportOutcome, rule_report_schema};
+pub use lists::{dock_number, game_rot, map_sky, next_dock_label, ref_ids, scene_models, skies, swap_candidates};
+pub use rule_report::{RULE_REPORT_VERSION, RuleReport, RuleReportEntry, RuleReportOutcome};
 pub use sound::sound_duration;
-pub use templates::{Expansion, PARAMETER_KINDS, Parameter, Template, expand_template, template_schema, templates};
+pub use templates::{Expansion, Parameter, Template, expand_template, templates};
 
 /// The keys of a gun entry that name a bullet, as the loader reads them.
 pub use crate::data::BULLET_KEYS;
-pub use crate::data::DataError;
-pub use crate::data::{GunMount, gun_mount, is_fixed_mount, mount_class, normal_mount_type};
-pub use crate::menu::{LobbyCheck, lobby_check, shown_ship_name};
-pub use crate::scenario::{ClassKind, Race, SceneryKind, may_be_armed, scenery_kind, takes_owner};
+pub use crate::data::{GunMount, gun_mount, is_fixed_mount};
+pub use crate::menu::{LobbyCheck, lobby_check, lobby_check_folder, shown_ship_name};
+pub use crate::scenario::{ClassKind, Race, SceneryKind};
 pub use scenery_types::{SceneryType, is_armed, scenery_types};
-pub use weapon_users::{WeaponTable, WeaponUse, WeaponUseKind, weapon_users, weapon_users_among, weapon_users_with};
+pub use weapon_users::{WeaponTable, WeaponUse, WeaponUseKind, weapon_users_among};
 
 /// The prefix every retail string id of `menu/strings.json` has. A mod's file is merged into the retail table key by key, so an id
 /// of the mod's own must not start with it (docs/modding.md "Strings and names"); [`mod_string_id`] makes one that does not.
@@ -119,11 +140,26 @@ pub fn mod_string_id(mod_id: &str, key: &str) -> String {
     let part = |t: &str| t.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect::<String>();
     format!("MOD_{}_{}", part(mod_id), part(key))
 }
-/// A gun or bullet entry's `"extends": "<other entry>"`, resolved over the merged table as the loader does; `(entry, why)` for each
-/// entry it cannot resolve (an unknown parent, a circle). [`read_resolved`] and [`resolve_doc`] call it for the files that need it.
-pub use crate::data::extend_entries;
 pub use crate::modding::{MERGED, MergeRule, ModEntry, ModReport, extends_parent, merge_rule};
-pub use crate::rules::check::{FieldVisit, Finding, JsonPath, Level, Problem, Segment, accepted_names, defined_names, split_group};
+pub use crate::rules::check::{FieldVisit, Finding, JsonPath, Level, Segment, accepted_names, defined_names, split_group};
+
+/// The one error a user reads, from every call here that can fail: a [`Finding`] of level [`Level::Error`] about `file` (a path
+/// inside the asset tree, `/` separators; empty when the error is not about one file of it), with no place inside the file. Its
+/// `message` is the whole text, file name included where the cause names one.
+pub(crate) fn failure(file: &str, message: impl Into<String>) -> Finding {
+    Finding::in_file(Level::Error, file, JsonPath::default(), message)
+}
+
+/// The text a call of this module gave as its error before it returned a [`Finding`]: the finding's `message`. Kept so that a
+/// tool's `?` in a function returning `Result<_, String>` still compiles; prefer handling the [`Finding`].
+impl From<Finding> for String {
+    fn from(f: Finding) -> String {
+        f.message
+    }
+}
+/// [`check_mission`] plus what `--check-mission` looks up (ship classes, sounds, the backdrop picture) in an asset tree, for documents
+/// held in memory: the same findings as `--check-mission` gives for the saved files.
+pub use crate::rules::cli::{MissionLookups, check_mission_in};
 
 /// Calls `f` for every string field of a mission's rules that names something, as the checker reads them: each condition and action of
 /// `rules`, the nested conditions of `OP Any Of` / `OP Not`, and the `complete_when` / `fail_when` lists of `tasks`. A [`FieldVisit`]
@@ -179,31 +215,35 @@ pub fn base_assets() -> Option<PathBuf> {
 /// Builds the asset tree of `base` with `mods` laid over it (in order, later ones win; the same merge the game applies to `--mod`
 /// folders) into `out`, and says what each mod did. `out` is replaced whole, so it must be missing, empty or an overlay this function
 /// built earlier; any other folder is an error and is left alone. Nothing outside `out` is written. With no mods nothing is built:
-/// use `base` itself as the root.
-pub fn overlay_into(base: &Path, mods: &[PathBuf], out: &Path) -> Result<ModReport, String> {
-    crate::modding::overlay_into(base, mods, out)
+/// use `base` itself as the root. The error (a [`Finding`] about no file of the tree) says why nothing was built.
+pub fn overlay_into(base: &Path, mods: &[PathBuf], out: &Path) -> Result<ModReport, Finding> {
+    crate::modding::overlay_into(base, mods, out).map_err(|e| failure("", e))
 }
 
 /// Reads the JSON file `rel` (`data/weapons/guns.json`, `ships/<id>/ship.json`, with `/` separators) of `root`: a folder
 /// [`overlay_into`] built, or the base assets themselves. The game's shared overlay is never touched (unlike `data::map_json`, which
-/// goes through `assets_dir()`). Errors are the loader's: the file, the mod that provided it (its own file, not the overlay copy) and
-/// serde's line and column. A `rel` that leaves `root` (absolute or with `..`) is refused.
-pub fn read_merged(root: &Path, rel: &str) -> Result<Value, DataError> {
-    let path = root.join(rel);
+/// goes through `assets_dir()`). The error is a [`Finding`] about `rel` whose message is the loader's: the file, the mod that provided
+/// it (its own file, not the overlay copy) and serde's line and column; a missing file is an error too (`root.join(rel).is_file()`
+/// tells it apart). A `rel` that leaves `root` (absolute or with `..`) is refused, as a finding about no file.
+pub fn read_merged(root: &Path, rel: &str) -> Result<Value, Finding> {
     if Path::new(rel).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-        let error = std::io::Error::new(std::io::ErrorKind::InvalidInput, "the path must stay inside the asset folder");
-        return Err(DataError::Read { path, source_mod: None, error });
+        return Err(failure("", format!("{rel}: the path must stay inside the asset folder")));
     }
-    crate::data::load_as(&path, None)
+    crate::data::load_as(&root.join(rel), None).map_err(|e| failure(rel, e.to_string()))
+}
+
+/// [`read_merged`] of a file that may be missing: `None` when there is no file `rel`, an error when it is there but does not read.
+pub(crate) fn read_present(root: &Path, rel: &str) -> Result<Option<Value>, Finding> {
+    if root.join(rel).is_file() { read_merged(root, rel).map(Some) } else { Ok(None) }
 }
 
 /// The JSON file `rel` (`/` separators) of `root` as the game loads it: [`read_merged`], then, for the files whose entries may `extends` another entry
 /// of the same file (`guns.json` and `bullets.json` of `data/weapons/`; the loader's own list, `data::ENTRY_EXTENDS`), `$schema`
-/// dropped and every entry's `extends` resolved ([`extend_entries`]). The one call for "what the game reads", so a caller never has to
+/// dropped and every entry's `extends` resolved (`data::extend_entries`). The one call for "what the game reads", so a caller never has to
 /// know which files have entry-level `extends`. An entry that cannot be resolved (an unknown parent, a circle) is left as written
 /// and is no error here, though the game refuses to load the table: the value then shows a table the game will not load. To know,
-/// run [`extend_entries`] on [`read_merged`]'s table (it returns those entries and why), or `--check-mod`. Errors are [`read_merged`]'s.
-pub fn read_resolved(root: &Path, rel: &str) -> Result<Value, DataError> {
+/// run [`check_mod`] (`--check-mod`): it reports each such entry and why. Errors are [`read_merged`]'s.
+pub fn read_resolved(root: &Path, rel: &str) -> Result<Value, Finding> {
     let mut doc = read_merged(root, rel)?;
     if let Some(entries) = doc.as_object_mut() {
         crate::data::resolve_entries(rel, entries);
@@ -224,13 +264,13 @@ pub fn read_resolved(root: &Path, rel: &str) -> Result<Value, DataError> {
 /// entry-level `extends` resolve as in [`read_resolved`] (an entry that cannot be resolved stays as written, no error). Not applied:
 /// what the overlay adds once every mod is laid (a class's inherited [`class_tables`] entries, generated ship art). Not returned:
 /// the warnings the overlay reports for the file (a `$remove` or `unset` with nothing to remove; [`extend`] returns them). The error
-/// is the message the overlay logs when it skips the file (an unknown or unreadable parent, a `set` pointer that does not exist), or
-/// a `rel` that leaves `below`.
-pub fn resolve_doc(below: &Path, rel: &str, doc: &Value) -> Result<Value, String> {
+/// is a [`Finding`] about `rel` with the message the overlay logs when it skips the file (an unknown or unreadable parent, a `set`
+/// pointer that does not exist), or a `rel` that leaves `below`.
+pub fn resolve_doc(below: &Path, rel: &str, doc: &Value) -> Result<Value, Finding> {
     if Path::new(rel).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-        return Err(format!("{rel}: the path must stay inside the asset folder"));
+        return Err(failure("", format!("{rel}: the path must stay inside the asset folder")));
     }
-    let mut out = match crate::modding::lay_json(below, rel, Some(doc), &mut vec![])? {
+    let mut out = match crate::modding::lay_json(below, rel, Some(doc), &mut vec![]).map_err(|e| failure(rel, e))? {
         Some((laid, _)) => laid,
         None => doc.clone(),
     };
@@ -240,8 +280,16 @@ pub fn resolve_doc(below: &Path, rel: &str, doc: &Value) -> Result<Value, String
     Ok(out)
 }
 
+/// The ship class `id` of `root` as the loader sees it ([`ResolvedShip`], see the module notes). The error is a [`Finding`] about
+/// `ships/<id>/ship.json` with the loader's message (an `id` that is not one folder name is refused).
+pub fn resolved_ship(root: &Path, id: &str) -> Result<ResolvedShip, Finding> {
+    let one_folder = matches!(Path::new(id).components().collect::<Vec<_>>()[..], [std::path::Component::Normal(_)]);
+    let file = if one_folder { format!("ships/{id}/ship.json") } else { String::new() };
+    crate::data::resolved::resolved_ship(root, id).map_err(|e| failure(&file, e.to_string()))
+}
+
 /// `maps/<id>/map.json` of `root`, as [`read_merged`] reads it.
-pub fn read_map(root: &Path, id: &str) -> Result<Value, DataError> {
+pub fn read_map(root: &Path, id: &str) -> Result<Value, Finding> {
     read_merged(root, &format!("maps/{id}/map.json"))
 }
 
@@ -274,19 +322,22 @@ pub fn rule_schema() -> Value {
 /// types the loader reads, so they cannot drift from it. Unknown keys stay allowed, as in the loader. No key is `required`: a mod's
 /// files are merged over a parent (`extends`, or a retail entry) before the loader reads them, so a partial file is valid; the loader's own
 /// validation of the merged result is unchanged. The entry of `guns.json` and `bullets.json` carries `"x-required-new"`, the dotted
-/// fields a NEW entry must set (what the loader needs, derived from the same types; see [`required_new`]); a change to a retail entry
+/// fields a NEW entry must set (what the loader needs, derived from the same types; see `required_new`); a change to a retail entry
 /// needs none. Needs no assets.
 ///
 /// Every property of the ship, guns and bullets schemas carries `"x-origin"`: `"retail"` or `"engine"` (a key the engine adds; the
-/// `ENGINE_SHIP_KEYS` / `ENGINE_GUN_KEYS` keys). A ship key the engine fills in when the file leaves it out carries `"x-default-from"`:
+/// `ENGINE_SHIP_KEYS` / `ENGINE_GUN_KEYS` / `ENGINE_BULLET_KEYS` keys). A ship key the engine fills in when the file leaves it out carries `"x-default-from"`:
 /// `model`, `race_and_size`, `navy_cutter`, `hull`, `weapon_panel` or `ship_id` (`data::SHIP_FILLS`); so do the nested keys it fills (`guns` `pos`
 /// `rot` `bank` `parent_layer`, `engines` `pos` `rot` `fx` `parent_layer`, `physics` `MinExtents` ...), on their definitions, and the
-/// gun key `Can Be Fired While Cloaked` (`bullet`, `data::GUN_FILLS`). Every other gun or bullet key the loader tolerates missing
+/// gun keys of `data::GUN_FILLS` (`Can Be Fired While Cloaked`, `lob_cursor`, `lob_marker`: `bullet`; `icon`, `display_name`: `gun_name`). Every other gun or bullet key the loader tolerates missing
 /// publishes the loader's value as its `default`.
 ///
 /// For a form: every key of `ship.json` and its parts, of a gun or bullet entry and of `mod.json` has a short `"title"` on the key
 /// itself; prose a player reads carries `"x-multiline": true`; each key of a ship, gun or bullet names its form section in
 /// `"x-group"`, and the root (the ship's, or `$defs.entry`) lists the sections in order in `"x-groups"` (docs/modding.md "JSON schemas").
+/// A string that names another thing (a ship class, a gun, a sound, a string id, ...) carries `"x-ref"`, one of [`REF_KINDS`], on the
+/// string itself (on a list's `items` or a table's `additionalProperties` for a list or table of names); docs/data-format.md "Fields that
+/// name another thing".
 pub fn schemas() -> Vec<(&'static str, Value)> {
     let mut all = crate::data::schemas();
     annotate::all(&mut all);
@@ -309,7 +360,7 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
     }
     // `extends`, `set`, `unset` and `merge` are consumed by the overlay merge before the loader reads a ship (docs/modding.md "Extending a file").
     if let Some(props) = all[0].1["properties"].as_object_mut() {
-        props.insert("extends".into(), serde_json::json!({"type": "string", "x-origin": "engine", "title": "Based on", "x-group": "Basics", "description": "Not part of the ship: the id of the ship this file extends. The mod merge lays this file over `ships/<id>/ship.json` before the game reads it."}));
+        props.insert("extends".into(), serde_json::json!({"type": "string", "x-origin": "engine", "title": "Based on", "x-group": "Basics", "x-ref": "ship_class", "description": "Not part of the ship: the id of the ship this file extends. The mod merge lays this file over `ships/<id>/ship.json` before the game reads it."}));
         props.insert(
             "set".into(),
             serde_json::json!({"type": "object", "x-origin": "engine", "title": "Set values", "x-group": "Advanced", "description": "Not part of the ship: with `extends`, JSON pointers (`/engines/0/fx`) mapped to the value that replaces what the merge left there; reaches inside arrays."}),
@@ -332,9 +383,12 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         };
         if let Some(props) = schema["$defs"]["entry"]["properties"].as_object_mut() {
             let extends = format!(
-                "Not part of the {what}: the name of another entry of this file. This entry is laid over that one when the game reads the merged table (objects merge key by key, arrays and values replace), so it holds only what differs. The entry's own name still decides its weapon family."
+                "Not part of the {what}: the name of another entry of this file. This entry is laid over that one when the game reads the merged table (objects merge key by key, arrays and values replace), so it holds only what differs. It behaves as that entry whatever its own name (a gun also takes that entry's icon); its shown name stays its own."
             );
-            props.insert("extends".into(), serde_json::json!({"type": "string", "x-origin": "engine", "title": "Based on", "x-group": "Basics", "description": extends}));
+            props.insert(
+                "extends".into(),
+                serde_json::json!({"type": "string", "x-origin": "engine", "title": "Based on", "x-group": "Basics", "x-ref": what, "description": extends}),
+            );
             let set = format!(
                 "Not part of the {what}: with `extends`, JSON pointers inside this entry (`/visual/muzzles/0`) mapped to the value that replaces what the merge left there; reaches inside arrays."
             );
@@ -348,6 +402,9 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
             );
         }
     }
+    for (_, schema) in &mut all {
+        annotate::sink_refs(schema);
+    }
     all
 }
 
@@ -355,7 +412,7 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
 /// `data/weapons/guns.json` or `bullets.json` (a file name, or its path); what a new entry must set, since an entry that changes a
 /// retail one needs none; and of a whole `ships/<id>/ship.json` (PROVISIONAL list, `data::SHIP_REQUIRED_NEW`) that extends no existing
 /// ship. Empty for any other file. The list is the `x-required-new` of the published schema.
-pub fn required_new(file: &str) -> Vec<String> {
+pub(crate) fn required_new(file: &str) -> Vec<String> {
     let (name, entry) = match file.rsplit('/').next() {
         Some("guns.json") => ("guns.schema.json", true),
         Some("bullets.json") => ("bullets.schema.json", true),
@@ -405,8 +462,8 @@ fn strip_required(node: &mut Value) {
 
 /// Checks a mission's rules like `--check-mission`: `mission` is `mission.json` (or a skirmish map's `script.json`, then `skirmish`
 /// is true), `map` and `media` are `map.json` and `media.json` (`Value::Null` when there is none). References to ships, sounds and
-/// pictures are not looked up here (that needs the folders; see `rules::cli::check_map`).
-pub fn check_mission(mission: &Value, map: &Value, media: &Value, skirmish: bool) -> Vec<Problem> {
+/// pictures are not looked up here (that needs the folders: [`check_mission_in`]).
+pub fn check_mission(mission: &Value, map: &Value, media: &Value, skirmish: bool) -> Vec<Finding> {
     crate::rules::check::check_with(mission, map, media, skirmish)
 }
 
@@ -424,13 +481,6 @@ pub fn bevy_to_game(v: bevy::math::Vec3) -> [f64; 3] {
 /// A `rot` triple of a gun mount or a crew node (`ship.json`), as the rotation the loader gives the node (Bevy axes).
 pub fn mount_rotation(rot: [f64; 3]) -> bevy::math::Quat {
     crate::data::mount_rotation(rot)
-}
-
-/// The inverse of [`mount_rotation`]: the `rot` triple that gives `rotation` (each angle in radians; one of the triples when there
-/// are several).
-pub fn mount_rot(rotation: bevy::math::Quat) -> [f64; 3] {
-    let (y, x, z) = rotation.to_euler(bevy::math::EulerRot::YXZ);
-    [y as f64, x as f64, -z as f64]
 }
 
 /// The tables keyed by ship class (a map object's `type`): `data/collision.json`, `data/docks.json`, `data/scenery.json`,
@@ -460,40 +510,43 @@ pub fn keyed_lists(rel: &str) -> Vec<(&'static str, &'static str)> {
 /// drawn with its parent's model; a key it would inherit is dropped when its own folder has the file), after `set` and before
 /// `unset`. `root` is the asset tree the file is laid over (as [`resolve_doc`]'s `below`), holding the class's own folder files as
 /// well as its parent's: they are looked up there (a tree without the mod's own `model.glb` answers as if it had none); other files
-/// do not read it. The error is the loader's message;
-/// the loader then skips the file.
-pub fn extend(root: &Path, rel: &str, parent: Value, diff: &Value) -> Result<(Value, Vec<String>), String> {
-    crate::modding::extend(parent, diff, rel, Some(root))
+/// do not read it. The error is a [`Finding`] about `rel` with the loader's message; the loader then skips the file.
+pub fn extend(root: &Path, rel: &str, parent: Value, diff: &Value) -> Result<(Value, Vec<String>), Finding> {
+    crate::modding::extend(parent, diff, rel, Some(root)).map_err(|e| failure(rel, e))
 }
 
 /// The keyed merge on its own: `entries` merged into the list at the JSON pointer `ptr` of `base`, matched by the field `field`. A
 /// matching entry is deep-merged, a new one appended, `{"<field>": k, "$remove": true}` removes one. Returns the warnings; errors as
-/// for [`extend`], and `base` is left as it was then.
-pub fn merge_keyed(base: &mut Value, ptr: &str, field: &str, entries: &[Value]) -> Result<Vec<String>, String> {
+/// for [`extend`] (about no file: `base` is a document, not a file), and `base` is left as it was then.
+pub fn merge_keyed(base: &mut Value, ptr: &str, field: &str, entries: &[Value]) -> Result<Vec<String>, Finding> {
     let mut warnings = vec![];
-    crate::modding::merge_keyed(base, ptr, field, entries, &mut warnings)?;
+    crate::modding::merge_keyed(base, ptr, field, entries, &mut warnings).map_err(|e| failure("", e))?;
     Ok(warnings)
 }
 
 /// A `rot` of a map object (the nine native matrix values) as the rotation the spawner uses (Bevy axes).
 pub use crate::scenario::game_rotation;
-/// The scene origins of the world object types (the parsed `data/scenery.json` of `root`: the overlay the tool built with
-/// [`overlay_into`], so mods' own types count, or the imported assets), for [`scenery_transform`]. Empty when there is none.
-pub fn load_scenery(root: &Path) -> Value {
-    crate::scenario::load_scenery_in(root)
-}
 /// A map object (`maps/<id>/map.json` `objects` entry: `pos`, `rot`, `type`, optional `scene_origin`) placed in the world: the
-/// transform the map spawner gives it (Bevy axes), from `rotation` (see [`game_rotation`]) and `scenery` (see [`load_scenery`]: each
-/// type's `scene_origin`, the offset of its scene's root node; docs/re/scenery-placement.md).
+/// transform the map spawner gives it (Bevy axes), from `rotation` (see [`game_rotation`]) and `scenery` (the parsed `data/scenery.json`:
+/// each type's `scene_origin`, the offset of its scene's root node; docs/re/scenery-placement.md).
 pub use crate::scenario::scenery_transform;
 /// The fleet formations and the slot offsets of each, in the leader's frame (Bevy axes); `radii` are the ships' bounding-sphere radii.
 pub use crate::ship::{Formation, formation_slots};
 
 pub use crate::data::crew_nodes::{CREW_KINDS, crew_kind};
-pub use crate::data::derive::CREW_NODE;
 
-/// Every name a group spec of this mission can mean (groups, players, placed ships, environment); see `rules::check::known_names`.
-pub use crate::rules::check::known_names;
+/// The folder of the bundled mods (`mods/`) the game binary `bin` reads when started in `cwd`, besides the player's own.
+pub use crate::bundled_mods_dir_for;
+/// Whether a map id is a mission of the retail game (`mission01`..`mission13`, `tutorial`, `basic_tutorial`).
+pub use crate::campaign::is_retail_mission;
+pub use crate::campaign::{human_ship, user_dir};
+/// A model's hit layers and hardpoint nodes in game axes ([`class_geometry`] returns them for a class); [`read_model`] reads them
+/// from a `.glb`'s bytes (`None` when it is no readable model).
+pub use crate::data::derive::{Facts, Layer, Point, read as read_model};
+pub use crate::modding::{Installed, MOD_FOLDERS, MOD_FORMAT, ONLY_MOD, installed, installed_in, parse_version};
+pub use crate::rules::schema::Equivalence;
+pub use crate::setup::{Imported, imported};
+pub use crate::ship::DEFAULT_SHIP;
 
 #[cfg(test)]
 mod tests {
@@ -550,7 +603,7 @@ mod tests {
         assert_eq!(out["objects"], json!([{"id": 1, "pos": [0, 0, 0]}, {"id": 2, "pos": [5, 5, 5]}]));
         // errors are the loader's
         let bad = json!({"set": {"/nope": 1}});
-        assert!(extend(Path::new(""), "maps/m/map.json", parent, &bad).unwrap_err().contains("does not exist"));
+        assert!(extend(Path::new(""), "maps/m/map.json", parent, &bad).unwrap_err().message.contains("does not exist"));
     }
 
     #[test]
@@ -612,7 +665,8 @@ mod tests {
 
     #[test]
     fn plain_data_answers_for_tools() {
-        // scenery
+        // scenery: the name rule a type with no class gets (`ClassKind::by_name`)
+        use crate::scenario::{may_be_armed, scenery_kind, takes_owner};
         assert_eq!(
             (scenery_kind("Base_X"), scenery_kind("Island07"), scenery_kind("Asteroid_Big"), scenery_kind("Ship_A_Wrecked")),
             (SceneryKind::Base, SceneryKind::Island, SceneryKind::Asteroid, SceneryKind::Wreck)
@@ -655,7 +709,14 @@ mod tests {
         assert!(lobby_check(&ffa).opponent && lobby_check(&ffa).problems.is_empty());
         // a campaign map is not listed (#939; `skirmish` is no longer read): rows are read, no reasons
         let unlisted = lobby_check(&json!({"campaign": true, "skirmish": true, "players": []}));
-        assert!(!unlisted.listed && unlisted.problems.is_empty());
+        assert!(!unlisted.listed && unlisted.campaign && unlisted.problems.is_empty());
+        // the folder's mission.json (#1041): without `campaign` it makes a campaign map; with or without, the lobby never lists it
+        let plain = json!({"players": [{"playable": true}, {"playable": true}]});
+        let (map_only, mission) = (lobby_check_folder(&plain, false), lobby_check_folder(&plain, true));
+        assert!(map_only.listed && !map_only.campaign && map_only == lobby_check(&plain));
+        assert!(!mission.listed && mission.campaign && mission.problems.is_empty());
+        let not_campaign = lobby_check_folder(&json!({"campaign": false, "players": []}), true);
+        assert!(!not_campaign.listed && !not_campaign.campaign && not_campaign.problems.is_empty());
     }
 
     #[test]
@@ -743,13 +804,14 @@ mod tests {
         let ship = read_merged(&out, "ships/S/ship.json").unwrap();
         assert_eq!((ship["core_hp"].as_i64(), ship["race"].as_str()), (Some(5), Some("navy")), "the merged file");
         assert_eq!(read_merged(&base, "maps/red/map.json").unwrap()["name"], "Red", "a base folder reads too");
-        // a missing file and a file that is not JSON are errors naming the file
+        // a missing file and a file that is not JSON are errors (a Finding about the file) naming the file
         let error = read_map(&out, "nowhere").unwrap_err();
-        assert!(matches!(error, DataError::Read { .. }) && error.to_string().contains("maps/nowhere/map.json"), "{error}");
+        assert!((error.level, error.file.as_str()) == (Level::Error, "maps/nowhere/map.json") && error.message.contains("maps/nowhere/map.json"), "{error:?}");
         std::fs::create_dir_all(out.join("data")).unwrap();
         std::fs::write(out.join("data/bad2.json"), "not json").unwrap();
         let error = read_merged(&out, "data/bad2.json").unwrap_err();
-        assert!(matches!(error, DataError::Parse { .. }) && error.to_string().contains("column"), "{error}");
+        assert!(error.file == "data/bad2.json" && error.message.contains("column"), "{error:?}");
+        assert_eq!(String::from(error.clone()), error.message, "a tool's `?` into a String gets the message");
         // a merged copy names the mod's own file as its source, and the mod
         std::fs::write(m.join("ships/S/ship.json"), r#"{"extends": "S", "core_hp": 5}"#).unwrap();
         overlay_into(&base, std::slice::from_ref(&m), &out).unwrap();
@@ -758,7 +820,9 @@ mod tests {
         assert_eq!(crate::data::mod_of(&out.join("ships/S/ship.json")).as_deref(), Some("mymod"));
         // nothing outside the root, and the game's shared overlay was not built
         assert!(read_merged(&out, "../assets/maps/red/map.json").is_err());
-        assert!(read_merged(&out, "/etc/hostname").is_err());
+        assert!(read_merged(&out, "/etc/hostname").is_err_and(|f| f.file.is_empty()), "a refused path is no file of the tree");
+        assert_eq!(resolved_ship(&out, "Nobody").unwrap_err().file, "ships/Nobody/ship.json");
+        assert!(resolved_ship(&out, "../S").unwrap_err().file.is_empty());
         assert!(!base.join("../local").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -819,8 +883,8 @@ mod tests {
         let copy = resolve_doc(&below, "ships/Ship_C/ship.json", &docs[3].1).unwrap();
         assert_eq!((&copy["model"], &copy["geometry"]), (&json!("Ship_A"), &json!("Ship_A")));
         // the errors the overlay skips the file for
-        assert!(resolve_doc(&below, "ships/Ship_C/ship.json", &json!({"extends": "Ship_Nope"})).unwrap_err().contains("Ship_Nope"));
-        assert!(resolve_doc(&below, "ships/Ship_C/ship.json", &json!({"extends": "Ship_A", "set": {"/no/where": 1}})).unwrap_err().contains("/no/where"));
+        assert!(resolve_doc(&below, "ships/Ship_C/ship.json", &json!({"extends": "Ship_Nope"})).unwrap_err().message.contains("Ship_Nope"));
+        assert!(resolve_doc(&below, "ships/Ship_C/ship.json", &json!({"extends": "Ship_A", "set": {"/no/where": 1}})).unwrap_err().message.contains("/no/where"));
         assert!(resolve_doc(&below, "../x.json", &json!({})).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -853,17 +917,13 @@ mod tests {
     }
 
     #[test]
-    fn the_rule_report_has_a_schema_and_parses_what_the_game_writes() {
-        let schema = rule_report_schema();
-        assert_eq!(schema["$schema"], "https://json-schema.org/draft/2020-12/schema");
-        assert!(schema["properties"]["rules"].is_object() && schema["properties"]["play_time"].is_object());
+    fn the_rule_report_parses_what_the_game_writes() {
         let text = r#"{"mission": "mission01", "outcome": "victory", "play_time": 61.5, "rules": [
             {"name": "Start", "fired": true, "runs": 1, "first_run": 0.5, "last_run": 0.5, "active": true},
             {"name": "Never", "fired": false, "runs": 0, "active": false}]}"#;
         let report: RuleReport = serde_json::from_str(text).unwrap();
         assert_eq!((report.outcome, report.rules[1].first_run, report.rules[1].active), (RuleReportOutcome::Victory, None, false));
         assert_eq!(report.version, 1, "a report from before the field has the first layout");
-        assert!(schema["properties"]["version"].is_object());
         let written = serde_json::to_value(crate::rules::Script::new(&json!({"players": []}), json!({})).rule_report("m", RuleReportOutcome::Quit)).unwrap();
         assert_eq!(written["version"], RULE_REPORT_VERSION, "the game writes the current layout version");
     }
@@ -914,6 +974,115 @@ mod tests {
         find(node).and_then(|r| r.strip_prefix("#/$defs/")).map_or(node, |n| &root["$defs"][n])
     }
 
+    /// Every `x-ref` (docs/data-format.md "Fields that name another thing") is a kind of [`REF_KINDS`] and sits on a string, every kind
+    /// is used, and each field #932 and #257 step 3 name carries its kind.
+    #[test]
+    fn every_reference_marker_is_a_known_kind_on_a_string() {
+        fn walk(node: &Value, at: String, out: &mut Vec<(String, Value, Value)>) {
+            match node {
+                Value::Object(m) => {
+                    if let Some(kind) = m.get("x-ref") {
+                        let ty = if m.contains_key("$ref") { json!("$ref") } else { m.get("type").cloned().unwrap_or(Value::Null) };
+                        out.push((at.clone(), kind.clone(), ty));
+                    }
+                    m.iter().for_each(|(k, v)| walk(v, format!("{at}/{k}"), out));
+                }
+                Value::Array(items) => items.iter().enumerate().for_each(|(i, v)| walk(v, format!("{at}/{i}"), out)),
+                _ => {}
+            }
+        }
+        let all = schemas();
+        let mut used = std::collections::BTreeSet::new();
+        for (name, schema) in &all {
+            let mut found = vec![];
+            walk(schema, String::new(), &mut found);
+            for (at, kind, ty) in found {
+                let kind = kind.as_str().unwrap_or_else(|| panic!("{name}{at}: x-ref {kind}"));
+                assert!(REF_KINDS.contains(&kind), "{name}{at}: unknown x-ref {kind}");
+                // on the value itself (a name, or `map.json`'s race number; a table of any value: no type), never on a list, a
+                // table or a `$ref`
+                let types: Vec<&Value> = ty.as_array().map_or(vec![&ty], |t| t.iter().collect());
+                assert!(types.iter().all(|t| !["array", "object", "$ref"].contains(&t.as_str().unwrap_or_default())), "{name}{at}: x-ref {kind} on type {ty}");
+                used.insert(kind.to_string());
+            }
+        }
+        let rules = rule_schema();
+        for k in rules["kinds"].as_array().unwrap() {
+            if let Some(kind) = k.get("x-ref") {
+                assert!(REF_KINDS.contains(&kind.as_str().unwrap()), "rule kind {k}");
+                used.insert(kind.as_str().unwrap().to_string());
+            }
+        }
+        assert_eq!(used, REF_KINDS.iter().map(|k| k.to_string()).collect(), "a kind no field uses");
+        let rule_ref = |name: &str| rules["kinds"].as_array().unwrap().iter().find(|k| k["name"] == name).unwrap().get("x-ref").cloned();
+        assert_eq!(
+            [rule_ref("message"), rule_ref("speech_event"), rule_ref("ship_name"), rule_ref("team"), rule_ref("group")],
+            [Some(json!("message")), Some(json!("speech")), Some(json!("ship_name")), Some(json!("team")), None]
+        );
+
+        // The marker of a field: `*` steps into a table's values or a list's items, a number into a fixed list's place.
+        let find = |name: &str| &all.iter().find(|(n, _)| *n == name).unwrap().1;
+        let marker = |file: &str, path: &str| {
+            let root = find(file);
+            let mut node = if matches!(file, "guns.schema.json" | "bullets.schema.json") { &root["$defs"]["entry"] } else { root };
+            for (i, seg) in path.split('.').enumerate() {
+                node = match seg {
+                    "*" => node.get("items").or_else(|| node.get("additionalProperties")).unwrap_or(&Value::Null),
+                    _ if seg.parse::<usize>().is_ok() => &node["prefixItems"][seg.parse::<usize>().unwrap()],
+                    _ if i == 0 => &node["properties"][seg],
+                    _ => &resolve(root, node)["properties"][seg],
+                };
+            }
+            node["x-ref"].as_str().unwrap_or_else(|| panic!("{file} {path}: no x-ref in {node}")).to_string()
+        };
+        let expect = [
+            ("ship.schema.json", "extends", "ship_class"),
+            ("ship.schema.json", "model", "ship_class"),
+            ("ship.schema.json", "geometry", "ship_class"),
+            ("ship.schema.json", "scene", "model"),
+            ("ship.schema.json", "guns.*.gun", "gun"),
+            ("ship.schema.json", "race", "race"),
+            ("ship.schema.json", "display_name", "string_id"),
+            ("ship.schema.json", "icon", "ship_icon"),
+            ("ship.schema.json", "engine_snd.*", "sound"),
+            ("ship.schema.json", "sections.*.debris.model", "model"),
+            ("guns.schema.json", "extends", "gun"),
+            ("guns.schema.json", "BulletTypeName_Primary", "bullet"),
+            ("guns.schema.json", "MuzzleFlashEffect", "effect"),
+            ("guns.schema.json", "SoundName", "sound"),
+            ("guns.schema.json", "visual.barrel", "model"),
+            ("guns.schema.json", "icon", "sprite"),
+            ("guns.schema.json", "lob_cursor.*", "sprite"),
+            ("guns.schema.json", "lob_marker.*", "model"),
+            ("bullets.schema.json", "extends", "bullet"),
+            ("bullets.schema.json", "glb", "model"),
+            ("bullets.schema.json", "hit_fx", "effect"),
+            ("bullets.schema.json", "impact_snd.*.*", "sound"),
+            ("bullets.schema.json", "ricochet_snd.*", "sound"),
+            ("bullets.schema.json", "travel_snd.0", "sound"),
+            ("map.schema.json", "objects.*.type", "scenery_type"),
+            ("map.schema.json", "objects.*.scene", "model"),
+            ("map.schema.json", "sky", "sky"),
+            ("map.schema.json", "mines.*.type", "bullet"),
+            ("map.schema.json", "players.*.race", "fleet_type"),
+            ("map.schema.json", "nebulae.*.storm.effect", "effect"),
+            ("map.schema.json", "victory.*.winner", "team"),
+            ("mission.schema.json", "tasks.*.team", "team"),
+            ("map.schema.json", "victory.*.end.winner", "string_id"),
+            ("map.schema.json", "victory.*.end.loser", "string_id"),
+            ("map.schema.json", "extends", "map"),
+            ("mission.schema.json", "victory_message", "message"),
+            ("mission.schema.json", "defeat_message", "message"),
+            ("mission.schema.json", "ships.*.type", "ship_class"),
+            ("script.schema.json", "victory_message", "message"),
+            ("media.schema.json", "speech.*.file", "sound"),
+            ("media.schema.json", "speech.*.face", "sprite"),
+        ];
+        for (file, path, kind) in expect {
+            assert_eq!(marker(file, path), kind, "{file} {path}");
+        }
+    }
+
     #[test]
     fn every_key_a_modder_edits_has_a_title_on_the_key_itself() {
         let all = schemas();
@@ -942,6 +1111,17 @@ mod tests {
             titled(ship, &def["properties"], part);
         }
         titled(guns, &resolve(guns, &guns["$defs"]["entry"]["properties"]["visual"])["properties"], "visual");
+        // the typed blocks (#257 step 3): a form, not raw JSON
+        titled(guns, &resolve(guns, &guns["$defs"]["entry"]["properties"]["beam"])["properties"], "beam");
+        for block in ["blast", "mine"] {
+            titled(bullets, &resolve(bullets, &bullets["$defs"]["entry"]["properties"][block])["properties"], block);
+        }
+        let travel = &bullets["$defs"]["entry"]["properties"]["travel_snd"];
+        assert_eq!(
+            travel["prefixItems"].as_array().map(|items| items.iter().map(|i| i["title"].clone()).collect::<Vec<_>>()),
+            Some(vec![json!("Sound"), json!("Volume"), json!("Range")]),
+            "{travel}"
+        );
         assert_eq!(resolve(ship, &ship["properties"]["physics"])["properties"]["MaxSpeed"]["title"], "Top speed");
         assert_eq!(guns["$defs"]["entry"]["properties"]["TimeBetweenBursts"]["title"], "Reload time");
         for props in [&ship["properties"], &guns["$defs"]["entry"]["properties"], &bullets["$defs"]["entry"]["properties"]] {
@@ -1004,7 +1184,9 @@ mod tests {
         // without the flag, a gun does not lob: the published `false`
         assert!(!b(guns, "Is Lobbing Gun"));
         let bullet = json!({"lifetime": 1, "impact_vol": 1, "impact_max": 1, "impact_snd": {}, "damage": {}});
-        assert_eq!(crate::data::bullet_from_value("B", bullet).unwrap().hitpoints, f(bullets, "hitpoints"));
+        let def = crate::data::bullet_from_value("B", bullet).unwrap();
+        assert_eq!(def.hitpoints, f(bullets, "hitpoints"));
+        assert_eq!(def.detonate, b(bullets, "detonate"), "not set off by a click unless asked");
         // no required key has a default, and nothing else publishes a number or flag the loader does not use
         let mut with: Vec<String> = vec![];
         for (entry, file) in [(guns, "data/weapons/guns.json"), (bullets, "data/weapons/bullets.json")] {
@@ -1017,7 +1199,7 @@ mod tests {
             }
         }
         with.sort();
-        assert_eq!(with.len(), 11, "{with:?}");
+        assert_eq!(with.len(), 12, "{with:?}");
     }
 
     #[test]
@@ -1042,7 +1224,7 @@ mod tests {
 
     #[test]
     fn schema_annotations_equal_the_engine_constants_and_the_fill_table() {
-        use crate::data::{ENGINE_GUN_KEYS, ENGINE_SHIP_KEYS, SHIP_FILLS};
+        use crate::data::{ENGINE_BULLET_KEYS, ENGINE_GUN_KEYS, ENGINE_SHIP_KEYS, SHIP_FILLS};
         let all = schemas();
         let (ship, guns, bullets) = (&all[0].1, &all[1].1, &all[2].1);
         let origins = |props: &Value| -> (Vec<String>, Vec<String>) {
@@ -1068,7 +1250,9 @@ mod tests {
         assert_eq!(engine, want, "only `beam` is ours (plus the entry merge's `extends`, `set` and `unset`)");
         assert!(retail.contains(&"MuzzleSpeed".to_string()));
         let (engine, retail) = origins(&bullets["$defs"]["entry"]["properties"]);
-        assert!(engine == ["extends", "set", "unset"] && retail.contains(&"lifetime".to_string()), "every bullet key is retail but the entry merge's: {engine:?}");
+        let mut want: Vec<String> = ENGINE_BULLET_KEYS.iter().map(|s| s.to_string()).chain(["extends", "set", "unset"].map(String::from)).collect();
+        want.sort();
+        assert!(engine == want && retail.contains(&"lifetime".to_string()), "the bullet keys marked engine are ENGINE_BULLET_KEYS and the entry merge's: {engine:?}");
         // x-default-from: exactly the table, at the top level and below it
         let mut seen = 0;
         for (path, fill) in SHIP_FILLS {
@@ -1262,7 +1446,7 @@ mod tests {
         });
         let problems = check_mission(&mission, &Value::Null, &Value::Null, false);
         assert!(problems.iter().any(|p| p.level == Level::Error && p.field == "Volume Name" && p.message.contains("unknown volume 'Gate Aera'")), "{problems:#?}");
-        assert!(known_names(&mission).contains("Hero"));
+        assert!(crate::rules::check::known_names(&mission).contains("Hero"));
     }
 
     #[test]
@@ -1273,14 +1457,6 @@ mod tests {
         }
         // forward in the files is Bevy -z
         assert_eq!(game_to_bevy([0.0, 1.0, 0.0]), bevy::math::Vec3::NEG_Z);
-        for rot in [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.3, -0.2, 0.1], [-1.2, 0.4, 0.7]] {
-            let q = mount_rotation(rot);
-            let back = mount_rot(q);
-            assert!(mount_rotation(back).angle_between(q) < 1e-5, "{rot:?} -> {back:?}");
-            for k in 0..3 {
-                assert!((back[k] - rot[k]).abs() < 1e-5, "{rot:?} -> {back:?}");
-            }
-        }
         assert_eq!(crew_kind("Crew_Walk_P_0"), Some("Walk"));
         assert_eq!(crew_kind("Crew_Climb_Main_a"), Some("Climb"));
         assert_eq!(crew_kind("Crew_Race_Pirate"), Some("Race"));
@@ -1289,12 +1465,53 @@ mod tests {
     }
 
     #[test]
+    fn what_tools_need_is_reachable_from_here() {
+        // The editor uses these through `authoring` only (#931): a removed re-export breaks this test, not only the editor's build.
+        let _: (u32, &str, &str, [&str; 3]) = (MOD_FORMAT, ONLY_MOD, DEFAULT_SHIP, Equivalence::NAMES);
+        let _: fn(&str) -> Option<[u64; 3]> = parse_version;
+        let _: fn(Option<&Path>) -> Vec<Installed> = installed;
+        let _: fn(&Path, Option<&Path>) -> Vec<Installed> = installed_in;
+        let _: fn() -> Option<PathBuf> = user_dir;
+        let _: fn(&mut Vec<Value>, &Value, Option<&str>) -> i64 = human_ship;
+        let _: fn(&Path, &str) -> Imported = imported;
+        let _: fn(&[u8]) -> Option<Facts> = read_model;
+        let facts: Option<Facts> = read_model(b"not a model");
+        assert!(facts.is_none());
+        let _: Option<(&Layer, &Point)> = None;
+    }
+
+    #[test]
+    fn retail_ids_mod_folders_and_the_bundled_mods_of_a_binary() {
+        assert!(is_retail_mission("mission01") && is_retail_mission("mission13") && is_retail_mission("tutorial") && is_retail_mission("basic_tutorial"));
+        assert!(!is_retail_mission("mission1") && !is_retail_mission("my_mission") && !is_retail_mission("missionAB"));
+        // content/ is laid over the import like a mod: its folders are mod folders (templates are compiled in, `templates`)
+        let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("../content");
+        for e in std::fs::read_dir(content).unwrap().flatten().filter(|e| e.path().is_dir()) {
+            let name = e.file_name().into_string().unwrap();
+            assert!(name == "templates" || MOD_FOLDERS.contains(&name.as_str()), "{name}");
+        }
+        let d = std::env::temp_dir().join(format!("procyon-bundled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (release, checkout) = (d.join("release"), d.join("checkout"));
+        for dir in [release.join("mods"), checkout.join("mods"), checkout.join("game/target/debug"), checkout.join("content")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(checkout.join("game/Cargo.toml"), "").unwrap();
+        assert_eq!(bundled_mods_dir_for(Some(&release.join("openprocyon")), Some(&checkout)), Some(release.join("mods")), "beside the binary first");
+        let built = checkout.join("game/target/debug/openprocyon");
+        assert_eq!(bundled_mods_dir_for(Some(&built), None), Some(checkout.join("mods")), "else the checkout above the binary");
+        assert_eq!(bundled_mods_dir_for(Some(&d.join("elsewhere/openprocyon")), Some(&checkout.join("game"))), Some(checkout.join("mods")), "or above the working folder");
+        assert_eq!(bundled_mods_dir_for(Some(Path::new("openprocyon")), Some(&release)), Some(release.join("mods")), "a relative binary is in the working folder");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn a_models_crew_nodes_are_points_of_their_own_kind() {
         use crate::data::derive;
         let node = |name: &str| serde_json::json!({"name": name, "translation": [1.0, 2.0, 3.0]});
         // `point_kind` on single nodes: a crew name wins over the name guesses; an explicit kind wins over both
-        assert_eq!(derive::point_kind(&node("Crew_Work_Engine"), "Crew_Work_Engine").as_deref(), Some(CREW_NODE));
-        assert_eq!(derive::point_kind(&node("Crew_Gun_Mount_1"), "Crew_Gun_Mount_1").as_deref(), Some(CREW_NODE));
+        assert_eq!(derive::point_kind(&node("Crew_Work_Engine"), "Crew_Work_Engine").as_deref(), Some(derive::CREW_NODE));
+        assert_eq!(derive::point_kind(&node("Crew_Gun_Mount_1"), "Crew_Gun_Mount_1").as_deref(), Some(derive::CREW_NODE));
         assert_eq!(derive::point_kind(&node("Engine_1"), "Engine_1").as_deref(), Some("EnginePortPlacement"));
         let tagged = serde_json::json!({"name": "Crew_Walk_A_0", "extras": {"kind": "WakePlacement"}});
         assert_eq!(derive::point_kind(&tagged, "Crew_Walk_A_0").as_deref(), Some("WakePlacement"));

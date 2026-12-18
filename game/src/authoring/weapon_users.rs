@@ -1,4 +1,4 @@
-//! What references a gun or a bullet (`authoring::weapon_users`): every place of a merged asset tree that names an entry of
+//! What references a gun or a bullet (`authoring::weapon_users_among`): every place of a merged asset tree that names an entry of
 //! `data/weapons/guns.json` or `bullets.json`, read as the loader and the checks read them. Nothing is written.
 
 use std::path::Path;
@@ -46,11 +46,14 @@ pub enum WeaponUseKind {
     RuleMine,
     /// Another entry of the same table `extends` it; `owner` is that entry.
     Extends,
+    /// A bullet splits into it (a `cluster` entry's `bullet`, after `extends` is resolved; a `kind` `NovaMortar` bullet without
+    /// `cluster` splits into the Nova mortar's secondary); `owner` is that bullet.
+    Cluster,
     /// `data/ai/weapons.json` names the gun (`true` lets computer captains fit it, `false` forbids it); `owner` is empty.
     ComputerGuns,
 }
 
-/// One place that names a gun or bullet ([`weapon_users`]).
+/// One place that names a gun or bullet ([`weapon_users_among`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WeaponUse {
     pub kind: WeaponUseKind,
@@ -67,23 +70,15 @@ pub struct WeaponUse {
 /// Every place of `root` (an overlay [`super::overlay_into`] built, or the imported assets) that names the entry `name` of `table`,
 /// in a stable order (classes and maps sorted, a file's entries in the file's order): for a gun, the ship classes' mounts, the
 /// `arms_pool` of each map's `mission.json` / `script.json`, then entries that extend it, then `data/ai/weapons.json`; for a bullet,
-/// the guns that fire it (their `extends` resolved as the loader resolves it), the maps' mines, and the dragons and `OP Place Mines`
+/// the guns that fire it (their `extends` resolved as the loader resolves it), the bullets that split into it, the maps' mines, and the dragons and `OP Place Mines`
 /// actions of their `mission.json` / `script.json`, then entries that extend it. What deleting or renaming the entry would break; empty when nothing
-/// names it. Files are read from `root`; see [`weapon_users_with`] to read some of them from memory (unsaved edits).
-pub fn weapon_users(root: &Path, table: WeaponTable, name: &str) -> Vec<WeaponUse> {
-    weapon_users_with(root, &|_| None, table, name)
-}
-
-/// [`weapon_users`] where `read(rel)` may give a file's contents instead of the one in `root` (`None`: read the file). Like `root`'s
-/// files, the contents must be the merged file (an `extends` diff resolved, a weapons table merged over the lower layers). The ship
-/// classes and maps looked at are still the folders of `root`; see [`weapon_users_among`] to add unsaved new ones.
-pub fn weapon_users_with(root: &Path, read: &dyn Fn(&str) -> Option<Value>, table: WeaponTable, name: &str) -> Vec<WeaponUse> {
-    weapon_users_among(root, read, &[], &[], table, name)
-}
-
-/// [`weapon_users_with`] that also looks at the ship classes `classes` and the maps `maps` (ids), on top of the folders of `root`:
-/// a class or map the tool holds but has not saved yet, whose files `read` gives (`ships/<id>/ship.json`, `maps/<id>/map.json`,
-/// `mission.json`, `script.json`). Ids that are also folders of `root` count once; the order stays sorted by id.
+/// names it.
+///
+/// `read(rel)` may give a file's contents instead of the one in `root` (`None`: read the file); like `root`'s files, the contents
+/// must be the merged file (an `extends` diff resolved, a weapons table merged over the lower layers). The ship classes and maps
+/// looked at are the folders of `root` plus `classes` and `maps` (ids): a class or map the tool holds but has not saved yet, whose
+/// files `read` gives (`ships/<id>/ship.json`, `maps/<id>/map.json`, `mission.json`, `script.json`). Ids that are also folders of
+/// `root` count once; the order stays sorted by id.
 pub fn weapon_users_among(root: &Path, read: &dyn Fn(&str) -> Option<Value>, classes: &[String], maps: &[String], table: WeaponTable, name: &str) -> Vec<WeaponUse> {
     let with = |mut ids: Vec<String>, extra: &[String]| {
         ids.extend(extra.iter().cloned());
@@ -129,6 +124,24 @@ pub fn weapon_users_among(root: &Path, read: &dyn Fn(&str) -> Option<Value>, cla
                         let at = if written[gun.as_str()].get(key).is_some() { at.key(key) } else { at };
                         push(WeaponUseKind::Fires, gun, guns, at);
                     }
+                }
+            }
+            let bullets = WeaponTable::Bullets.rel();
+            let written = doc(bullets);
+            let mut table = written.as_object().cloned().unwrap_or_default();
+            crate::data::resolve_entries(bullets, &mut table);
+            for (bullet, entry) in &table {
+                let at = JsonPath::default().key(bullet.as_str());
+                match entry["cluster"].as_array() {
+                    Some(list) => {
+                        for (i, _) in list.iter().enumerate().filter(|(_, c)| c["bullet"].as_str() == Some(name)) {
+                            // inherited: the entry, since the list is not written in it
+                            let here = written[bullet.as_str()].get("cluster").is_some();
+                            push(WeaponUseKind::Cluster, bullet, bullets, if here { at.clone().key("cluster").index(i).key("bullet") } else { at.clone() });
+                        }
+                    }
+                    None if entry["kind"] == "NovaMortar" && crate::data::Separation::nova().bullet == name => push(WeaponUseKind::Cluster, bullet, bullets, at),
+                    None => {}
                 }
             }
             let place_mines = crate::rules::schema::lookup(crate::rules::schema::Role::Action, "OP Place Mines");
@@ -210,7 +223,10 @@ mod tests {
             "data/weapons/guns.json",
             json!({"$schema": "x", "G": {"BulletTypeName_Primary": "B", "BulletTypeName_Secondary": "Hook"}, "G2": {"extends": "G"}, "H": {"BulletTypeName_Primary": "C"}}),
         );
-        put("data/weapons/bullets.json", json!({"B": {}, "B2": {"extends": "B"}, "Bullet_StarMine_Med": {}}));
+        put(
+            "data/weapons/bullets.json",
+            json!({"B": {}, "B2": {"extends": "B"}, "Bullet_StarMine_Med": {}, "P": {"cluster": [{"bullet": "X"}, {"bullet": "B"}]}, "P2": {"extends": "P"}, "N": {"kind": "NovaMortar"}}),
+        );
         put("data/ai/weapons.json", json!({"G": false}));
         put("maps/m/map.json", json!({"mines": [{"type": "X"}, {"type": "B", "id": 2}]}));
         put(
@@ -219,7 +235,7 @@ mod tests {
         );
         put("maps/d/script.json", json!({"environment": {"dragons": [{"id": 1}]}}));
         put("maps/e/mission.json", json!({"environment": {"dragon": {"gun": {"bullet": "B"}}, "dragons": [{"id": 1}]}}));
-        let found = |table, name| weapon_users(&root, table, name).into_iter().map(|u| (u.kind, u.owner, u.file, u.pointer)).collect::<Vec<_>>();
+        let found = |table, name| weapon_users_among(&root, &|_| None, &[], &[], table, name).into_iter().map(|u| (u.kind, u.owner, u.file, u.pointer)).collect::<Vec<_>>();
         let s = String::from;
         use WeaponUseKind::*;
         assert_eq!(
@@ -239,6 +255,8 @@ mod tests {
             [
                 (Fires, s("G"), guns.clone(), s("/G/BulletTypeName_Primary")),
                 (Fires, s("G2"), guns.clone(), s("/G2")),
+                (Cluster, s("P"), s("data/weapons/bullets.json"), s("/P/cluster/1/bullet")),
+                (Cluster, s("P2"), s("data/weapons/bullets.json"), s("/P2")),
                 (Dragon, s("e"), s("maps/e/mission.json"), s("/environment/dragon/gun/bullet")),
                 (Mine, s("m"), s("maps/m/map.json"), s("/mines/1/type")),
                 (RuleMine, s("m"), s("maps/m/mission.json"), s("/rules/0/actions/0/Bullet")),
@@ -246,6 +264,11 @@ mod tests {
             ]
         );
         assert_eq!(found(WeaponTable::Bullets, "Hook").len(), 2, "the second bullet counts, inherited too");
+        assert_eq!(
+            found(WeaponTable::Bullets, "Bullet_NovaMortar_Secondary"),
+            [(Cluster, s("N"), s("data/weapons/bullets.json"), s("/N"))],
+            "a Nova mortar without `cluster` splits into its secondary"
+        );
         assert_eq!(
             found(WeaponTable::Bullets, crate::dragons::BREATH),
             [(Dragon, s("d"), s("maps/d/script.json"), s("/environment"))],
@@ -256,8 +279,8 @@ mod tests {
         // unsaved contents win over the folder
         let edited = json!({"guns": {"M9": {"gun": "Z"}}});
         let read = |rel: &str| (rel == "ships/B/ship.json").then(|| edited.clone());
-        assert_eq!(weapon_users_with(&root, &read, WeaponTable::Guns, "Z")[0].pointer, "/guns/M9/gun");
-        assert!(weapon_users_with(&root, &read, WeaponTable::Guns, "H").iter().all(|u| u.owner != "B"));
+        assert_eq!(weapon_users_among(&root, &read, &[], &[], WeaponTable::Guns, "Z")[0].pointer, "/guns/M9/gun");
+        assert!(weapon_users_among(&root, &read, &[], &[], WeaponTable::Guns, "H").iter().all(|u| u.owner != "B"));
         // unsaved new class and map folders count when the caller names them
         let new_ship = json!({"guns": {"M1": {"gun": "Z"}}});
         let new_mission = json!({"arms_pool": ["Z"]});
@@ -266,7 +289,7 @@ mod tests {
             "maps/new/mission.json" => Some(new_mission.clone()),
             _ => None,
         };
-        assert!(weapon_users_with(&root, &read, WeaponTable::Guns, "Z").is_empty(), "not folders of the root");
+        assert!(weapon_users_among(&root, &read, &[], &[], WeaponTable::Guns, "Z").is_empty(), "not folders of the root");
         let among = weapon_users_among(&root, &read, &[s("New"), s("A")], &[s("new")], WeaponTable::Guns, "Z");
         assert_eq!(
             among.into_iter().map(|u| (u.kind, u.owner, u.file)).collect::<Vec<_>>(),

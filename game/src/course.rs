@@ -234,7 +234,7 @@ pub fn update(
         && let Ok((_, ship, tf, health, docking, interp, _)) = ships.get(command)
     {
         let shown = !docking && !cinematic;
-        let sim = interp.map_or(*tf, |i| i.sim_pose(tf));
+        let sim = crate::interpolate::tick_pose(tf, interp);
         let ship = &if plotted { Ship { waypoints: plot.pending.clone(), order: ship.order.max(crate::EngineOrder::Slow), ..ship.clone() } } else { ship.clone() };
         if !ship.waypoints.is_empty() && shown {
             // Stop drawing where the ship's box would first touch scenery.

@@ -13,6 +13,7 @@ mod asteroid;
 pub mod beam;
 mod damage;
 pub mod difficulty;
+pub mod fuse;
 pub mod gunnery;
 mod hit_test;
 #[cfg(test)]
@@ -24,10 +25,13 @@ mod shells;
 mod status;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod weapon_rules_tests;
 
 pub use asteroid::*;
 pub use damage::*;
 pub use difficulty::DamageScale;
+pub use fuse::{Fuse, FusedBanks};
 pub use gunnery::*;
 pub use hit_test::*;
 use islands::base_fire;
@@ -131,7 +135,7 @@ pub struct Fired {
     pub target: Option<Entity>,
     /// The burst's bullet type (crew callouts: torpedoes away, mortar fired).
     pub bullet: String,
-    /// `bullet` is a torpedo / a mine, read once at load (`GunDef::bullet_torpedo`, `bullet_family`).
+    /// `bullet` is a torpedo / lays mines, read once at load (`GunDef::bullet_torpedo`, `bullet_mine`).
     pub torpedo: bool,
     pub mine: bool,
 }
@@ -415,6 +419,11 @@ pub fn preload() -> Result<(), String> {
     Ok(())
 }
 
+/// `f` of the data `preload` loaded (none before it, or once `plugin` has taken it): what a launch flag checks before the app is built.
+pub fn with_preloaded<R>(f: impl FnOnce(&Library) -> R) -> Option<R> {
+    PRELOADED.lock().ok()?.as_ref().map(f)
+}
+
 pub fn plugin(app: &mut App) {
     crate::scenario::number_spawns::<Ship>(app);
     crate::scenario::number_spawns::<Shell>(app);
@@ -425,6 +434,7 @@ pub fn plugin(app: &mut App) {
     crate::scenario::number_spawns::<crate::environment::SpaceAnimal>(app);
     app.insert_resource(PRELOADED.lock().ok().and_then(|mut slot| slot.take()).unwrap_or_else(|| Library::load(assets_dir())))
         .init_resource::<ArmedBank>()
+        .init_resource::<FusedBanks>()
         .init_resource::<LastDamager>()
         .add_message::<Hit>()
         .add_message::<Splashed>()
@@ -464,7 +474,8 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(FixedUpdate, (asteroid_motion, crate::collision::update_asteroids).chain().in_set(crate::battle::Step::Move).run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(Update, (breakup, draw, engine_rate, damage_fx, debris, swap_meshes, beam::draw).chain())
-        .add_systems(Update, asteroid_demo.run_if(in_state(crate::menu::Screen::Battle)));
+        .add_systems(Update, asteroid_demo.run_if(in_state(crate::menu::Screen::Battle)))
+        .add_systems(Update, fuse::fused_banks.before(crate::panels::hud_input));
 }
 
 impl Health {

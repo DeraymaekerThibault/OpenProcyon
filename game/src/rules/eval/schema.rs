@@ -98,6 +98,18 @@ impl Kind {
     pub fn creatable(self) -> bool {
         matches!(self, Kind::Flag | Kind::Timer | Kind::Counter)
     }
+    /// What a name of this kind picks from that the mission and map schemas also name: the `x-ref` of the published schemas
+    /// (`authoring::REF_KINDS`; `media.json` `messages`, `speech`, `ship_names`, a skirmish map's `teams`). `None` for a kind the rules define themselves
+    /// (groups, volumes, ...) or a plain value.
+    pub fn reference(self) -> Option<&'static str> {
+        match self {
+            Kind::Message => Some("message"),
+            Kind::Speech => Some("speech"),
+            Kind::ShipName => Some("ship_name"),
+            Kind::Team => Some("team"),
+            _ => None,
+        }
+    }
     /// Editor placeholders retail rules carry for "nothing chosen"; they mean unset and are never looked up.
     pub fn placeholders(self) -> &'static [&'static str] {
         match self {
@@ -960,7 +972,8 @@ fn envelope_json(keys: &[EnvelopeKey]) -> Value {
         .collect()
 }
 
-/// The schema as JSON for tools (`--dump-rule-schema`): every Type with its fields, and the kinds with their placeholders.
+/// The schema as JSON for tools (`--dump-rule-schema`): every Type with its fields, and the kinds with their placeholders and, for a
+/// kind that names an entry of `media.json` or a team of the map, its `x-ref` (the marker of the published schemas).
 pub fn to_json() -> Value {
     let field = |f: &Field| {
         let mut v = json!({"name": f.name, "kind": f.kind.name(), "default": f.default, "required": f.required, "used": f.used, "soft": f.soft});
@@ -975,6 +988,7 @@ pub fn to_json() -> Value {
     let ty = |t: &TypeDef| {
         json!({
             "name": t.name,
+            "area": area_of(t.name),
             "role": if t.role == Role::Condition { "condition" } else { "action" },
             "origin": if t.origin == Origin::Retail { "retail" } else { "engine" },
             // Every Type is the interpreter's since #939 step 8; the key stays for tools that read it.
@@ -1011,15 +1025,50 @@ pub fn to_json() -> Value {
         "version": 1,
         "rule": {"keys": envelope_json(RULE_KEYS)},
         "task": {"keys": envelope_json(TASK_KEYS)},
-        "kinds": kinds.iter().map(|k| json!({"name": k.name(), "placeholders": k.placeholders()})).collect::<Vec<_>>(),
+        "kinds": kinds
+            .iter()
+            .map(|k| {
+                let mut v = json!({"name": k.name(), "placeholders": k.placeholders()});
+                if let Some(target) = k.reference() {
+                    v["x-ref"] = target.into();
+                }
+                v
+            })
+            .collect::<Vec<_>>(),
         "types": RULE_TYPES.iter().map(ty).collect::<Vec<_>>(),
+        "areas": areas().iter().map(|a| a["title"].clone()).collect::<Vec<_>>(),
     })
+}
+
+/// The areas the Types are sorted into, in order (`{"title", "intro", "types"}`): the groups of `tools/rule_types_notes.json`, the
+/// headings of `docs/rule-types.md` (`tools/gen_rule_types.py` fails when a Type is in none or in two).
+fn areas() -> &'static [Value] {
+    static AREAS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
+    AREAS.get_or_init(|| {
+        let notes: Value = serde_json::from_str(include_str!("../../../../tools/rule_types_notes.json")).expect("rule_types_notes.json parses (tested)");
+        notes["groups"].as_array().cloned().unwrap_or_default()
+    })
+}
+
+/// The area (an [`areas`] title) of the Type `name`; empty for a Type in none.
+fn area_of(name: &str) -> &'static str {
+    areas().iter().find(|a| a["types"].as_array().is_some_and(|t| t.iter().any(|n| n == name))).and_then(|a| a["title"].as_str()).unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn every_type_has_one_area_of_the_listed_ones() {
+        let v = to_json();
+        let areas: Vec<&str> = v["areas"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+        assert_eq!(areas.first(), Some(&"Mission flow, timers and flags"));
+        for t in v["types"].as_array().unwrap() {
+            assert!(areas.contains(&t["area"].as_str().unwrap()), "{} has no area: add it to a group of tools/rule_types_notes.json", t["name"]);
+        }
+    }
 
     #[test]
     fn the_dump_lists_the_keys_of_a_rule_and_of_a_task_with_their_json_types() {

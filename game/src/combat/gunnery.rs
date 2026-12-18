@@ -421,7 +421,7 @@ pub(super) fn fire(
     // Point-defence targets: torpedoes and mines in flight, with their side.
     let incoming: Vec<(AimTarget, Side)> = threats
         .iter()
-        .filter(|(_, _, shell)| shell.torpedo || matches!(shell.payload, Payload::Mine { .. }))
+        .filter(|(_, _, shell)| super::shells::interceptable(shell.torpedo, &shell.payload))
         .map(|(entity, transform, shell)| (AimTarget { entity, position: transform.translation, velocity: shell.vel }, shell.side))
         .collect();
     // 'NIS Toggle NIS mode Gun Accuracy': scripted broadsides fly true.
@@ -480,9 +480,10 @@ pub(super) fn fire(
     let mut walk = shooters.iter_many_mut(&order);
     while let Some(item) = walk.fetch_next() {
         let Ok((me, tf, ship, mut states, health, mission, primary, pilot, posts, scan, abandoned)) = item else { continue };
-        // A Dummy fires nothing, mines and point defence included (PROVISIONAL). A ship a rule has hidden still fires: the original tests
+        // A Dummy fires nothing, mines and point defence included (PROVISIONAL). The stance is the computer captain's: a command ship its
+        // human took over as a Dummy (mission 9's derelict StarHammer) fires. A ship a rule has hidden still fires: the original tests
         // "hidden" only on a target, never on the shooter (#808).
-        if health.destroyed || abandoned || mission.is_some_and(|m| m.stance == crate::rules::Stance::Dummy) {
+        if health.destroyed || abandoned || (!primary && mission.is_some_and(|m| m.stance == crate::rules::Stance::Dummy)) {
             ground.remove(&me);
             continue;
         }
@@ -587,7 +588,7 @@ pub(super) fn fire(
             watch.rock
         };
         let line_blocked = rock_busy.is_none() && !primary && ship_target.is_some_and(|t| blocked(&t));
-        let is_mine = |gun: &str| matches!(lib.bullets[&lib.guns[gun].bullet].payload, Payload::Mine { .. });
+        let is_mine = |gun: &str| lib.bullets[&lib.guns[gun].bullet].payload.mine.is_some();
         let laying = states.0.iter().any(|s| is_mine(&s.gun)) && {
             let hostile = contacts.iter().any(|c| table.hostile(c.party, us) && c.visible && !hidden(c));
             let nearest = seen.iter().filter(|c| table.hostile(c.party, us) && c.visible).map(|c| c.aim_point.distance(tf.translation)).fold(f32::MAX, f32::min);
@@ -641,6 +642,8 @@ pub(super) fn fire(
                 state.request.clear();
             }
             let gun_target = match (primary && is_indirect(&lib, &state.gun), pending) {
+                // Not retail: a computer captain never fires a repair gun (#257); only a human's command ship does.
+                _ if !primary && fires_repair(&lib, &state.gun) => None,
                 // Mine guns never aim: while the ship lays mines they drop them along the mount's rest direction.
                 _ if is_mine(&state.gun) => laying.then(|| AimTarget {
                     entity: Entity::PLACEHOLDER,
@@ -695,7 +698,7 @@ pub(super) fn fire(
                         shot_fired |= on_shot;
                         state.request.fired();
                         let target = gun_target.map(|t| t.entity).filter(|e| *e != Entity::PLACEHOLDER);
-                        fired.write(Fired { shooter: me, target, bullet: gun.bullet.clone(), torpedo: gun.bullet_torpedo, mine: gun.bullet_family.is_mine() });
+                        fired.write(Fired { shooter: me, target, bullet: gun.bullet.clone(), torpedo: gun.bullet_torpedo, mine: gun.bullet_mine });
                         if let Some((n, vol, max)) = &gun.sound {
                             sfx.write(Sfx { name: n.clone(), at: Some(origin), vol: *vol, max: *max });
                         }
@@ -756,7 +759,7 @@ pub(super) fn fire(
                 state.rock_ask = false;
                 if !gun.point_defense {
                     let target = gun_target.map(|t| t.entity).filter(|e| *e != Entity::PLACEHOLDER);
-                    fired.write(Fired { shooter: me, target, bullet: gun.bullet.clone(), torpedo: gun.bullet_torpedo, mine: gun.bullet_family.is_mine() });
+                    fired.write(Fired { shooter: me, target, bullet: gun.bullet.clone(), torpedo: gun.bullet_torpedo, mine: gun.bullet_mine });
                 }
                 // Decoded: the gunner shortens only a torpedo launcher's wait (all other guns reload at their authored time).
                 let cut = if gun.torpedo_launcher { gunner_reload_cut(posts, &lib, class, mount.bank) } else { 0.0 };
@@ -786,6 +789,7 @@ pub(super) fn fire(
                         harmless: mission.is_some_and(|ms| ms.warning_shots),
                         ricochet: band(gun, distance, gun.ricochet),
                         ours: table.friendly(ship.side),
+                        bank: Some(mount.bank),
                     };
                     launch_shell(
                         &mut commands,
@@ -887,6 +891,8 @@ pub(super) struct Launch {
     pub(super) ricochet: f32,
     /// Fired from the local player's side of the alliance table (`alliance::Viewer`): drawn as friendly shells. Presentation only.
     pub(super) ours: bool,
+    /// The firing ship's bank: a shell the player may set off early carries it (`fuse::Fuse`); None for an island's.
+    pub(super) bank: Option<usize>,
 }
 
 /// A muzzle's world pose from the simulation's own transforms: the gun parts' local poses up to the ship or base (`root`, its pose this
@@ -937,7 +943,7 @@ pub(super) fn launch_shell(
     let mat = if shot.ours { look.shell.clone() } else { look.enemy_shell.clone() };
     let vel = shot.vel.unwrap_or_else(|| launch_velocity(dir, g.muzzle, g.bullet_torpedo));
     let stf = Transform::from_translation(from).looking_to(vel, Vec3::Y);
-    let mine = matches!(b.payload, Payload::Mine { .. });
+    let mine = b.payload.mine.is_some();
     let shell = commands
         .spawn((
             Shell {
@@ -960,12 +966,16 @@ pub(super) fn launch_shell(
                 harmless: shot.harmless,
                 ricochet: shot.ricochet,
                 mine_scan: Default::default(),
+                split: 0,
             },
             Transient,
             crate::Joining,
             stf,
         ))
         .id();
+    if let Some(bank) = shot.bank.filter(|_| b.manual()) {
+        commands.entity(shell).insert(super::Fuse::new(bank));
+    }
     if let Some((name, vol, max)) = &b.travel_snd {
         commands.entity(shell).insert(crate::audio::Travel { name: name.clone(), vol: *vol, max: *max });
     }

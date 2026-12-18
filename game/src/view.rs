@@ -200,12 +200,21 @@ pub fn project(camera: &Camera, gt: &GlobalTransform, world: Vec3) -> Option<Vec
 }
 
 /// An armed indirect bank takes this click as its shot target (a click with no ground point under it keeps the bank armed).
-fn armed_shot(c: &Controlled, ray: Ray3d, armed: &mut combat::ArmedBank, lob: &combat::LobAim, sfx: &mut MessageWriter<audio::Sfx>, orders: &mut Orders) -> bool {
+fn armed_shot(
+    c: &Controlled,
+    ray: Ray3d,
+    armed: &mut combat::ArmedBank,
+    (lob, lib): (&combat::LobAim, &Library),
+    sfx: &mut MessageWriter<audio::Sfx>,
+    orders: &mut Orders,
+) -> bool {
     let (true, Some(bank), Some(point)) = (c.direct, armed.0, ray_on_sea(ray)) else { return false };
     armed.0 = None;
     orders.send(Kind::Lob { ship: c.actor, shot: Some((bank, point)) });
-    // Retail plays a sound only for gravity charges (PROVISIONAL: star/nova silent as decoded, unconfirmed in play)
-    if let Some(a) = lob.0.filter(|a| a.kind == crate::combat::LobKind::GravCharge) {
+    // Retail plays a sound only for gravity charges, a gun whose bullet is a gravity well (PROVISIONAL: star/nova silent as decoded,
+    // unconfirmed in play)
+    let grav = |a: &&combat::LobAimed| lib.guns.get(&a.gun).and_then(|g| lib.bullets.get(&g.bullet)).is_some_and(|b| b.payload.grav.is_some());
+    if let Some(a) = lob.0.as_ref().filter(grav) {
         sfx.write(audio::Sfx::ui(if a.solution { "HUD_LobWeapon_Accept" } else { "HUD_LobWeapon_Reject" }));
     }
     true
@@ -344,7 +353,7 @@ pub fn input(
             {
                 hover.0 = Some(p);
             }
-            if clicking && !armed_shot(&c, ray, &mut armed, &lob, &mut sfx, &mut orders) && !select_own(ray, &scene, &mut pointer.fleets, &mut orbit) {
+            if clicking && !armed_shot(&c, ray, &mut armed, (&lob, &lib), &mut sfx, &mut orders) && !select_own(ray, &scene, &mut pointer.fleets, &mut orbit) {
                 left_click(&c, ray, &scene, &mut pointer, &docks, &mut orders);
             }
         }

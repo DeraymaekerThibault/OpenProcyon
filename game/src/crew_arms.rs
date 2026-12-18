@@ -9,7 +9,7 @@ use crate::{campaign::CampaignPoints, combat::Library};
 mod fitting;
 mod posts;
 mod view;
-pub use fitting::{COMMAND_CREW, CrewArms, DEFAULT_CREWMAN, Outfit, bank_compatible, bank_cost, fitting_delta, is_command_crew};
+pub use fitting::{COMMAND_CREW, CrewArms, DEFAULT_CREWMAN, Outfit, bank_compatible, bank_cost, fitting_delta, is_command_crew, swaps_for};
 use fitting::{Carry, apply, bank_delta, banks_for, campaign_records, fit_guns, fit_message, ship_key, signed, upgrade};
 pub use posts::{CrewPosts, ability, auto_post, best_post, crew_points, generic_posts, leadership_bonus, portrait, post_skill_name, skill_factor, sort_for_post, species};
 use posts::{member, name, place_crew, recruit, spend, unpost};

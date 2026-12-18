@@ -6,6 +6,7 @@ mod outcome;
 mod script;
 pub mod setup;
 mod spawn;
+pub mod try_weapon;
 
 pub use lighting::{Lighting, MapLighting, apply_lighting, lighting_of};
 #[cfg(test)]
@@ -13,7 +14,7 @@ use outcome::end_line_id;
 pub use outcome::{END_LINE_SECS, EndLine, EndMessage, EndSummary, Outcome, RULE_PASS_SECS, RulePass, decide, force_outcome, outcome, start_undecided};
 pub use script::{scripted_kills, scripted_steps};
 pub use spawn::{
-    ClassKind, Namer, PlayerColor, SceneryKind, battle_alliances, faction, game_rotation, game_to_bevy, load_scenery, load_scenery_in, may_be_armed, scenery_kind,
+    ClassKind, Namer, PlayerColor, SceneryKind, battle_alliances, faction, game_rotation, game_to_bevy, load_scenery, load_scenery_in, map_sky, may_be_armed, scenery_kind,
     scenery_transform, spawn_scenario, spawn_ship, takes_owner,
 };
 #[cfg(test)]
@@ -403,6 +404,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<NextMission>()
         .init_resource::<MapLighting>()
         .add_systems(Update, apply_lighting.run_if(resource_changed::<MapLighting>))
+        .add_systems(Update, try_weapon::open_fire.in_set(crate::battle::BattleActive))
         .add_systems(OnEnter(menu::Screen::Battle), enter_battle)
         .add_systems(OnExit(menu::Screen::Battle), (reset_fleets, despawn_battle).chain());
 }
