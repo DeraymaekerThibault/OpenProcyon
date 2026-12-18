@@ -293,7 +293,7 @@ pub struct VolumeUniform {
     /// Not retail: x filament width, y filament flicker, z 1 when `filament` replaces the warm tint of the dense gas, w 1 when the
     /// seam uses these knobs instead of the old width and scale literals.
     pub seam: Vec4,
-    /// Not retail: rgb the filament colour when `seam.z` is set. It colours the seam only. The gas stays `low`, `high` and `alt`.
+    /// Not retail: rgb the filament colour when `seam.z` is set. Added on the seam core only. The gas stays `low`, `high` and `alt`.
     pub filament: Vec4,
 }
 

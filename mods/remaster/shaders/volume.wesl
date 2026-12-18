@@ -134,10 +134,11 @@ fn sample(q: vec3<f32>, clock: f32) -> vec4<f32> {
             }
             if vol.storm.y > 0.0 {
                 fil = pow(max(1.0 - abs(n2 - 0.5) * vol.seam.x, 0.0), 3.0) * smoothstep(0.3, 0.6, n);
-                // a few times a second, each patch on its own phase, and only ever a share of the seam
+                // Not retail: each coarse patch of the baked noise has its own phase, so the seam breathes in place.
+                // A phase that is linear in position is a set of bars, and the clock then rolls them down the cloud.
                 if vol.seam.y > 0.0 {
-                    let phase = dot(q, vec3<f32>(12.9898, 78.233, 45.164));
-                    let pulse = 0.5 + 0.5 * sin(frame.clock.y * 25.0 + phase);
+                    let phase = bake(q * 0.8 + vec3<f32>(4.2, 1.7, 8.1)).g;
+                    let pulse = 0.5 + 0.5 * sin(frame.clock.y * 4.0 + phase * 6.2831853);
                     fil = fil * (1.0 + vol.seam.y * (pulse * 2.0 - 1.0));
                 }
             }
@@ -284,17 +285,14 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
                 let offset = (from_start - ab * along) / reach;
                 emitted += flash * exp(-dot(offset, offset) * 2.5) * vec3<f32>(0.7, 0.85, 1.0);
             }
-            // hot plasma burning along the edges of the billows. The gas itself stays color_low / color_high / color_alt.
-            // Not retail: a set filament colour replaces that warm tint only in proportion to the seam mask, and only on this
-            // term. The tails of the seam stay hot, so a pale colour cannot wash the cloud; the core of the seam takes the colour.
-            let seam = max(g.y, 0.0);
+            // hot plasma along the edges of the billows: the same term as before, so the gas keeps its warm colour.
+            emitted += vol.high.rgb * vec3<f32>(1.3, 1.0, 0.7) * vol.storm.y * g.y * edge;
+            // Not retail: a set filament colour is added on the core of that seam only. It does not replace the warm plasma
+            // or color_low / color_high / color_alt.
             if vol.seam.z > 0.0 {
-                let warm = vol.high.rgb * vec3<f32>(1.3, 1.0, 0.7);
-                let core = clamp(seam, 0.0, 1.0);
-                let seam_rgb = mix(warm, vol.filament.rgb, core * core);
-                emitted += seam_rgb * vol.storm.y * seam * edge;
-            } else {
-                emitted += vol.high.rgb * vec3<f32>(1.3, 1.0, 0.7) * vol.storm.y * g.y * edge;
+                let core = clamp(g.y, 0.0, 1.0);
+                let sharp = core * core * core * core;
+                emitted += vol.filament.rgb * vol.storm.y * sharp * edge * 0.55;
             }
             // lightning flickering deep inside: patches that light up and die out a few times a second
             if vol.storm.z > 0.0 {
