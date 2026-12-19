@@ -430,8 +430,8 @@ fn an_order_with_a_point_no_machine_takes_is_neither_sent_nor_scheduled() {
 #[test]
 fn a_player_who_leaves_a_decided_battle_brings_no_notice() {
     let mut world = World::new();
-    let human = |owner| crate::commands::Player { owner, side: crate::Side::Player, human: true };
-    let list = [(PlayerId(0), human(crate::names::Owner::default())), (PlayerId(1), human(crate::names::Owner::default()))].into();
+    let human = |side| crate::commands::Player { side, human: true };
+    let list = [(PlayerId(0), human(crate::Side::Player)), (PlayerId(1), human(crate::Side(1)))].into();
     world.insert_resource(Players { list, local: PlayerId(0), ..Default::default() });
     world.insert_resource(crate::scenario::Outcome::Defeat);
     hand_to_computer(&mut world, 10, PlayerId(1), "Bob");

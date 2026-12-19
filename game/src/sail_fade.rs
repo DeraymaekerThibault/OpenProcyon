@@ -22,7 +22,6 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ColorWrites, RenderPipelineDescriptor, SpecializedMeshPipelineError};
 use bevy::shader::ShaderRef;
 
-use crate::campaign::MissionShip;
 use crate::combat::Library;
 use crate::commands::Players;
 use crate::data::Class;
@@ -116,14 +115,13 @@ fn depth_material(sail: &StandardMaterial) -> SailDepthMaterial {
     SailDepthMaterial { base, extension: SailDepth {} }
 }
 
-/// Whether a ship belongs to the player this machine plays: its mission or fleet owner matches the local player's, or (a world
-/// without a players table) it is the `PlayerShip` or a member of the local fleet. Allies and enemies are never ours.
-fn locally_owned(member: Option<&FleetMember>, mission: Option<&MissionShip>, ours: bool, players: Option<&Players>, fleets: Option<&crate::ship::Fleets>) -> bool {
-    let owner = mission.map(|m| m.owner.clone()).or_else(|| member.map(|m| m.0.clone()));
+/// Whether a ship of owner `side` belongs to the player this machine plays: the local player's side, or (a world without a players
+/// table) it is the `PlayerShip` or a member of the local fleet. Allies and enemies are never ours.
+fn locally_owned(member: Option<&FleetMember>, side: crate::Side, ours: bool, players: Option<&Players>, fleets: Option<&crate::ship::Fleets>) -> bool {
     if let Some(p) = players.filter(|p| !p.list.is_empty()) {
-        return owner.map_or(ours, |o| p.list.get(&p.local).is_some_and(|local| local.owner == o));
+        return p.list.get(&p.local).is_some_and(|local| local.side == side);
     }
-    ours || owner.is_some_and(|o| fleets.is_some_and(|f| f.local == o))
+    ours || (member.is_some() && fleets.is_some_and(|f| f.local == side))
 }
 
 /// `SailOpacity` goes on the ship the camera follows (the orbit's focus, else the player's ship) only when that ship belongs to the
@@ -134,15 +132,15 @@ fn focus_opacity(
     lib: Option<Res<Library>>,
     orbit: Option<Res<Orbit>>,
     cam: Option<Single<&GlobalTransform, (With<Camera3d>, With<MainCamera>)>>,
-    ships: Query<(Entity, &Ship, &GlobalTransform, Option<&SailOpacity>, Option<&FleetMember>, Option<&MissionShip>, Has<PlayerShip>)>,
+    ships: Query<(Entity, &Ship, &GlobalTransform, Option<&SailOpacity>, Option<&FleetMember>, Has<PlayerShip>)>,
     player: Query<Entity, With<PlayerShip>>,
     (players, fleets): (Option<Res<Players>>, Option<Res<crate::ship::Fleets>>),
 ) {
     let (Some(lib), Some(cam)) = (lib, cam) else { return };
     let focus = orbit.as_deref().and_then(|o| o.focus).filter(|e| ships.contains(*e)).or_else(|| player.iter().next());
     let eye = cam.translation();
-    for (e, ship, tf, shown, member, mission, ours) in &ships {
-        let want = focus.filter(|f| *f == e && locally_owned(member, mission, ours, players.as_deref(), fleets.as_deref())).and_then(|_| {
+    for (e, ship, tf, shown, member, ours) in &ships {
+        let want = focus.filter(|f| *f == e && locally_owned(member, ship.side, ours, players.as_deref(), fleets.as_deref())).and_then(|_| {
             let class = lib.classes.get(ship.class)?;
             let o = (opacity(eye.distance(tf.transform_point(class.sphere.0)), pick_distance(class)) * 100.0).round() / 100.0;
             (o < 1.0).then_some(SailOpacity(o))
@@ -222,21 +220,17 @@ mod tests {
     #[test]
     fn a_focused_ship_is_ours_only_when_the_local_player_owns_it() {
         use crate::commands::{Player, PlayerId, Players};
-        let navy = FleetMember("Navy".into(), 0);
-        let ally = FleetMember("Ally".into(), 0);
+        let member = FleetMember(0);
+        let (navy, ally) = (crate::Side::Player, crate::Side(1));
         let players = Players {
-            list: [
-                (PlayerId(0), Player { owner: "Navy".into(), side: crate::Side::Player, human: true }),
-                (PlayerId(1), Player { owner: "Ally".into(), side: crate::Side(1), human: false }),
-            ]
-            .into(),
+            list: [(PlayerId(0), Player { side: navy, human: true }), (PlayerId(1), Player { side: ally, human: false })].into(),
             local: PlayerId(0),
             ..Default::default()
         };
-        assert!(locally_owned(Some(&navy), None, true, Some(&players), None), "our command ship");
-        assert!(locally_owned(Some(&navy), None, false, Some(&players), None), "a secondary of our fleet");
-        assert!(!locally_owned(Some(&ally), None, false, Some(&players), None), "an ally");
-        assert!(!locally_owned(None, None, false, Some(&players), None), "a ship with no owner");
+        assert!(locally_owned(Some(&member), navy, true, Some(&players), None), "our command ship");
+        assert!(locally_owned(Some(&member), navy, false, Some(&players), None), "a secondary of our fleet");
+        assert!(!locally_owned(Some(&member), ally, false, Some(&players), None), "an ally");
+        assert!(!locally_owned(None, crate::alliance::NEUTRAL, false, Some(&players), None), "a ship of no player");
     }
 
     #[test]

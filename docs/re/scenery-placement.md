@@ -3,7 +3,8 @@
 ## Status
 
 **Implemented:** retail matrix convention and full scenery orientation; scenery placed by its scene's root node offset (section 2,
-replacing the earlier first-dock height workaround). **Still provisional:** rotations and deeper hierarchy below the root.
+replacing the earlier first-dock height workaround); every scene node posed with its rest rotation under its whole parent chain (#964,
+"Ship models"). **Still provisional:** which point of a point node (dock, gun) the original uses, and a mesh name used twice in a scene.
 
 Evidence comes from the current exporters/runtime, the owner's retail WOT/MSB files read-only, all exported `assets/maps/*/map.json`, and observed behaviour of the original game, described in our own words. No new side-by-side retail comparison was made.
 
@@ -81,7 +82,7 @@ Mission 3's player ship 66 and 25 from it; Mission 5's Waystation Grant player 1
 
 PROVISIONAL: the few bases whose first dock now sits 0.25 to 2.5 off the flight plane (Stockade, Montgomery, PortIvy, Shipyard,
 Pirate 0.1, Regina 0.65) are taken as the original's own placement, not corrected. Docking reaches them from the flight plane.
-Live ships are not placed by this rule (see "Ship models": their root pivots are not applied).
+A live ship is placed by its own transform; its model carries its root's offset instead (see "Ship models").
 
 **Points move with their mesh layer.** Each mesh layer is placed at its scene node's position minus its pivot (the layer offset,
 read and measured for collision, see [collision.md](collision.md)). A dock or gun point stored in that layer's frame moves by the same
@@ -96,18 +97,21 @@ to 20 below the flight plane, out of the 15-unit boarding range of a ship alongs
 scenes only the lighthouse's beam moves (8.6 down, from above the tower's top into the lamp). Flag points on bases and islands are
 not used: only ships fly flags in the remake.
 
-### Why only the root, not every MSB translation?
-
-- `tools/mdb_to_glb.py::convert` already places each scenery layer at its node's position minus its pivot, relative to the root;
-  the root's own offset was the one missing term. Parent rotations below the root and deeper hierarchy are still not applied.
-- Bases and islands take their guns, docks and boarding points from the layer offset of the immediate parent only (PROVISIONAL).
+Since #964 every node is posed under its whole parent chain with its rest rotation (`mdb_to_glb.scene_poses`, "Ship models"), not only
+its immediate layer's offset: a crane arm's sub-layers (Grant, Montgomery, Pirate, Procania, Procyons, Shipyard, the Pirate multiplayer
+bases) now sit on the arm instead of near the base's origin, turned layers (cranes, windmills, the Iron-clad mines' wheels) are drawn
+turned, and their collision boxes turn with them. Norville's windmill is 6.5 lower: its tower layer's offset now carries it. A point
+node (dock, gun, boarding or effect point) sits at its own position in its parent's frame. PROVISIONAL: the node's origin (position
+minus pivot) would put four base docks with a pivot (Depot, Dolinor's two, Pirate Stockade) 1 to 5 units off the flight plane; their
+position puts them on it, and no other point has a pivot except one Navy tow pair. A mesh layer that is the scene's only node (the
+black holes) is the root: it is placed once, by `scene_origin`; it was placed twice before (32.5, 18 and 9 too low).
 
 ## Ship models
 
-When the original builds a model, it places every scene node, mesh layers included, at its position minus its pivot (turned by its
-rest rotation) in its parent's frame, and everything under a layer moves with it. This is the rule animated layers use, applied to every
-node at rest. Read in the original's code (scene construction), checked against one retail frame: a Navy Tug sits wholly above its
-selection compass.
+When the original builds a model, it places every scene node, mesh layers included, at its position minus its pivot turned by its
+rest rotation (yaw about up, then pitch about starboard, then roll about forward) in its parent's frame, and everything under a node
+moves with it (#964). This is the rule animated layers use, applied to every node at rest. Checked against one retail frame: a Navy
+Tug sits wholly above its selection compass.
 
 Ships use it like scenery: the model (`mdb_to_glb --offsets`), its hardpoints, its section hit meshes and its debris pieces are all in
 the model frame, which is the frame of the ship's own data (physics box, bounding sphere, tow and flag points under the root). A
@@ -124,11 +128,57 @@ destroyed section's `...Damage_LayerN` mesh takes the place of the layer it repl
 
 Before, ship models kept each layer in its mesh's own frame and moved the points by the first section's position instead: the Tug's hull
 sat 4.61 below its tow, flag and boarding points and its physics box, so the selection compass cut through it, and the Cutter's whole
-model sat 1.78 above its data. No ship layer has a rest rotation except the Procyon Refueling Station's, whose layers also differ in offset;
-rotations are not applied (PROVISIONAL for that station).
+model sat 1.78 above its data. No ship layer has a rest rotation except the Procyon Refueling Station's four chained layers, which are
+drawn turned since #964; many plain nodes have one (gun mounts mounted upside down or on their side), which only the model's empty
+nodes carry: guns keep their own `yaw` and `rot` in `ship.json`, plus their parents' heading (none on retail ships).
 
-PROVISIONAL: several ships also give the scene's root node a pivot (Weapon Barge z -0.99, Procyon Destroyer z -1.92, Procyon Tender
-z 1.2, Assault Cutters). Whether that moves the drawn ship is not read; it is not applied.
+The scene's root node is posed like any other and sits under the ship's own transform, so the whole drawn ship, its guns, hit meshes,
+engine, wake, flag, tow, dock and boarding points move by the root's position minus its pivot against the ship's own data (physics box,
+bounding sphere), which stays (#964; `mdb_to_glb --with-root`, `export_combat`). 19 ship classes (17 scenes) have a root offset:
+
+| Ship | Root offset (x, y, z) |
+|---|---|
+| Weapon Barge (`Ship_WeaponBarge`, the tutorial's) | (0, 13.62, -1.98) |
+| Navy Legacy | (0, 2.35, -0.815) |
+| Procyon Destroyer (and Fast Turn) | (0, 0, 1.92) |
+| Navy Minelayer | (0, 1.71, 0) |
+| Navy Assault Cutter | (0, -1.425, -0.875) |
+| Procyon Tender | (0, 0, -1.2) |
+| Navy Weapon Barge | (0, 0, 0.99) |
+| Pirate Carrack | (0, 0, -0.82) |
+| Pirate Assault Cutter | (0, -0.795, -0.7) |
+| Pirate Weapon Barge | (0, 0, -0.75) |
+| Procyon Barge | (0, 0, -0.55) |
+| Procyon Sloop | (0, 0, 0.41) |
+| Civilian, Pirate, Procyon Lifeboat | (0, 0, 0.233 / 0.225 / 0.13) |
+| Procyon Dreadnought (and Feather), Cruiser | (0.06, 0, 0), (0.025, 0, 0) |
+
+A debris piece is drawn in its hull's model frame, the hull's root offset included. PROVISIONAL: the piece's own scene root (most have
+one, e.g. the Navy Frigate's pieces z -1.36) is not applied: where the original places a piece's scene against its hull is not read,
+and this keeps the piece where its layer was drawn. A piece shared by hulls with different root offsets (the Navy and Pirate
+Assault Cutters' mast) is written once per hull under a moved root (`models/debris/<piece>_<hull scene>.glb`).
+
+## Mesh colours and translucency
+(Static reading of the original, not yet checked on a running game; #124.) All world meshes share one render setup:
+- **Vertex colours** are used. Each MDB vertex's colour bytes run R, G, B, A (the little-endian u32 is 0xAABBGGRR) and become the
+  vertex's diffuse colour; lighting is on, with ambient, diffuse and specular from the vertex colour and emissive from the material
+  (black in every file). Pixel = texture x lit vertex colour x a per-object tint, colour and alpha alike. 729 of 1395 MDBs have tinted
+  vertices: mostly the `...Damage_LayerN` and wreck meshes, whose dark tint is their burn. Unchecked: the setup also names a
+  hemispherical-lighting shader (two sky colours mixed by the normal) as its first choice; which path runs in practice is not settled.
+- **Material colours** (four RGBA colours per material: diffuse, ambient, specular, emissive) have no visible effect on world meshes,
+  so the grey of the 276 `NULL` materials and the green of the tug and wrecked carrack do not show.
+- **Texture addressing**: after its colours a material record holds the U and V addressing, 0 wrap, 1 mirror, 2 clamp (751 materials
+  clamp, 48 mirror, the rest wrap).
+- **Translucent meshes**: the byte just before the record stream's tag table at the end of an MDB is 1 in 53 files (nebulae, the
+  selection compasses, wreck layers, camp and depot layers). Such a mesh is left out of the opaque pass and drawn after the opaque
+  world, sorted farthest first, alpha blended with depth writes still on. Fading meshes (object alpha below 1) come after that.
+- **Sails** are opaque: mesh alpha = texture alpha x vertex alpha (always 255) x the object's fade, and no sail texture uses DXT1's
+  transparent texel.
+
+Remake (`tools/mdb.py`, `tools/mdb_to_glb.py`): `COLOR_0` (linear RGBA, so the product with the texture equals the original's
+gamma-space multiply) on meshes with a tinted vertex; glTF samplers for clamp and mirror; a translucent mesh's materials with
+see-through texels are blended (its opaque texels look the same with depth writes on, and Bevy's blended pass writes no depth, so
+they stay opaque); the 0.75 sail opacity is gone. Lighting is Bevy's PBR on the textured, vertex-coloured base colour.
 
 ## Validation and remaining acceptance
 

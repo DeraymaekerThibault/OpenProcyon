@@ -220,12 +220,6 @@ impl SkirmishSetup {
                 }
             }
         }
-        // Fleets of a type fly different flags where players pick them (open maps); a historical map opens with every row on flag 0.
-        for (i, s) in sk.slots.iter().enumerate().filter(|_| open) {
-            if s.kind.live() && sk.flag_taken(i, s.race, s.flag) {
-                return Err(format!("lobby setup row {i}: another fleet of its type flies flag {}", s.flag));
-            }
-        }
         sk.map = None;
         Ok(())
     }
@@ -393,5 +387,27 @@ mod tests {
             let err = setup.apply(&mut crate::menu::tests::skirmish("border_dispute"), &lib).unwrap_err();
             assert!(err.contains(needle), "{needle}: {err}");
         }
+    }
+
+    /// #882: on Border Dispute a computer on team 2 (row 1) and a joiner seated on the second Navy row (row 2) make rows the host's
+    /// lobby screen takes, both Navy fleets on flag 0, so the host's merge keeps the joiner and sends no stale row back.
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn the_host_screen_keeps_a_joiner_seated_past_a_computer() {
+        use crate::commands::net::lobby::{Lobby, lobby_rows_over};
+        let lib = Library::load(crate::assets_dir());
+        let mut sk = crate::menu::tests::skirmish("border_dispute");
+        sk.load_map();
+        sk.slots[1].kind = Kind::Computer;
+        let last = SkirmishSetup::capture(&sk, &lib).unwrap();
+        let mut lobby = Lobby::new(last.clone(), "Host");
+        let row = lobby.free_row(0).expect("an Open row past the computer");
+        assert_eq!(row, 2);
+        lobby.seat(row, 1, "SYPIAC");
+        let merged = lobby_rows_over(&SkirmishSetup::capture(&sk, &lib).unwrap(), &last, &lobby.setup).expect("the lobby changed a row");
+        merged.set(&mut sk, &lib).expect("the screen takes the joiner's row");
+        assert_eq!((sk.slots[1].kind, sk.slots[2].kind), (Kind::Computer, Kind::Human));
+        assert_eq!((sk.slots[0].flag, sk.slots[2].flag), (0, 0), "two Navy fleets on one flag");
+        assert_eq!(SkirmishSetup::capture(&sk, &lib).unwrap().slots, lobby.setup.slots, "nothing stale goes back to the lobby");
     }
 }

@@ -32,10 +32,11 @@ point of the section nearest its centre (see "Gun tower aim point").
 - Band by distance: <= EffectiveRange -> Effective deviation, <= LongRange -> Long, else Maximum.
 - Half of it, times an accuracy factor that depends on what the gun sits on. **Every ship, computer or not, uses its crew**:
   1 - 0.8 x the gunnery of the gunner in the gun's own bank slot, after the ship's leadership bonuses (+0.1 / +0.05, drawn once
-  per ship from the captain's and first mate's Leadership, [crew.md](crew.md)) and clamped to [0, 1]. A slot nobody holds is a
-  rating-1 hand (0.1, so a factor of 0.92 before bonuses). The flat 0.5 belongs to objects that are neither ships, bases nor dragons;
-  a base reads a per-base value (the mission's gunnery level for its guns, `IslandGunnery`), a dragon's breath 0.8 (the remake gives
-  dragon breath no spread yet). NIS mode uses 0.1 (the deviation is scaled, not removed). A ship a mission rule puts in warning-shot mode fires with no deviation at all; this is tested before the NIS factor, so it wins in a cinematic too.
+  per ship from the captain's and first mate's Leadership, [crew.md](crew.md)) and clamped to [0, 1]. A slot nobody holds is manned
+  by the captain / first-mate stand-in, and a ship with no crew at all has gunnery 0 (a factor of 1 before bonuses; #939). PROVISIONAL
+  in the remake: a stand-in gains the leadership bonus like a gunner. The flat 0.5 belongs to objects that are neither ships, bases nor dragons;
+  a base reads a per-base value (its `Setup Island` gunnery level: Green 0.7, Average 0.4, Elite 0.1, else 1; 0 with no setup action; `IslandGunnery`, docs/re/volcanoes.md), a dragon's breath 0.8 (docs/re/dragons.md
+  "Breath"). NIS mode uses 0.1 (the deviation is scaled, not removed). A ship a mission rule puts in warning-shot mode fires with no deviation at all; this is tested before the NIS factor, so it wins in a cinematic too.
 - The final angle is uniform in [-a, +a].
 - Remake: the cinematic factor is 0.1. The gun's `CalculateAccuracyDeviationDuringBurst` flag (set on a few retail guns) makes the angle be
   drawn for every shot instead of once per burst (`GunDef::dev_per_shot`; the exporter writes the flag, so re-import assets).
@@ -52,9 +53,9 @@ cruiser: one shot of a two-muzzle gun counted two shells launched, one shot of a
 muzzle per shot, alternating them (OpenProcyon #469). Not yet checked: the sound per muzzle, and the deviation turn per shell.
 
 ## In the remake (`combat/`)
-Lead and deviation follow the above. Ships use the crew rule above: named crew (skirmish, campaign outfit) or, for a placed ship no
-human player owns, its level's generic crew of its hull's faction in every slot (3 / 6 / 8 of 10; #719); a human player's ship with no
-crew record at all keeps the campaign roster's best gunner (in a campaign) or a rating-1 hand. PROVISIONAL: the two rotation axes
+Lead and deviation follow the above. Ships use the crew rule above, from each ship's crew and arms record (`crew_arms::CrewArms`):
+named crew (lobby, campaign outfit) or, for a placed ship a computer plays, its level's generic crew of its hull's faction in every slot
+(3 / 6 / 8 of 10; #719). No roster-wide or per-mode fallback (#939). PROVISIONAL: the two rotation axes
 taken as world up and the muzzle's right. No shell inherits the shooter's velocity (measured, see below), so the lead uses
 the target's velocity alone.
 Measured in an earlier scripted skirmish: hit rate 4% before, 60% after (not remeasured after the changes below).
@@ -93,8 +94,8 @@ ballistic arc and attributed to the ship it started from.
 - **Only torpedo launchers** (the gun flag `Is TorpedoLauncher Gun`; in retail data only `Gun_Torpedo`, TimeBetweenBursts 35) have their wait
   shortened by crew (unchecked against play): wait = max(0, TimeBetweenBursts - 10 x the raw Gunnery (0..1) of the gunner at the
   gun's bank), with no leadership bonus, no difficulty term and no human/computer distinction (a computer torpedo ship uses its own generic
-  crew's gunnery; #719). Remake: the same on every ship, from its posts, else its generic crew, else the campaign roster's best gunner for
-the human's ships; a bank with no gunner, or a ship with no crew at all, waits the full time. Every other gun (cannons, carronades, Gattlings, lancers,
+  crew's gunnery; #719). Remake: the same on every ship, from its posts (its crew and arms record); an empty
+gunner slot takes the captain / first-mate stand-in, and a ship with no crew at all waits the full time (#939). Every other gun (cannons, carronades, Gattlings, lancers,
   mortars, mines, point defence) reloads at its authored TimeBetweenBursts whoever mans it. The in-burst spacing never changes. The wait is
   compared against the current skill at every readiness check, so a crew change takes effect at once (remake: latched when the burst starts).
 - Earlier measurement (Navy Man-O-War, nine gunners of 7-9, one gun's hits every 3.5-3.9 s) was read as a cannon crew effect; it more likely
@@ -146,13 +147,15 @@ skirmish, the shell position sampled about 30 times a second.
   constant over the radius) is not ported: its scale to ship motion is unmeasured. The Nova
   pattern is not rolled with the shell's spin; lifeboats are not struck. The remake bursts lob shells at their aim point's height,
   not at the flight plane.
-- **Gravity charge well** (unchecked against play): for 17 s after it lands (Radius 40) everything within 40 units (flat
-  distance, no friend/foe filter, the shooter's ships included) is pulled straight at the centre with force Magnitude (40000) x
-  4 s² for s < 0.5, 4 (1 - s)² beyond, s = (40 - d) / 40: zero at the centre and at the rim, the full 40000 at d = 20, a quarter of it
-  at 10 and 30. It does no damage. Remake: `combat::lob::GravWell::force`; ships get it through the black hole's pull
-  (`blackhole::pull`: the same force-to-acceleration scale, only ships not under way move, the rest snap and break-free rule),
-  so a resting Cutter is dragged in near the peak and a Man-O-War barely moves. PROVISIONAL: the scale is the black hole's,
-  and that ships under way are unmoved by a well is assumed from it.
+- **Gravity charge well** (unchecked against play): only once the shell has landed, for its Duration (17 s, Radius 40), every
+  other visible ship, rock and torpedo within 40 units (flat distance, height ignored; no friend/foe filter, the shooter's ships
+  included) is pulled along the flat unit vector toward the centre with force Magnitude (40000) x f(s), s = (40 - d) / 40,
+  f = 4 s² for s < 0.5, 4 (1 - s)² from 0.5: zero at the centre and at the rim, the full 40000 at d = 20, a quarter of it at 10
+  and 30. Mines, ordinary shells and dragons are not touched. It does no damage. The force goes through the field routine
+  (docs/re/effects.md "Black holes": horizontal part, response g over mass, the separate field velocity with its 0.1 snap):
+  ships the hull term, rocks 0.1, torpedoes 0.6. Each tick a cloakable crewed ship inside is also ordered to decloak (two
+  helm-state flags the original sets in the ship's AI record are never read and are not built). Remake: `combat::lob::GravWell`
+  (`force`), applied by `field::forces`.
 
 - **Star mortar impact glow** (`StarMortar_Heavy_Impact`): both particle systems start at rest within 1.5-4 units of the centre;
   the attractor (effects.md: constant acceleration along the unit direction) goes from +5 to -20 / -27 over 0.5 s, so they then
@@ -285,24 +288,46 @@ the player nor the gun's own aim decides when they fire. Every ship's saved AI b
 time of 10 s and a no-laying time of 20 s (retail saves: `LAYMINESMAXTIME` 10, `DONOTLAYMINESMAXTIME` 20, `LAYINGMINES`).
 - The routine only runs for a ship that carries a mine gun, and only while at least one hostile ship exists.
 - A laying spell lasts 10 s. During it every mine gun fires whenever it has reloaded (Gun_StarMine_Med: one mine per 10 s), the
-  mine leaving along the mount's rest direction at MuzzleSpeed and drifting.
+  mine dropped at the mount. The gun's MuzzleSpeed is stored on the mine's physics, but the mine's own step never reads it, so a
+  laid mine sits where it was dropped until its first think finds a target (see "Mine think and homing").
 - A new spell starts when the ship moves faster than 1 unit/s and 20 s have passed since the last spell ended (or since the
   ship appeared), or at once whenever the nearest enemy in sight is closer than 50 units. PROVISIONAL: the 1 unit/s and
   50-unit thresholds, and that the human player's minelayers run it too, are not yet observed in play.
 - Remake: `combat::gunnery::MineLaying`; mine guns never aim at a target.
 
-### Mine target pick
-Unchecked against play (the 5 s constant read from its data; not yet measured in play): a mine does not look for a target every
-frame. It picks the nearest hostile ship in sight only every 5 s, the first time 5 s after it was laid, keeps chasing that ship in
-between while it is alive and not cloaked, and coasts to rest when it has none. A ship that sails into sight is therefore noticed
-up to 5 s late, and one that leaves sight is still chased until the next pick.
+### Mine think and homing
+- **Cadence.** A mine thinks every 16 ticks (0.528 s; tick 0.033 s), on the same clock as a captain (`ship::ThinkClock`), its start
+  staggered by the world's count of mines of its class x 0.05 s (count mod 10). Inside a tick its physics (the drift below) runs
+  before its think. PROVISIONAL: whether the class count is 0 for the first mine is not read.
+- **Pick.** At a think, if more than 5.0 s passed since the last pick (the clock starts when the mine is created), it re-picks: the
+  nearest ship that passes the hostile-relation filter and the visibility filter (a fully cloaked ship unknown to the mine's owner is
+  dropped), by plain 3-D centre distance, kept only if that distance is at most the mine's sight (50 for the star mine; no target
+  radius added). Otherwise the stored target is kept untouched, whatever its state; a target that is gone is cleared (a sunk or hidden ship is homed on until then, though never hit). So a ship that
+  sails into sight is noticed up to about 5.3 s late, and one that leaves sight is still chased until the next pick.
+- **Homing.** With a target, at every think (not only at a pick), unless the target is a cloakable hull at cloak level exactly 1.0
+  (then the rest of the think is skipped: no turn, no speed, no height change): the direction is the target point (a ship's torpedo
+  homing point) minus the mine's position; the mine turns to look along it in 3-D and its speed is set (not added) to the mine's
+  speed constant (20 for the star mine). Then, with dz the vertical part of that direction, if |dz| >= 0.05 its height moves by
+  min(|dz|, 0.03) toward the target (at most about 0.06 per second).
+- **Drift.** Every tick: position += speed x forward x 0.033 along the mine's facing, then speed x= 0.9; under 0.001 it becomes 0.
+  One think thus carries a mine 0.66 x (1 - 0.9^16) / 0.1 = about 5.4 units in 16 ticks along the 3-D line to the target (6.5 after
+  40 ticks without another think, at most 6.6). A mine with no target never moves under its own power.
+- **No fields.** Wind and storm forces do not push mines (the nebula wind acts on crewed ships only), and the current, well and
+  black-hole pulls exclude mines.
+- **Owner's cap.** Creating a mine removes its owner's oldest mine once the owner has more than 100 (map-placed mines count for
+  their owner). It is one removal per creation: an owner handed more than 100 placed mines loses one per new mine.
+- Remake: `combat::minefield` (`drift` in the shell step, `enlist` for the clock and the cap, `think` after the shell step); the owner
+  is the mine's side. PROVISIONAL: wrecks and ships a mission rule hides are left out of the pick (the visibility filter is only read
+  for the cloak).
 
 ### Placed minefields
 Border Dispute (186 mines) and Red Rover (135) place `Bullet_StarMine_Med` world objects in the map. The script's `Set Group/Unit Owner` hands each
-field (a group of object ids) to a player; the mines then fight for that player's side with the same homing as a laid mine (sight 50,
-speed 20) and rest where they were put. Until given an owner a mine is hostile to every ship. Remake: `combat::minefield`
+field (a group of object ids) to a player; the mines then fight for that player's side with the same think and homing as a laid mine
+(sight 50, speed 20) and, like a laid mine, rest where they were put until a think finds a target. They count toward their owner's
+100-mine cap, one oldest removed per new mine once over it. Until given an owner a mine belongs to no player: allied with every ship
+(it damages none) and in no owner's cap. Remake: `combat::minefield`
 (`maps/<id>/map.json` `mines`). The mine's mesh is the scene's first mesh element (`StarmineV2_Layer1`), now exported so mines are visible.
-PROVISIONAL: whether an unowned mine really is hostile to all (the scripts always assign every field at world start).
+PROVISIONAL: how the original treats a mine with no owner (the scripts always assign every field at world start).
 
 ## Shots and land (unchecked against play, 2026-10-31)
 Every projectile (cannon shells, lob shells, harpoons, nets, torpedoes, mines and lancer bolts alike) has each step of its flight
@@ -321,8 +346,12 @@ share r of its HP: over 0.75 none, 0.5 up to 0.75 Light, 0.25 up to 0.5 Medium, 
 to Heavy), swapped when the state changes, no sight test. A destroyed base section plays each of its destruct effects at once at its
 point (or `ShipExplosion_Medium` at its centre when it has none), one explosion sound, and drops its debris piece. There is no health bar
 or section readout for an enemy (PROVISIONAL: inferred from the absent HUD resources); guns aim at the clicked point, stored in the
-target's frame. Remake: `combat::damage::section_smoke` serves ships and bases; `shells::base_parts_burst`; the 300-unit camera gate is
-not applied. Not decoded: how a click picks a point on a base mesh.
+target's frame. The splinter/rock gate (#964): the upper damage on the struck material must be strictly above 10 (the lower damage does not
+matter); then one draw from the effects generator (the cosmetic one, never the battle generator), below 0.5 passes, then the squared
+camera distance to the hit point must be under 90000. The draw is made before the distance test and is spent even when the hit is out of
+range; no draw when the material or damage does not qualify. The effect sits at the hit point with the shell's orientation, attached to
+the struck object. Remake: `combat::damage::section_smoke` serves ships and bases; `shells::base_parts_burst`; the gate is
+`fx::spawn_section_fx`. Not decoded: how a click picks a point on a base mesh.
 
 ### Gun tower aim point
 Owner playtest of mission 2 (two island guns): most player shells hit the island, not the towers. Cause, measured against the exported
@@ -334,14 +363,25 @@ section's box dropped straight onto its mesh, or the nearest triangle centre whe
 is a sprawling section whose box top centre is air; aimed there, every shell flew over it. The remaining blocked
 bearings are real terrain occlusion, which the original's swept collision also applies. Remake: `combat::hit_test::base_aim_point`.
 
-Ships take the same splinter/rock rule, and a destroyed ship section also bursts into one `ShipExplosion_Medium` at its place. Hull scars
-(decals): every hit that is not a ricochet leaves one unless the target is fully invulnerable, even with no HP lost. The scar is a box
-of edge 0.25 / 0.5 / 1.0 (Small / Medium / Large, the bullet's decal size) on the struck hull. A new scar meets each older one closer than
+Ships take the same splinter/rock rule (a gravity charge bursts on the hull and plays none), and a destroyed ship section also bursts
+into one `ShipExplosion_Medium` at its place. Scars (decals, #964): every shell hit that is not a ricochet on a ship, island or base
+leaves one unless the owner is fully invulnerable (a dying object counts as fully invulnerable from the moment its kill begins), even
+with no HP lost. The scar is a box of edge 0.25 / 0.5 / 1.0 (Small / Medium / Large, the bullet's decal size) on the struck surface. Art
+buckets are per surface (cloth; wood and reinforced; iron; stone; dragon) and size, every surface has all three sizes; the texture is
+picked uniformly from the bucket with one draw from the effects generator, the only random draw a scar makes. The rules' 'Damage
+Group/Unit by X percent' taking fraction f also leaves 20 f to 40 f scars (rounded up, the count drawn uniformly) on each section,
+each of random size at a random triangle of the section's mesh. A new scar meets each older one closer than
 the sum of their radii (the same edges): overlap % = (R^2 - d^2) / R^2 x 100, R the radius sum. The older scar is merged away if its class
 is smaller or the overlap is under T[new][old] (new Small 50/20/0, Medium 75/10/0, Large 99/70/0 for old Small/Medium/Large); otherwise
-the new scar is refused. If something was merged and the new class is not larger, the new scar takes the next class up (two nearby small
-hits become a medium). No new scar once a ship carries over 150; scars never fade and go only when merged or with their destroyed
-section's mesh swap. Remake: `decals.rs` (a camera-lit quad instead of a clipped box; the repair clear-out is ours). Damage smoke (decoded, applied): each section's effect is attached at the hull origin, ship-local, and every primitive that
+the new scar is refused and nothing is merged. If something was merged and the new class is not larger, the new scar takes the next
+class up (two nearby small hits become a medium); the crowding test uses the size before growth. No new scar once the owner already
+holds more than 150 (so 151 is possible; per owner, old ones are never replaced). Scars never age; they go only when merged, when a
+swappable section is destroyed (its mesh swap; a section that does not swap keeps its scars, and a killed hull's swappable sections
+lose theirs when its break-up takes every section down), when a repair sets a section whole (a dock refit or a script heal touches
+every section, destroyed or not; passive repair one section at a time as it reaches full), and with the object. Remake: `decals.rs`
+(PROVISIONAL: a camera-lit quad facing back along the shell's path instead of the box clipped onto the struck triangles, and a
+scattered scar sits at its triangle's centre, facing out of the section, with a uniformly drawn size, and none is scattered on a
+section already at 0). Damage smoke (decoded, applied): each section's effect is attached at the hull origin, ship-local, and every primitive that
 declares the mesh-vertex variable adds a random vertex of the section's mesh to each spawn position (the invisible source primitive keeps
 10 particles for Light and 2 for the others, re-rolled when the state changes; the smoke follows them; the third primitive is a flame
 spawning at a fresh vertex). Fires (decoded, applied): several per section allowed; they change state only on the 6 s ticks: a fire that is
@@ -374,6 +414,8 @@ When a mission-vital part of an armed base (building, defence ring) drops to 0 h
 Source: unchecked against play unless noted; **[?]** = inferred, not seen in play. Remake: `combat::LobAim`/`lob_solution`, `options_menu::context_cursor`, `view::input`, `classic/world_hud.rs` (PROVISIONAL where marked).
 - **Arming**: a left click on a weapon-bar bank whose first gun is a lob gun arms it for the *primary* ship (no ammo/reload check); the weapon type
   comes from the bank's bullet (gravity charge, nova mortar, star mortar). Another bank's icon fires that bank once (next entry).
+  Remake (#257): a lobbing gun (`Is Lobbing Gun`) or one whose bullet lays mines arms; its cursor and marker are the gun's
+  `lob_cursor` / `lob_marker` keys, by default the art of its bullet's payload (gravity well, Nova, any other blast: star mortar).
 - **Other banks' icons** (remake, #703): a click fires that bank once at the command ship's target (`combat::ManualFire::bank`): each
   of its direct-fire guns holds a fire request that its first shot or the 2 s time-out ends (see the fire request time-out), and the
   rest of a burst follows. It is not a toggle. Sources: the manual's "a bank icon fires only that bank" (hud.md), the reporter's
@@ -405,8 +447,8 @@ Source: unchecked against play unless noted; **[?]** = inferred, not seen in pla
 One shell hit on a section rolls uniformly between the bullet's low and high value for the section's material (after the
 difficulty factor has scaled both) and rounds the roll to a whole number of hit points; a light carronade takes about 17 at Normal.
 Remake: the section roll is rounded to the nearest whole number. PROVISIONAL: the original's rounding mode is not confirmed
-(nearest assumed; exact halves are measure-zero for a continuous roll). The spill to neighbours still reuses the rounded roll
-x 0.4 rather than a fresh rounded roll per level, and base parts and lob blasts still take unrounded rolls.
+(nearest assumed; exact halves are measure-zero for a continuous roll). The spill to each neighbour is a fresh roll on that
+neighbour's material x 0.4 per level, rounded (#950; the rounding PROVISIONAL). Island parts and lob blasts take the same routine (#950).
 
 ## Unchecked against play: shell fuses, crew, requests, torpedoes, mines, rocks and counter-fire (2026-11, not yet measured in play)
 
@@ -465,12 +507,8 @@ cursor section), with no time-out.
   alliance with the mine's owner (own side included, matrix value 3): no damage, the mine stays live and rebounds at 0.6 of its speed
   (the normal ricochet motion). Every other ship is hit. Remake (`combat/shells.rs`): the same test (`boarding::allied_pair`: the owners'
   alliance, else the same side), then the normal ricochet motion; the roll is still drawn. Every other ship is hit.
-- **Mine cap.** When a mine that has an owner object is created, the game reads the world's list of mines (list number 2 of the 13
-  per-category object lists; "mines" for that list is inferred from point defence taking list 2 as its second target kind). If that
-  list then has more than 100 entries, the **first** (oldest) is removed. This is one removal per creation, **world-wide, not per
-  owner**: map-placed minefields (Border Dispute 186, Red Rover 135) are in the same list. Whether the new mine is already in the
-  list at that moment, and whether map-placed mines have an owner object, are not read. UNCHECKED: the earlier wording "an owner
-  keeps at most 100" is wrong on the code. Not built.
+- **Mine cap.** Creating a mine removes its owner's oldest mine once the owner has more than 100; map-placed mines count for their
+  owner (#958, which replaces the earlier reading of one world-wide list). Built: see "Mine think and homing".
 
 ### Computer captains shoot rocks on their course
 Once per second (1.0 s), every ship steered by the computer: take the ship's speed v; candidates are asteroids (not other scenery)
@@ -496,8 +534,10 @@ hostile; do not build until one value from the running original settles which. R
 record gets `launch_point` and `launcher` (`combat/shells.rs`), the routine goes in `combat/gunnery.rs` next to the computer's lob
 aim points.
 
-## Beam guns and the two holds (Not retail, PROVISIONAL)
+## Beam guns and the two holds
 
 The retail game has no beam gun (a mod's gun can have one). A beam obeys the holds the shell guns have: it does not start, and drops a
 charge or beam under way, while its ship is cloaked (unless the gun may fire cloaked) and while a computer captain's line to the target
-has a friendly ship or scenery on it. The original's beam handling is not traced for either hold; it is taken to follow the other guns.
+has a friendly ship or scenery on it. The cloak hold is every gun's whose "can be fired while cloaked" flag is false, so a beam's too:
+held, its turret neither tracks nor fires (docs/re/cloaking.md). PROVISIONAL: the original's beam handling is not traced for the line
+hold; it is taken to follow the other guns.

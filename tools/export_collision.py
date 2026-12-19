@@ -24,7 +24,7 @@ from tools.export_mesh_detail import collision_lods
 from tools.gamefs import ci_file
 from tools.jsonio import write
 from tools.mdb import MdbError, box_tree, parse
-from tools.mdb_to_glb import convert, layer_offsets, scene_files
+from tools.mdb_to_glb import IDENTITY, Pose, convert, layer_offsets, scene_files
 from tools.pack_data import rnd
 from tools.wot import fields, parse_text, properties, records
 
@@ -64,7 +64,8 @@ def definition(text):
 
 
 def triangles(blob):
-    """Read the indexed triangle primitives written by our GLB converter (no node transforms)."""
+    """Read the indexed triangle primitives written by our GLB converter, each mesh node's rotation and translation applied (the
+    converter writes them flat, no node under another)."""
     length, kind = struct.unpack_from("<II", blob, 12)
     assert kind == 0x4E4F534A
     doc = json.loads(blob[20 : 20 + length])
@@ -83,19 +84,22 @@ def triangles(blob):
         ]
 
     out = []
-    # Mesh nodes may carry a translation (the layer offset); without nodes every mesh sits at the origin.
+    # Mesh nodes may carry a rotation and translation (the layer's pose, glTF axes); without nodes every mesh sits at the origin.
     placed = [
-        (n["mesh"], n.get("translation", [0, 0, 0]))
+        (
+            n["mesh"],
+            Pose(
+                tuple(n.get("rotation", IDENTITY.q)),
+                tuple(n.get("translation", IDENTITY.t)),
+            ),
+        )
         for n in doc.get("nodes", [])
         if "mesh" in n
-    ] or [(i, [0, 0, 0]) for i in range(len(doc["meshes"]))]
-    for mesh_index, shift in placed:
+    ] or [(i, IDENTITY) for i in range(len(doc["meshes"]))]
+    for mesh_index, pose in placed:
         for p in doc["meshes"][mesh_index]["primitives"]:
             assert p.get("mode", 4) == 4
-            verts = [
-                tuple(c + d for c, d in zip(v, shift, strict=True))
-                for v in accessor(p["attributes"]["POSITION"])
-            ]
+            verts = [pose.apply(v) for v in accessor(p["attributes"]["POSITION"])]
             indices = [v[0] for v in accessor(p["indices"])]
             out.extend(
                 [
@@ -111,16 +115,17 @@ def bevy(v):
     return [v[0], v[2], -v[1]]
 
 
-def flat_tree(root_node):
-    """The nested tree from `tools.mdb.box_tree` as the flat pre-order node list of the collision data, in remake axes."""
+def flat_tree(root_node, pose=IDENTITY):
+    """The nested tree from `tools.mdb.box_tree` as the flat pre-order node list of the collision data, in remake axes, its boxes
+    turned by the layer's rest rotation (`pose`; the layer's `offset` is its translation)."""
     nodes = []
 
     def add(n):
         i = len(nodes)
         nodes.append(
             {
-                "c": bevy(n["centre"]),
-                "a": [bevy(a) for a in n["axes"]],
+                "c": bevy(pose.turn(n["centre"])),
+                "a": [bevy(pose.turn(a)) for a in n["axes"]],
                 "h": list(n["half"]),
                 "l": n["level"],
                 "k": [],
@@ -149,8 +154,8 @@ def layers(root, scene):
             )
             continue
         if tree:
-            off = shifts.get(f.stem.lower(), (0.0, 0.0, 0.0))
-            out.append({"offset": bevy(off), "nodes": flat_tree(tree)})
+            pose = shifts.get(f.stem.lower(), IDENTITY)
+            out.append({"offset": bevy(pose.t), "nodes": flat_tree(tree, pose)})
     return out
 
 

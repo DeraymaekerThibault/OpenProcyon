@@ -167,7 +167,7 @@ pub struct CourseFrame<'w, 's> {
         ),
     >,
     obstacles: Query<'w, 's, (&'static Obstacle, Option<&'static Visibility>), Without<Ship>>,
-    mission: Option<Res<'w, crate::campaign::Mission>>,
+    mission: Option<Res<'w, crate::rules::BattleScript>>,
     hover: Option<Res<'w, crate::view::MoveHover>>,
 }
 
@@ -234,7 +234,7 @@ pub fn update(
         && let Ok((_, ship, tf, health, docking, interp, _)) = ships.get(command)
     {
         let shown = !docking && !cinematic;
-        let sim = interp.map_or(*tf, |i| i.sim_pose(tf));
+        let sim = crate::interpolate::tick_pose(tf, interp);
         let ship = &if plotted { Ship { waypoints: plot.pending.clone(), order: ship.order.max(crate::EngineOrder::Slow), ..ship.clone() } } else { ship.clone() };
         if !ship.waypoints.is_empty() && shown {
             // Stop drawing where the ship's box would first touch scenery.
@@ -469,7 +469,7 @@ mod tests {
         kept.course(&new_order, far, &class, &health, 0.0);
         assert_ne!(kept.path, before, "another engine order, another prediction");
         assert_eq!(kept.age, 0.0, "a new order shows the line again");
-        let hurt = Health { sections: health.sections.iter().map(|h| h * 0.1).collect(), core: health.core * 0.1, destroyed: false };
+        let hurt = Health { sections: health.sections.iter().map(|h| h * 0.1).collect(), core: health.core * 0.1, destroyed: false, struck: false };
         let slower = crate::ship::max_speed(&new_order, &class, &hurt) != crate::ship::max_speed(&new_order, &class, &health);
         let before = kept.path.clone();
         kept.course(&new_order, far, &class, &hurt, 1.0);

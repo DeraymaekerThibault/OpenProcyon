@@ -52,8 +52,9 @@ pub enum ViewChange {
 pub struct DevView {
     pub hud_hidden: bool,
     pub free_cam: bool,
-    /// Set when the free camera was just switched on: the system takes the camera's place as its start.
-    pub free_fresh: bool,
+    /// The point the camera orbits (Bevy axes): the focus `view::camera` last used, and while the free camera is on, a point of its own
+    /// that it starts from.
+    pub point: Vec3,
     pub shown: BTreeSet<(ShapeKind, Option<String>)>,
 }
 static HUD_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -62,7 +63,7 @@ static FREE_CAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 pub fn hud_hidden() -> bool {
     HUD_HIDDEN.load(std::sync::atomic::Ordering::Relaxed)
 }
-/// `cam free`: the orbit camera leaves the camera alone (`view::camera`).
+/// `cam free`: the orbit camera turns about `DevView::point` instead of a ship (`view::camera`), and zooms out further.
 pub fn free_cam() -> bool {
     FREE_CAM.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -84,7 +85,6 @@ impl DevView {
             }
             ViewChange::Fps(_) => {}
             ViewChange::FreeCam(on) => {
-                self.free_fresh = *on && !self.free_cam;
                 self.free_cam = *on;
                 FREE_CAM.store(*on, std::sync::atomic::Ordering::Relaxed);
             }
@@ -123,15 +123,17 @@ pub struct ShipInfo {
 pub struct Env {
     /// The player's current target.
     pub target: Option<Entity>,
-    /// The mission's id ("mission03"), for `win`.
-    pub mission: String,
     pub ships: Vec<ShipInfo>,
     /// Where `mark` appends (`<user data>/console_marks.txt`).
     pub marks: Option<std::path::PathBuf>,
     /// The first word of the line, for the message of a refused command.
     pub word: String,
-    /// What the battle offers (`Caps`); a campaign mission by default.
+    /// What the battle offers (`Caps`); a battle with a script by default.
     pub caps: super::Caps,
+    /// The human's fleet owner as the battle names it (a skirmish's `player0`, a mission's player group); empty: the script's player.
+    pub player: String,
+    /// The ship classes `spawn` may place (the library's `Ship_` classes but lifeboats); empty: not checked (unit tests).
+    pub ship_classes: Vec<String>,
 }
 
 /// Game units of a Bevy position: x east, y north (mission JSON), z up.
@@ -143,10 +145,9 @@ pub fn marks_path() -> Option<std::path::PathBuf> {
     Some(crate::campaign::user_dir()?.join("console_marks.txt"))
 }
 
-/// 'Goto Next Level' to the mission after `id`: the retail campaign's next one, else an empty world (the plain victory line).
-pub fn win_action(id: &str) -> Value {
-    let world = id.strip_prefix("mission").and_then(|n| n.parse::<u32>().ok()).map_or(String::new(), |n| format!("Mission{:02}.twt", n + 1));
-    json!({"Type": "Goto Next Level", "World": world})
+/// The console's `win`: 'Goto Next Level', which makes the human players the winners (the next mission is the campaign run's).
+pub fn win_action() -> Value {
+    json!({"Type": "Goto Next Level", "World": ""})
 }
 pub fn lose_action() -> Value {
     json!({"Type": "End Game", "Loser - Custom Message String ID": ""})
@@ -187,15 +188,16 @@ impl Script {
             }
             Command::Win | Command::Lose => {
                 let won = matches!(cmd, Command::Win);
-                if env.caps.mission {
-                    if won {
-                        self.console_act(&win_action(&env.mission), w, out);
-                    } else {
-                        self.console_act(&lose_action(), w, out);
+                // One end path (#939 step 8): a battle with a script ends through its rules' actions, as an end rule would, on the
+                // next once-a-second pass; the test arena (no script) is decided at once (`scenario::force_outcome`).
+                if env.caps.rules {
+                    self.console_act(&if won { win_action() } else { lose_action() }, w, out);
+                    if !won {
+                        // 'End Game' alone lets a skirmish's survivors win; the console's `lose` is a defeat on every map.
+                        self.edit_end(|e| e.kind = EndKind::Nobody);
                     }
-                    o.lines.push(if won { "mission won (Goto Next Level)" } else { "mission lost (End Game)" }.into());
+                    o.lines.push(if won { "battle won (Goto Next Level)" } else { "battle lost (End Game)" }.into());
                 } else {
-                    // A skirmish or lobby battle: end it through the path a decided battle takes (`scenario::decide`).
                     o.end_battle = Some(won);
                     o.lines.push(if won { "battle won: ending it as a victory" } else { "battle lost: ending it as a defeat" }.into());
                 }
@@ -279,8 +281,8 @@ impl Script {
                 }
                 CamMode::Player => {
                     o.view.push(ViewChange::FreeCam(false));
-                    // The cutscene camera is the campaign's; a skirmish's orbit camera never left the player.
-                    if env.caps.mission {
+                    // The rules' camera focus goes back to the player's ship (a battle without rules has none to move).
+                    if env.caps.rules {
                         self.console_act(&focus_camera(&flagship(&player)), w, out);
                     }
                     o.lines.push("camera back on the player's ship".into());

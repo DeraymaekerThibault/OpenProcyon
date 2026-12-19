@@ -38,11 +38,6 @@ impl Loading {
     }
 }
 
-/// Run condition: no battle is loading.
-pub fn done(loading: Option<Res<Loading>>) -> bool {
-    loading.is_none()
-}
-
 /// Whether the render world still has pipelines to compile (written there, read here).
 #[derive(Resource, Clone, Default)]
 struct Compiling(Arc<AtomicBool>);

@@ -51,7 +51,7 @@ pub(crate) fn fleet(app: &mut App) -> (Entity, Entity, Entity) {
     let captain = w.spawn((Ship::new(0, Side::Player), crate::ship::FleetPilot::default(), SpawnIndex(1))).id();
     let enemy = w.spawn((Ship::new(0, Side::Enemy), SpawnIndex(2))).id();
     let mut fleets = crate::ship::Fleets::default();
-    fleets.groups.insert(fleets.local.clone(), crate::ship::Fleet { members: vec![me, captain], ..default() });
+    fleets.groups.insert(fleets.local, crate::ship::Fleet { members: vec![me, captain], ..default() });
     w.insert_resource(fleets);
     w.init_resource::<crate::combat::ArmedBank>();
     (me, captain, enemy)
@@ -59,8 +59,8 @@ pub(crate) fn fleet(app: &mut App) -> (Entity, Entity, Entity) {
 
 /// A players table with two humans: a match (#369 phase 3).
 pub(crate) fn a_match() -> Players {
-    let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
-    Players { list: [(PlayerId(0), human("Player", Side::Player)), (PlayerId(1), human("Enemy", Side::Enemy))].into(), local: PlayerId(0), ..Default::default() }
+    let human = |side| Player { side, human: true };
+    Players { list: [(PlayerId(0), human(Side::Player)), (PlayerId(1), human(Side::Enemy))].into(), local: PlayerId(0), ..Default::default() }
 }
 
 /// #369 phase 3 F: in a match no frame is paused, and an order sent while the clock stands still (the loading screen's pause) waits for
@@ -157,13 +157,14 @@ fn move_course_and_cancel_orders_do_what_the_clicks_and_keys_did() {
     frame(&mut app, 40);
     let ship = |app: &App, e| app.world().get::<Ship>(e).unwrap().clone();
     assert_eq!((ship(&app, me).waypoints, ship(&app, me).order), (vec![a, b], EngineOrder::Full));
-    assert_eq!(app.world().get::<crate::ship::FleetPilot>(captain).unwrap().destination, Some(c));
+    assert_eq!(app.world().get::<crate::helm::Order>(captain).unwrap().destination(), Some(c));
     assert!(ship(&app, captain).waypoints.is_empty(), "a captain's move is an order, not the command ship's course");
     for e in [me, captain] {
         assert!(app.world().get::<crate::ship::HoldPosition>(e).is_none(), "a move ends a hold");
     }
-    let cancels: Vec<_> = app.world_mut().resource_mut::<Messages<crate::docking::DockMsg>>().drain().collect();
-    assert_eq!(cancels.iter().filter(|m| matches!(m, crate::docking::DockMsg::CancelShip(_))).count(), 3, "each move ends a dock routine");
+    // Each move is a new order, so a dock, tow or grapple order the ship had ends (its routine ends itself, #288).
+    assert_eq!(app.world().get::<crate::helm::Order>(me), Some(&crate::helm::Order::Course));
+    assert_eq!(app.world().get::<crate::helm::Order>(captain), Some(&crate::helm::Order::Move(c)));
     send(&mut app, Kind::Move { ship: me, to: c, append: false });
     frame(&mut app, 40);
     assert_eq!(ship(&app, me).waypoints, vec![c], "without Shift the course starts again");
@@ -188,7 +189,8 @@ fn move_course_and_cancel_orders_do_what_the_clicks_and_keys_did() {
     assert_eq!(manual_fire(&app, me).shot, None);
     assert_eq!((ship(&app, me).waypoints.len(), ship(&app, me).order), (0, EngineOrder::Full));
     let p = app.world().get::<crate::ship::FleetPilot>(captain).unwrap();
-    assert_eq!((p.destination, p.hold, ship(&app, captain).order), (None, false, EngineOrder::Stop));
+    let to = app.world().get::<crate::helm::Order>(captain).unwrap().destination();
+    assert_eq!((to, p.hold, ship(&app, captain).order), (None, false, EngineOrder::Stop));
     assert_eq!(ordered(&app, captain), None, "the cancel clears the captain's target");
 }
 
@@ -225,9 +227,8 @@ fn stop_hold_and_cloak_do_what_the_menu_did() {
         let w = app.world_mut();
         let mut s = w.get_mut::<Ship>(me).unwrap();
         (s.waypoints, s.order) = (vec![Vec3::X], EngineOrder::Full);
-        let mut p = w.get_mut::<crate::ship::FleetPilot>(captain).unwrap();
-        p.move_to(Vec3::Z);
-        p.hold = true;
+        crate::ship::FleetPilot::move_to(w, captain, Vec3::Z);
+        w.get_mut::<crate::ship::FleetPilot>(captain).unwrap().hold = true;
         w.entity_mut(me).insert(crate::cloak::Cloak::new(false));
     }
     let ship = |app: &App, e| app.world().get::<Ship>(e).unwrap().clone();
@@ -236,16 +237,17 @@ fn stop_hold_and_cloak_do_what_the_menu_did() {
     frame(&mut app, 40);
     assert_eq!((ship(&app, me).waypoints.len(), ship(&app, me).order), (0, EngineOrder::Stop));
     let p = app.world().get::<crate::ship::FleetPilot>(captain).unwrap();
-    assert_eq!((p.destination, p.hold), (None, true), "Stop leaves the formation hold");
+    let to = app.world().get::<crate::helm::Order>(captain).unwrap().destination();
+    assert_eq!((to, p.hold), (None, true), "Stop leaves the formation hold");
     let msgs: Vec<_> = app.world_mut().resource_mut::<Messages<crate::docking::DockMsg>>().drain().collect();
     assert_eq!(msgs.len(), 2, "Stop also ends a dock routine");
     attack(&mut app, captain, enemy);
-    app.world_mut().get_mut::<crate::ship::FleetPilot>(captain).unwrap().move_to(Vec3::X);
+    crate::ship::FleetPilot::move_to(app.world_mut(), captain, Vec3::X);
     app.world_mut().get_mut::<Ship>(captain).unwrap().order = EngineOrder::Full;
     send(&mut app, Kind::Hold { ship: captain, on: true });
     frame(&mut app, 40);
     assert!(app.world().get::<crate::ship::HoldPosition>(captain).is_some());
-    assert_eq!((ship(&app, captain).order, app.world().get::<crate::ship::FleetPilot>(captain).unwrap().destination), (EngineOrder::Stop, None));
+    assert_eq!((ship(&app, captain).order, app.world().get::<crate::helm::Order>(captain).unwrap().destination()), (EngineOrder::Stop, None));
     send(&mut app, Kind::Hold { ship: captain, on: false });
     frame(&mut app, 40);
     assert!(app.world().get::<crate::ship::HoldPosition>(captain).is_none());
@@ -277,8 +279,8 @@ fn dock_tow_board_and_grapple_orders_send_what_the_menu_sent() {
     let docks = |app: &mut App| app.world_mut().resource_mut::<Messages<DockMsg>>().drain().map(|m| format!("{m:?}")).collect::<Vec<_>>();
     let boards = |app: &mut App| app.world_mut().resource_mut::<Messages<BoardMsg>>().drain().map(|m| format!("{m:?}")).collect::<Vec<_>>();
     let cases: Vec<(Kind, bool, String, bool)> = vec![
-        (Kind::Dock { ship: me, dockee: captain, release: false }, true, format!("{:?}", DockMsg::Dock { docker: me, dockee: captain }), true),
-        (Kind::Dock { ship: me, dockee: captain, release: true }, false, format!("{:?}", DockMsg::Dock { docker: me, dockee: captain }), true),
+        // A left-click dock and the menu's Dock end a hold alike (mission 1's held command ship docks with its tender).
+        (Kind::Dock { ship: me, dockee: captain }, false, format!("{:?}", DockMsg::Dock { docker: me, dockee: captain }), true),
         (Kind::Tow { ship: me, towee: Some(captain) }, false, format!("{:?}", DockMsg::TowStart { tower: me, towee: captain }), true),
         (Kind::Tow { ship: me, towee: None }, true, format!("{:?}", DockMsg::TowBreak { tower: me }), true),
         (Kind::CancelDock { ship: me }, true, format!("{:?}", DockMsg::CancelShip(me)), true),
@@ -298,11 +300,13 @@ fn dock_tow_board_and_grapple_orders_send_what_the_menu_sent() {
     send(&mut app, Kind::DropGrapple { ship: me });
     frame(&mut app, 40);
     assert!(app.world().get::<crate::boarding::GrappleOrder>(me).is_none());
-    // A new waypoint ends a grapple still on its way, as it ends a dock (#693).
+    // A new waypoint ends a grapple still on its way, as it ends a dock (#693): the move is the ship's order now, and the grapple
+    // routine ends itself when it next runs (`boarding::grapple::grapple_orders`, #288).
     app.world_mut().entity_mut(me).insert(crate::boarding::GrappleOrder(enemy));
+    assert_eq!(app.world().get::<crate::helm::Order>(me), Some(&crate::helm::Order::Grapple(enemy)), "the grapple is the ship's order");
     send(&mut app, Kind::Move { ship: me, to: Vec3::new(50.0, 0.0, 50.0), append: false });
     frame(&mut app, 40);
-    assert!(app.world().get::<crate::boarding::GrappleOrder>(me).is_none(), "a move cancels the grapple order");
+    assert_eq!(app.world().get::<crate::helm::Order>(me), Some(&crate::helm::Order::Course), "a move replaces the grapple order");
 }
 
 /// Panic fire and indirect shots act on the command ship's own gunnery state only.
@@ -342,7 +346,7 @@ fn space_animals_and_bases_without_guns_have_ids() {
     let mut app = battle();
     let (me, _, enemy) = fleet(&mut app);
     let w = app.world_mut();
-    let whale = w.spawn((crate::environment::SpaceAnimal::new("Whales", 5.0, Vec3::ZERO, 1, true), SpawnIndex(0))).id();
+    let whale = w.spawn((crate::environment::SpaceAnimal::new("Whales", 5.0, 1, true), SpawnIndex(0))).id();
     let stockade = w.spawn((Transform::default(), SceneryIndex(4))).id();
     let island = w.spawn((Transform::default(), SceneryIndex(0))).id();
     let armed = w.spawn((crate::combat::ArmedBase { class: 0 }, SpawnIndex(0), SceneryIndex(5))).id();
@@ -357,9 +361,12 @@ fn space_animals_and_bases_without_guns_have_ids() {
         let found = id(w, e).unwrap().find(w);
         assert_eq!(found, Some(e), "{:?}", id(w, e));
     }
-    let saved = Saved::save(w, &Kind::Dock { ship: me, dockee: stockade, release: true }).unwrap();
+    let saved = Saved::save(w, &Kind::Dock { ship: me, dockee: stockade }).unwrap();
     assert_eq!(serde_json::to_string(&saved).unwrap(), r#"{"dock":{"ship":{"kind":"ship","index":0},"dockee":{"kind":"scenery","index":4},"release":true}}"#);
-    assert_eq!(saved.load(w), Some(Kind::Dock { ship: me, dockee: stockade, release: true }));
+    assert_eq!(saved.load(w), Some(Kind::Dock { ship: me, dockee: stockade }));
+    // A recording of a left-click dock (`release` false) loads as a dock order, which now ends a hold too.
+    let old: Saved = serde_json::from_str(r#"{"dock":{"ship":{"kind":"ship","index":0},"dockee":{"kind":"scenery","index":4},"release":false}}"#).unwrap();
+    assert_eq!(old.load(w), Some(Kind::Dock { ship: me, dockee: stockade }));
     assert!(Saved::save(w, &Kind::Target { ship: me, target: Some(whale), spot: None }).is_ok(), "a whale is a target with an id");
 }
 
@@ -470,7 +477,7 @@ fn a_command_keeps_its_meaning_through_the_file() {
         Kind::Stop { ship: me },
         Kind::Hold { ship: me, on: true },
         Kind::Cloak { ship: me, on: false },
-        Kind::Dock { ship: me, dockee: enemy, release: true },
+        Kind::Dock { ship: me, dockee: enemy },
         Kind::Tow { ship: me, towee: None },
         Kind::Board { ship: me, target: Some(enemy) },
         Kind::Grapple { ship: me, target: None },
@@ -485,6 +492,7 @@ fn a_command_keeps_its_meaning_through_the_file() {
         Kind::Lob { ship: me, shot: None },
         Kind::FireBank { ship: me, bank: 4 },
         Kind::AutoFire { ship: me, on: false },
+        Kind::Detonate { ship: me, bank: 5 },
         Kind::Alliance { with: PlayerId(2) },
     ];
     for kind in kinds {
@@ -547,6 +555,7 @@ fn a_lobby_battle_keeps_its_setup_and_replays_without_arguments() {
     assert!(!menu.from_menu, "a skirmish set up by hand in the menus replays");
     assert!(Header::new(0, &a(&["game"]), None, None).from_menu, "a campaign mission from the menus is still refused");
     assert_eq!(Header::new(0, &a(&["game", "--map", "x"]), None, None).args, ["--map", "x"]);
+    assert!(!Header::new(0, &a(&["game", "--try-weapon", "Gun_X"]), None, None).from_menu, "a try-weapon battle replays (#1039)");
     // The header line round-trips, and `recorded_setup` finds the setup for the launch.
     let path = std::env::temp_dir().join(format!("openprocyon-commands-setup-{}.jsonl", std::process::id()));
     std::fs::write(&path, format!("{}\n{{\"frames\":[]}}\n", serde_json::to_string(&header).unwrap())).unwrap();
@@ -717,7 +726,7 @@ fn an_attack_or_fire_when_possible_order_makes_the_ship_aggressive() {
     frame(&mut app, 40);
     assert_eq!(stance(&app), Stance::Aggressive);
     app.world_mut().get_mut::<crate::campaign::MissionShip>(captain).unwrap().stance = Stance::Defensive;
-    let owner = app.world().resource::<crate::ship::Fleets>().local.clone();
+    let owner = app.world().resource::<crate::ship::Fleets>().local;
     app.world_mut().resource_mut::<crate::ship::Fleets>().groups.get_mut(&owner).unwrap().cease_fire = true;
     send(&mut app, Kind::CeaseFire);
     frame(&mut app, 40);
@@ -728,10 +737,11 @@ fn an_attack_or_fire_when_possible_order_makes_the_ship_aggressive() {
 /// (local) the "Player" fleet (`ids[0]` its command ship, `ids[1]`, `ids[2]`).
 fn two_humans() -> (World, [Entity; 6]) {
     let (mut w, ids) = crate::ship::movement_tests::fleet_world();
-    let player = |owner: &str| Player { owner: owner.into(), side: Side::Player, human: true };
-    w.insert_resource(Players { list: [(PlayerId(0), player("Player")), (PlayerId(1), player("Ally"))].into(), local: PlayerId(0), ..Default::default() });
-    w.entity_mut(ids[3]).insert(crate::ship::FleetMember("Ally".into(), 1));
-    w.entity_mut(ids[4]).insert(crate::ship::FleetMember("Ally".into(), 0));
+    let player = |side| Player { side, human: true };
+    w.insert_resource(Players { list: [(PlayerId(0), player(Side::Player)), (PlayerId(1), player(Side(2)))].into(), local: PlayerId(0), ..Default::default() });
+    w.get_mut::<Ship>(ids[3]).unwrap().side = Side(2);
+    w.entity_mut(ids[3]).insert(crate::ship::FleetMember(1));
+    w.entity_mut(ids[4]).insert(crate::ship::FleetMember(0));
     crate::ship::reconcile_fleets(&mut w);
     (w, ids)
 }
@@ -748,7 +758,7 @@ fn each_human_has_a_command_ship_and_the_view_marks_only_the_local_ones() {
     assert_eq!(commander(&mut w, 1), [ids[4]], "player 1's fleet gets its own command ship");
     let marked: Vec<Entity> = w.query_filtered::<Entity, With<crate::PlayerShip>>().iter(&w).collect();
     assert_eq!(marked, [ids[0]], "the view's marker stays on the local player's");
-    assert_eq!(w.resource::<crate::ship::Fleets>().groups["Ally"].members, [ids[4], ids[3]]);
+    assert_eq!(w.resource::<crate::ship::Fleets>().groups[&Side(2)].members, [ids[4], ids[3]]);
     // Player 1's command ship sinks: the next ship of its fleet takes over, player 0's stays.
     w.get_mut::<crate::combat::Health>(ids[4]).unwrap().destroyed = true;
     crate::ship::reconcile_fleets(&mut w);
@@ -772,16 +782,16 @@ fn another_players_fleet_orders_and_p_leave_the_local_fleet_and_selection_alone(
     assert_eq!(commander(&mut w, 0), [ids[0]], "a P naming another player's ship does nothing");
     apply(&mut w, PlayerId(1), &Kind::Formation { formation: crate::ship::Formation::Diamond, hold: true });
     let fleets = w.resource::<crate::ship::Fleets>();
-    assert_eq!(fleets.groups["Ally"].formation, crate::ship::Formation::Diamond);
-    assert_eq!(fleets.groups["Player"].formation, crate::ship::Formation::None, "the sender's fleet takes the formation");
+    assert_eq!(fleets.groups[&Side(2)].formation, crate::ship::Formation::Diamond);
+    assert_eq!(fleets.groups[&Side::Player].formation, crate::ship::Formation::None, "the sender's fleet takes the formation");
     assert!(w.get::<crate::ship::FleetPilot>(ids[4]).unwrap().hold);
     assert!(!w.get::<crate::ship::FleetPilot>(ids[1]).unwrap().hold);
     apply(&mut w, PlayerId(1), &Kind::CeaseFire);
-    assert!(w.resource::<crate::ship::Fleets>().groups["Ally"].cease_fire);
-    assert!(!w.resource::<crate::ship::Fleets>().groups["Player"].cease_fire);
+    assert!(w.resource::<crate::ship::Fleets>().groups[&Side(2)].cease_fire);
+    assert!(!w.resource::<crate::ship::Fleets>().groups[&Side::Player].cease_fire);
     // A player with no fleet orders nothing.
     apply(&mut w, PlayerId(7), &Kind::CeaseFire);
-    assert!(!w.resource::<crate::ship::Fleets>().groups["Player"].cease_fire);
+    assert!(!w.resource::<crate::ship::Fleets>().groups[&Side::Player].cease_fire);
 }
 
 #[test]
@@ -801,7 +811,7 @@ fn in_single_player_the_command_ship_carries_both_marks() {
     w.get_mut::<crate::combat::Health>(ids[2]).unwrap().destroyed = true;
     crate::ship::reconcile_fleets(&mut w);
     assert_eq!(both(&mut w), ids[0], "the hand-over after a loss moves both");
-    w.entity_mut(ids[0]).insert(crate::ship::FleetMember("Enemy".into(), 1));
+    w.get_mut::<Ship>(ids[0]).unwrap().side = Side::Enemy;
     crate::ship::reconcile_fleets(&mut w);
     assert_eq!(both(&mut w), ids[1], "and so does the one after a capture");
 }
@@ -810,14 +820,15 @@ fn in_single_player_the_command_ship_carries_both_marks() {
 fn orders_are_the_local_players_and_a_tick_applies_them_by_player() {
     let mut app = battle();
     let (me, ..) = fleet(&mut app);
-    let them = app.world_mut().spawn((Ship::new(0, Side::Enemy), SpawnIndex(3), Commander(PlayerId(1)))).id();
+    // Player 1 is the local player here, so (with no players table) it commands the local fleet's side.
+    let them = app.world_mut().spawn((Ship::new(0, Side::Player), SpawnIndex(3), Commander(PlayerId(1)))).id();
     app.world_mut().resource_mut::<Players>().local = PlayerId(1);
     app.world_mut().run_system_once(|mut orders: Orders| orders.send(Kind::Engine { ship: Entity::PLACEHOLDER, engine: Engine::Faster })).unwrap();
     assert_eq!(app.world().resource::<Outbox>().0[0].player, PlayerId(1), "an order is stamped with the local player");
     app.world_mut().resource_mut::<Outbox>().0.clear();
     loaded(&mut app);
     // Player 1 sent first, but player 0 goes first: its hold stops the ship, then player 1's step up makes it Slow (the other way
-    // round the hold would leave it stopped). A hold is no engine order, so player 0 may give it to a ship of no fleet.
+    // round the hold would leave it stopped). A hold is no engine order, so player 0 (no fleet without a table) may give it.
     app.world_mut().get_mut::<Ship>(them).unwrap().order = EngineOrder::Full;
     app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(1), kind: Kind::Engine { ship: them, engine: Engine::Faster } });
     app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(0), kind: Kind::Hold { ship: them, on: true } });
@@ -839,7 +850,7 @@ fn manual_fire_mut(app: &mut App, e: Entity) -> Mut<'_, crate::combat::ManualFir
 
 /// An attack order on a captain, as `apply` gives it.
 fn attack(app: &mut App, e: Entity, target: Entity) {
-    app.world_mut().get_mut::<crate::ship::FleetPilot>(e).unwrap().attack();
+    crate::ship::FleetPilot::attack(app.world_mut(), e);
     *app.world_mut().get_mut::<crate::ship::TargetSlot>(e).unwrap() = crate::ship::TargetSlot::order(Some(target), None);
 }
 
@@ -849,20 +860,15 @@ fn a_captured_ship_takes_orders_from_its_new_owner_only() {
     let mut app = battle();
     app.add_message::<crate::docking::DockMsg>();
     let (_, captain, _) = fleet(&mut app);
-    let player = |owner: &str, side| Player { owner: owner.into(), side, human: true };
-    app.world_mut().insert_resource(Players {
-        list: [(PlayerId(0), player("Player", Side::Player)), (PlayerId(1), player("Enemy", Side::Enemy))].into(),
-        local: PlayerId(0),
-        ..Default::default()
-    });
-    app.world_mut().entity_mut(captain).insert(crate::ship::FleetMember("Player".into(), 1));
+    app.world_mut().insert_resource(a_match());
+    app.world_mut().entity_mut(captain).insert(crate::ship::FleetMember(1));
     loaded(&mut app);
     let push = |app: &mut App, player: u8, to: Vec3| {
         app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(player), kind: Kind::Move { ship: captain, to, append: false } })
     };
     // Two humans: a match, where an order runs `INPUT_DELAY` ticks after the tick it was given for.
     let through = |app: &mut App| (0..=lockstep::INPUT_DELAY).for_each(|_| frame(app, 33));
-    let destination = |app: &App| app.world().get::<crate::ship::FleetPilot>(captain).unwrap().destination;
+    let destination = |app: &App| app.world().get::<crate::helm::Order>(captain).unwrap().destination();
     push(&mut app, 1, Vec3::Z);
     through(&mut app);
     assert_eq!(destination(&app), None, "another player's order to our ship is dropped");
@@ -870,7 +876,7 @@ fn a_captured_ship_takes_orders_from_its_new_owner_only() {
     through(&mut app);
     assert_eq!(destination(&app), Some(Vec3::X), "the owner's goes through");
     // Boarded and taken: the ship is the captor's now.
-    app.world_mut().entity_mut(captain).insert(crate::ship::FleetMember("Enemy".into(), 0));
+    app.world_mut().get_mut::<Ship>(captain).unwrap().side = Side::Enemy;
     push(&mut app, 0, Vec3::NEG_X);
     through(&mut app);
     assert_eq!(destination(&app), Some(Vec3::X), "after the capture the old owner's move is dropped");
@@ -884,20 +890,20 @@ fn a_captured_ship_takes_orders_from_its_new_owner_only() {
 #[test]
 fn a_human_players_ships_are_human_on_any_team_and_an_allied_computers_are_not() {
     use crate::ship::{FleetMember, Fleets, is_human_ship};
-    let entry = |owner: &str, side, human| Player { owner: owner.into(), side, human };
+    let entry = |side, human| Player { side, human };
     let players = Players {
-        list: [(PlayerId(0), entry("Hero", Side::Player, true)), (PlayerId(1), entry("Rival", Side(3), true)), (PlayerId(2), entry("Ally", Side::Player, false))].into(),
+        list: [(PlayerId(0), entry(Side::Player, true)), (PlayerId(1), entry(Side(3), true)), (PlayerId(2), entry(Side(2), false))].into(),
         local: PlayerId(0),
         ..Default::default()
     };
-    let fleets = Fleets { local: "Hero".into(), ..default() };
-    let ship = |owner: &str| FleetMember(owner.into(), 0);
-    assert!(is_human_ship(Side::Player, Some(&ship("Hero")), Some(&players), Some(&fleets)));
-    assert!(is_human_ship(Side(3), Some(&ship("Rival")), Some(&players), Some(&fleets)), "the second human, on another team");
-    assert!(!is_human_ship(Side::Player, Some(&ship("Ally")), Some(&players), Some(&fleets)), "an allied computer fleet");
+    let fleets = Fleets { local: Side::Player, ..default() };
+    let ship = FleetMember(0);
+    assert!(is_human_ship(Side::Player, Some(&ship), Some(&players), Some(&fleets)));
+    assert!(is_human_ship(Side(3), Some(&ship), Some(&players), Some(&fleets)), "the second human, on another team");
+    assert!(!is_human_ship(Side(2), Some(&ship), Some(&players), Some(&fleets)), "an allied computer fleet");
     assert!(is_human_ship(Side::Player, None, Some(&players), Some(&fleets)), "a ship of no fleet on the player's side, as before");
-    assert!(!is_human_ship(Side(3), Some(&ship("Rival")), None, Some(&fleets)), "no table: only the local fleet");
-    assert!(is_human_ship(Side::Player, Some(&ship("Hero")), None, Some(&fleets)));
+    assert!(!is_human_ship(Side(3), Some(&ship), None, Some(&fleets)), "no table: only the local fleet");
+    assert!(is_human_ship(Side::Player, Some(&ship), None, Some(&fleets)));
 }
 
 /// The difficulty is battle setup (#692): the header records it, a replay plays at the recorded level whatever the local option, and
@@ -931,10 +937,19 @@ fn an_order_with_a_point_beyond_the_world_is_dropped_whole() {
     assert!(waypoints(&app).is_empty(), "a far move does nothing");
     send(&mut app, Kind::Move { ship: me, to: near, append: false });
     frame(&mut app, 40);
-    assert_eq!(waypoints(&app), vec![near], "a point on the bound applies");
+    // A point on the bound applies; the ship's border zone (the world box) then clamps it to the box's edge (#951).
+    let applied = waypoints(&app);
+    let world = app.world().get::<Ship>(me).unwrap().zone.world;
+    assert!(applied.len() == 1 && ((applied[0].x - world.max.x).abs() < 1e-2 || (-applied[0].z - world.max.y).abs() < 1e-2), "{applied:?}");
     send(&mut app, Kind::Course { ship: me, points: vec![Vec3::X, far, Vec3::Z], release: false });
     frame(&mut app, 40);
-    assert_eq!(waypoints(&app), vec![near], "a course with one far point is dropped whole");
+    assert_eq!(waypoints(&app), applied, "a course with one far point is dropped whole");
+    // A fleet captain's destination is clamped once, when the order is given.
+    let captain = app.world().resource::<crate::ship::Fleets>().groups.values().next().unwrap().members[1];
+    send(&mut app, Kind::Move { ship: captain, to: Vec3::new(5000.0, 0.0, 0.0), append: false });
+    frame(&mut app, 40);
+    let dest = app.world().get::<crate::helm::Order>(captain).unwrap().destination();
+    assert_eq!(dest, Some(Vec3::new(world.max.x, 0.0, 0.0)), "the captain's destination is on the box's edge");
     send(&mut app, Kind::Target { ship: me, target: Some(enemy), spot: Some(far) });
     send(&mut app, Kind::Lob { ship: me, shot: Some((2, far)) });
     frame(&mut app, 40);
@@ -953,10 +968,10 @@ fn a_dock_order_at_an_enemy_is_dropped() {
         let msgs: Vec<_> = app.world_mut().resource_mut::<Messages<crate::docking::DockMsg>>().drain().collect();
         msgs.into_iter().filter_map(|m| if let crate::docking::DockMsg::Dock { docker, dockee } = m { Some((docker, dockee)) } else { None }).collect()
     };
-    send(&mut app, Kind::Dock { ship: me, dockee: enemy, release: true });
+    send(&mut app, Kind::Dock { ship: me, dockee: enemy });
     frame(&mut app, 40);
     assert!(docks(&mut app).is_empty(), "no dock with the enemy");
-    send(&mut app, Kind::Dock { ship: me, dockee: captain, release: true });
+    send(&mut app, Kind::Dock { ship: me, dockee: captain });
     frame(&mut app, 40);
     assert_eq!(docks(&mut app), [(me, captain)], "a friendly dock goes through");
 }
@@ -1005,18 +1020,13 @@ fn only_the_local_players_move_order_places_the_destination_marker() {
     app.add_message::<crate::docking::DockMsg>();
     app.init_resource::<crate::course::LastMoveMark>();
     let (_, captain, _) = fleet(&mut app);
-    let player = |owner: &str, side| Player { owner: owner.into(), side, human: true };
-    app.world_mut().insert_resource(Players {
-        list: [(PlayerId(0), player("Player", Side::Player)), (PlayerId(1), player("Enemy", Side::Enemy))].into(),
-        local: PlayerId(0),
-        ..Default::default()
-    });
-    app.world_mut().entity_mut(captain).insert(crate::ship::FleetMember("Enemy".into(), 0));
+    app.world_mut().insert_resource(a_match());
+    app.world_mut().get_mut::<Ship>(captain).unwrap().side = Side::Enemy; // player 1's
     loaded(&mut app);
     let through = |app: &mut App| (0..=lockstep::INPUT_DELAY).for_each(|_| frame(app, 33));
     app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(1), kind: Kind::Move { ship: captain, to: Vec3::Z, append: false } });
     through(&mut app);
-    assert_eq!(app.world().get::<crate::ship::FleetPilot>(captain).unwrap().destination, Some(Vec3::Z), "the other player's order is applied");
+    assert_eq!(app.world().get::<crate::helm::Order>(captain).unwrap().destination(), Some(Vec3::Z), "the other player's order is applied");
     assert_eq!(app.world().resource::<crate::course::LastMoveMark>().point, None, "but places no marker here");
 }
 
@@ -1034,4 +1044,44 @@ fn a_network_recording_reads_back_with_its_handovers_and_its_tick_clock() {
     let old = r#"{"format":4,"version":"0.0.0","seed":1,"args":[],"mods":[]}"#;
     let (h, replay, _) = Replay::read(old.as_bytes()).unwrap();
     assert!(!h.tick_clock && replay.handovers.is_empty());
+}
+
+/// #840: the battle tick runs only in a running battle. In the menus, a network lobby and while a battle loads, the fixed loop's passes
+/// run no tick system, so a tick system's own clock (a `Local` timer, as `crew_repair`'s was, #792) never banks time from before the
+/// battle's first tick; leaving the battle stops it again.
+#[test]
+fn no_tick_system_runs_while_no_battle_runs() {
+    #[derive(Resource, Default)]
+    struct Banked(Duration, u32);
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins).add_plugins((crate::battle_schedule, plugin)).insert_resource(State::new(crate::menu::Screen::Lobby)).init_resource::<Banked>().add_systems(
+        FixedUpdate,
+        (|time: Res<Time>, mut b: ResMut<Banked>| {
+            b.0 += time.delta();
+            b.1 += 1;
+        })
+        .in_set(crate::battle::Step::Upkeep),
+    );
+    let banked = |app: &App| (app.world().resource::<Banked>().0, app.world().resource::<Clock>().tick);
+    for _ in 0..30 {
+        frame(&mut app, 33);
+    }
+    assert_eq!(banked(&app), (Duration::ZERO, 0), "the lobby ran no tick");
+    app.insert_resource(State::new(crate::menu::Screen::Battle)).insert_resource(crate::loading::Loading::default());
+    for _ in 0..30 {
+        frame(&mut app, 33);
+    }
+    assert_eq!(banked(&app), (Duration::ZERO, 0), "a loading battle runs no tick");
+    app.world_mut().remove_resource::<crate::loading::Loading>();
+    for _ in 0..30 {
+        frame(&mut app, 33);
+    }
+    let (time, ticks) = banked(&app);
+    assert!(ticks > 0, "the running battle ticks");
+    assert_eq!((time, app.world().resource::<Banked>().1), (BATTLE_TICK * ticks, ticks), "every tick ran the system once, with one tick of time");
+    app.insert_resource(State::new(crate::menu::Screen::Main));
+    for _ in 0..30 {
+        frame(&mut app, 33);
+    }
+    assert_eq!(app.world().resource::<Banked>().1, ticks, "back in the menus: no tick");
 }

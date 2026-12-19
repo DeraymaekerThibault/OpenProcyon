@@ -37,9 +37,11 @@ pub fn path_arg(args: &[String]) -> Result<Option<PathBuf>, String> {
 
 /// How the play ended: the rules' own end first, else the skirmish's decided outcome, else no end (a quit).
 fn outcome_of(script: &Script, decided: Option<Outcome>) -> RuleReportOutcome {
-    match (&script.ended, decided) {
-        (Some((_, true)), _) | (None, Some(Outcome::Victory)) => RuleReportOutcome::Victory,
-        (Some((_, false)), _) | (None, Some(Outcome::Defeat)) => RuleReportOutcome::Defeat,
+    // This machine's own result first (`scenario::outcome` reads the winners for the local player); the script's human player
+    // only before the outcome pass has taken the rules' end.
+    match (decided, script.won()) {
+        (Some(Outcome::Victory), _) | (None | Some(Outcome::Playing), Some(true)) => RuleReportOutcome::Victory,
+        (Some(Outcome::Defeat), _) | (None | Some(Outcome::Playing), Some(false)) => RuleReportOutcome::Defeat,
         _ => RuleReportOutcome::Quit,
     }
 }
@@ -64,20 +66,14 @@ pub fn write_world(world: &World) {
         return;
     }
     let decided = world.get_resource::<Outcome>().copied();
-    match crate::rules::active::script_of(world) {
-        Some((script, Some(id))) => write(id, script, decided),
-        Some((script, None)) => {
-            if let Some(cfg) = world.get_resource::<crate::Config>() {
-                write(cfg.map.as_deref().unwrap_or(""), script, decided);
-            }
-        }
-        None => {}
+    if let Some(s) = world.get_resource::<crate::rules::BattleScript>() {
+        write(&s.map, &s.script, decided);
     }
 }
 
 /// The mission ended: wait `END_WAIT` seconds of play, then write once per ending.
 fn when_ended(world: &World, mut since: Local<Option<f32>>) {
-    let ended = world.get_resource::<Outcome>().is_some_and(|o| *o != Outcome::Playing) && crate::rules::active::script_of(world).is_some();
+    let ended = world.get_resource::<Outcome>().is_some_and(|o| *o != Outcome::Playing) && world.contains_resource::<crate::rules::BattleScript>();
     if !ended {
         *since = None;
         return;
@@ -126,15 +122,17 @@ mod tests {
     }
 
     #[test]
-    fn the_rules_end_decides_the_outcome_and_a_skirmish_falls_back_to_its_own() {
+    fn the_report_takes_this_machines_result_and_else_the_rules_end() {
         let mut s = Script::new(&serde_json::json!({"rules": [], "ships": []}), serde_json::Value::Null);
         assert_eq!(outcome_of(&s, None), RuleReportOutcome::Quit);
         assert_eq!(outcome_of(&s, Some(Outcome::Playing)), RuleReportOutcome::Quit);
         assert_eq!(outcome_of(&s, Some(Outcome::Defeat)), RuleReportOutcome::Defeat);
-        s.ended = Some(("won".into(), true));
+        s.ended = Some(crate::rules::Ended { winners: vec![s.player().to_string()], ..Default::default() });
         assert_eq!(outcome_of(&s, None), RuleReportOutcome::Victory);
-        s.ended = Some(("lost".into(), false));
-        assert_eq!(outcome_of(&s, Some(Outcome::Victory)), RuleReportOutcome::Defeat);
+        assert_eq!(outcome_of(&s, Some(Outcome::Playing)), RuleReportOutcome::Victory, "before the outcome pass");
+        // This machine's decided result wins over the script's human player (a skirmish slot other than map player 0, a match).
+        s.ended = Some(crate::rules::Ended::default());
+        assert_eq!(outcome_of(&s, Some(Outcome::Victory)), RuleReportOutcome::Victory);
     }
 
     #[test]

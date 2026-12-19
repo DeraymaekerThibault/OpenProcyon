@@ -70,6 +70,9 @@ pub struct FitView {
     pub message: String,
     /// The Drop button is live (a named crew member stands on the selected post).
     pub can_drop: bool,
+    /// The Auto Assign button is live: on the lobby's fleet screens, not on a campaign map's (the original turns it off there, #939).
+    /// PROVISIONAL: drawn greyed out; whether the original greys or hides it is not known.
+    pub auto_assign: bool,
     /// The list row of the carried (picked) crew member or weapon, highlighted.
     pub picked: Option<usize>,
     /// The crew list's sort field (the Sort By box).
@@ -106,8 +109,7 @@ pub struct Detail {
 
 /// Named crew a race can field in skirmish (their cost is in victory points), in the given sort order (skills high to low).
 pub fn roster(race: &str, sort: usize) -> Vec<String> {
-    let mut ids: Vec<String> =
-        crew_data().as_object().into_iter().flatten().filter(|(_, d)| d["race"].as_str() == Some(race) && d["points"].is_u64()).map(|(id, _)| id.clone()).collect();
+    let mut ids: Vec<String> = crate::data::roster().iter().filter(|(_, d)| d.race.as_deref() == Some(race) && d.points.is_some()).map(|(id, _)| id.clone()).collect();
     let key = |id: &String| -> i64 {
         match SORTS[sort.min(SORTS.len() - 1)] {
             "Name" => 0,
@@ -134,13 +136,15 @@ pub fn crew_detail(id: &str) -> Detail {
     ];
     Detail {
         title: name(id).to_string(),
-        icon: crew_data()[id]["portrait"].as_str().unwrap_or_default().to_string(),
+        icon: portrait(id).unwrap_or_default().to_string(),
         cost: Some(crew_points(id)),
         lines: skills
             .iter()
             .map(|(label, skill)| {
                 (s(&format!("IDGS_TPFRONTENDTEXT_CREWSKILL_{label}")), ability(id, skill).map_or_else(|| s("IDGS_TPFRONTENDTEXT01_NA_STRING"), |v| format!("{:.0}", v * 10.0)))
             })
+            // Not retail: the post that uses the highest skill.
+            .chain(best_post(id).map(|p| ("Best post".to_string(), p.to_string())))
             .collect(),
     }
 }
@@ -156,8 +160,8 @@ pub fn weapon_detail(lib: &Library, gun: &str) -> Option<Detail> {
         format!("{lo:.0} - {hi:.0}")
     });
     Some(Detail {
-        title: gun_label(gun),
-        icon: crate::combat::gun_icon(gun),
+        title: gun_label(lib, gun),
+        icon: crate::combat::gun_icon(lib, gun),
         cost: g.points,
         lines: [
             (s("IDGS_TPFRONTENDTEXT01_GUN_MAXIMUM_RANGE"), format!("{:.0} {unit}", g.range[2])),
@@ -165,6 +169,9 @@ pub fn weapon_detail(lib: &Library, gun: &str) -> Option<Detail> {
         ]
         .into_iter()
         .chain(damage.map(|d| (s("IDGS_TPFRONTENDTEXT01_GUN_DAMAGE"), d)))
+        // Not retail: seconds from one burst to the next (before the gunners' cut) and the mount the gun needs.
+        .chain([("Reload".to_string(), format!("{:.1} s", g.burst_cycle()))])
+        .chain(Some(crate::data::mount_class(g.mount_type.as_deref().unwrap_or_default())).filter(|m| !m.is_empty()).map(|m| ("Mount".to_string(), m.to_string())))
         .collect(),
     })
 }
@@ -186,10 +193,7 @@ fn posts_view(class: &crate::data::Class, assigned: Option<&[Vec<String>; 8]>) -
             (0..caps[r] as usize).map(|i| named.get(i).cloned()).collect()
         })
         .collect();
-    let view = ids
-        .iter()
-        .map(|role| role.iter().map(|id| id.as_ref().map(|id| (name(id).to_string(), crew_data()[id]["portrait"].as_str().unwrap_or_default().to_string()))).collect())
-        .collect();
+    let view = ids.iter().map(|role| role.iter().map(|id| id.as_ref().map(|id| (name(id).to_string(), portrait(id).unwrap_or_default().to_string()))).collect()).collect();
     (view, bars(&ids))
 }
 
@@ -202,12 +206,7 @@ pub fn weapon_columns(lib: &Library, gun: &str) -> (String, String) {
 
 /// The size of a bank's mount from its stock gun's `Mount Type`: Heavy, Medium, Light or Fixed (Non-Selectable); empty when unknown.
 pub fn mount_size(lib: &Library, class: &crate::data::Class, bank: usize) -> &'static str {
-    let kind = class.mounts.iter().find(|m| m.bank == bank).and_then(|m| lib.guns.get(&m.gun)).and_then(|g| g.mount_type.as_deref()).unwrap_or_default();
-    ["Heavy", "Medium", "Light"].into_iter().find(|k| kind.contains(k)).filter(|_| !kind.contains("Non-Selectable")).unwrap_or(if kind.contains("Non-Selectable") {
-        "Fixed"
-    } else {
-        ""
-    })
+    crate::data::mount_class(class.mounts.iter().find(|m| m.bank == bank).and_then(|m| lib.guns.get(&m.gun)).and_then(|g| g.mount_type.as_deref()).unwrap_or_default())
 }
 
 /// Not retail: the selected bank in a line: "Bank 5 · Medium · Light cannon", then " → Medium cannon" while another gun is carried.
@@ -217,16 +216,16 @@ pub fn bank_note(lib: &Library, class: &crate::data::Class, bank: usize, equippe
     if !size.is_empty() {
         note += &format!(" · {size}");
     }
-    note += &format!(" · {}", gun_label(equipped));
+    note += &format!(" · {}", gun_label(lib, equipped));
     if let Some(g) = carried.filter(|g| *g != equipped) {
-        note += &format!(" → {}", gun_label(g));
+        note += &format!(" → {}", gun_label(lib, g));
     }
     note
 }
 
-/// A weapon's list label: its name without the 'Gun_' prefix.
-fn gun_label(gun: &str) -> String {
-    gun.trim_start_matches("Gun_").replace('_', " ")
+/// A weapon's list label: its `display_name` (by default its name without the 'Gun_' prefix).
+fn gun_label(lib: &Library, gun: &str) -> String {
+    lib.guns.get(gun).map_or_else(|| crate::data::default_display_name(gun), |g| g.display_name.clone())
 }
 
 /// Every weapon bank the Arms screen lists and the gunner slots follow, fixed ones (torpedoes, mines) included so crew can be
@@ -239,7 +238,7 @@ pub fn weapon_banks(lib: &Library, class: &crate::data::Class) -> Vec<(usize, us
 pub fn selectable_banks(lib: &Library, class: &crate::data::Class) -> Vec<(usize, usize)> {
     crate::combat::banks(lib, class)
         .into_iter()
-        .filter(|(_, first)| lib.guns.get(&class.mounts[*first].gun).and_then(|g| g.mount_type.as_deref()).is_none_or(|t| !t.contains("Non-Selectable")))
+        .filter(|(_, first)| lib.guns.get(&class.mounts[*first].gun).and_then(|g| g.mount_type.as_deref()).is_none_or(|t| !crate::data::is_fixed_mount(t)))
         .collect()
 }
 
@@ -290,13 +289,8 @@ pub(super) fn campaign_screen_model(
             choice.post = choice.post.min(banks.len().saturating_sub(1));
             if let Some((bank, first)) = banks.get(choice.post) {
                 let equipped = fit.and_then(|s| s.banks.get(bank)).unwrap_or(&class.mounts[*first].gun);
-                next.detail = format!(
-                    "{} — Bank {}\nEquipped: {}\nPrices are for the entire bank; no trade-in refund.",
-                    ms.name,
-                    bank,
-                    equipped.trim_start_matches("Gun_").replace('_', " ")
-                );
-                rows = weapon_rows(lib, class, *bank, equipped, &points.arms, true);
+                next.detail = format!("{} — Bank {}\nEquipped: {}\nPrices are for the entire bank; no trade-in refund.", ms.name, bank, gun_label(lib, equipped));
+                rows = weapon_rows(lib, class, *bank, equipped, points.offered_arms(), true);
             } else {
                 next.detail = "This hull has no editable weapon banks.".into();
             }
@@ -307,7 +301,7 @@ pub(super) fn campaign_screen_model(
                 "{} — {} ({}/{})\nNamed crew replace generic hands in these posts; unfilled posts retain generic crew.",
                 ms.name,
                 ROLES[role],
-                assigned.len(),
+                assigned.iter().filter(|c| *c != DEFAULT_CREWMAN).count(),
                 crate::boarding::counts(&class.name)[role]
             );
             rows = crew_rows(points, class, role, assigned);
@@ -318,7 +312,7 @@ pub(super) fn campaign_screen_model(
             .iter()
             .filter_map(|(_, a)| match a {
                 Action::Assign(id) | Action::Recruit(id) => Some((name(id).to_string(), a.clone())),
-                Action::Upgrade(g) => Some((gun_label(g), a.clone())),
+                Action::Upgrade(g) => Some((gun_label(lib, g), a.clone())),
                 _ => None,
             })
             .collect();
@@ -353,17 +347,18 @@ pub(super) fn campaign_screen_model(
 /// ones of the ship's race (from the campaign's roster when it has one), by name.
 pub(super) fn crew_rows(points: &CampaignPoints, class: &crate::data::Class, role: usize, assigned: &[String]) -> Vec<(String, Action)> {
     let mut rows = vec![];
-    for id in assigned {
+    // the default hand is no one's to dismiss: a hire takes its seat
+    for id in assigned.iter().filter(|id| *id != DEFAULT_CREWMAN) {
         rows.push((format!("Return {} to reserve", name(id)), Action::Reserve(id.clone())));
     }
-    let mut catalogue: Vec<_> = crew_data()
-        .as_object()
-        .into_iter()
-        .flatten()
+    let mut catalogue: Vec<_> = crate::data::roster()
+        .iter()
         .filter(|(id, d)| {
-            (d["race"].as_str() == Some(&class.race) || points.outfit.hired.contains(id))
-                && d["points"].is_u64()
-                && (points.crew.is_empty() || points.crew.contains(id) || points.outfit.hired.contains(id))
+            *id != DEFAULT_CREWMAN
+                && !is_command_crew(id)
+                && (d.race.as_deref() == Some(&class.race) || points.outfit.hired.contains(id))
+                && d.points.is_some()
+                && (points.offered_crew().is_empty() || points.offered_crew().contains(id) || points.outfit.hired.contains(id))
         })
         .collect();
     catalogue.sort_by(|a, b| name(a.0).cmp(name(b.0)));
@@ -380,7 +375,7 @@ pub(super) fn crew_rows(points: &CampaignPoints, class: &crate::data::Class, rol
             ));
         } else {
             rows.push((
-                format!("Recruit {} — {} VP, {} {:.0}, combat {:.0}", name(id), d["points"], SKILLS[role], skill, ability(id, "combat").unwrap_or(0.0) * 10.0),
+                format!("Recruit {} — {} VP, {} {:.0}, combat {:.0}", name(id), d.points.unwrap_or(0), SKILLS[role], skill, ability(id, "combat").unwrap_or(0.0) * 10.0),
                 Action::Recruit(id.clone()),
             ));
         }
@@ -397,7 +392,7 @@ pub(super) fn weapon_rows(lib: &Library, class: &crate::data::Class, bank: usize
                 return None;
             }
             let price = if paid { format!(" — {} VP", bank_cost(lib, class, bank, gun)?) } else { String::new() };
-            Some((format!("Equip {}{}", gun.trim_start_matches("Gun_").replace('_', " "), price), Action::Upgrade(gun.clone())))
+            Some((format!("Equip {}{}", gun_label(lib, gun), price), Action::Upgrade(gun.clone())))
         })
         .collect()
 }
@@ -431,7 +426,7 @@ pub(super) fn skirmish_screen_model(
             choice.post = choice.post.min(banks.len().saturating_sub(1));
             if let Some((bank, equipped)) = banks.get(choice.post) {
                 let mut guns: Vec<&String> = lib.guns.keys().filter(|g| bank_compatible(lib, class, *bank, g)).collect();
-                guns.sort_by_key(|g| gun_label(g));
+                guns.sort_by_key(|g| gun_label(lib, g));
                 let want = match carry {
                     Some(Carry::Gun(g)) => g,
                     _ => equipped,
@@ -449,7 +444,7 @@ pub(super) fn skirmish_screen_model(
                         RowInfo { extra: range, value: damage, price: signed(delta), grey: delta > points }
                     })
                     .collect();
-                list = guns.into_iter().map(|g| (gun_label(g), Action::PickWeapon(g.clone()))).collect();
+                list = guns.into_iter().map(|g| (gun_label(lib, g), Action::PickWeapon(g.clone()))).collect();
                 let carried = match carry {
                     Some(Carry::Gun(g)) => Some(g.as_str()),
                     _ => None,
@@ -503,12 +498,13 @@ pub(super) fn skirmish_screen_model(
             detail,
             message: choice.message.clone(),
             can_drop,
+            auto_assign: true,
             picked,
             sort: SORTS[sort],
             sort_open: sort_open && !choice.arms,
             carrying: carry.as_ref().map(|c| match c {
-                Carry::Crew(id) => crew_data()[id]["portrait"].as_str().unwrap_or_default().to_string(),
-                Carry::Gun(g) => crate::combat::gun_icon(g),
+                Carry::Crew(id) => portrait(id).unwrap_or_default().to_string(),
+                Carry::Gun(g) => crate::combat::gun_icon(lib, g),
             }),
             scroll: choice.page,
             slot_scroll: sk.slot_scroll,

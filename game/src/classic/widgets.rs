@@ -235,11 +235,15 @@ impl Ctx<'_> {
     pub(super) fn text(&self, c: &mut ChildSpawnerCommands, font: &str, s: &str, x: f32, w: f32, cy: f32, centre: bool, tint: Color) {
         self.text_aligned(c, font, s, x, w, cy, if centre { JustifyContent::Center } else { JustifyContent::FlexStart }, tint);
     }
+    /// How wide `s` is drawn in `font`, in reference px (0 without the font).
+    pub(super) fn text_width(&self, font: &str, s: &str) -> f32 {
+        self.fonts.0.get(font).map_or(0.0, |f| f.drawn_width(s))
+    }
     /// `s` cut to fit `w` reference px in `font`, ending in "..." when cut (`fit_end`). Text this game makes up (names, addresses,
     /// reasons) can be any length; the retail layout's boxes are not (#750 M).
     pub(super) fn fit(&self, font: &str, s: &str, w: f32) -> String {
         match self.fonts.0.get(font) {
-            Some(f) => fit_end(s, w, |t| f.width(t)),
+            Some(f) => fit_end(s, w, |t| f.drawn_width(t)),
             None => s.to_string(),
         }
     }
@@ -742,7 +746,7 @@ pub(super) fn list_row_cost(
     let fill = BackgroundColor(if picked { self::picked() } else { Color::NONE });
     let tint = if grey { Color::srgba(1.0, 1.0, 1.0, 0.4) } else { Color::WHITE };
     // The label is cut short of the first column right of it (#750 M: names can be any length).
-    let width = |t: &str| ctx.fonts.0.get(BODY_FONT).map_or(0.0, |f| f.width(t));
+    let width = |t: &str| ctx.fonts.0.get(BODY_FONT).map_or(0.0, |f| f.drawn_width(t));
     let columns = [extra, value, cost];
     let ends = if extra.is_some() { ARMS_COLUMNS } else { LIST_COLUMNS };
     let column = columns.iter().zip(ends).find_map(|(t, end)| t.map(|t| w - end - width(t))).unwrap_or(w);

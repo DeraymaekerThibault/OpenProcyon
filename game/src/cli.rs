@@ -20,7 +20,7 @@ const fn flag(name: &'static str, value: bool, scripted: bool, recorded: bool) -
     Flag { name, value, scripted, recorded }
 }
 /// The flags the game knows by kind. Flags that only need their text in `HELP` and are read where they are used are not listed.
-pub const FLAGS: [Flag; 33] = [
+pub const FLAGS: [Flag; 34] = [
     flag("--script", true, true, false),
     flag("--replay", true, false, false),
     flag("--as-player", true, false, false),
@@ -53,6 +53,7 @@ pub const FLAGS: [Flag; 33] = [
     flag("--menu", true, true, true),
     flag("--map", true, true, true),
     flag("--mission", true, true, true),
+    flag("--try-weapon", true, true, true),
     flag("--seed", true, false, true),
 ];
 
@@ -63,7 +64,7 @@ pub fn flag_named(arg: &str) -> Option<&'static Flag> {
 
 /// The environment variables the game reads, with what they do (a test checks each is still read somewhere in the sources).
 /// Reads stay where they are used; this is the one list.
-pub const ENV_VARS: [(&str, &str); 16] = [
+pub const ENV_VARS: [(&str, &str); 18] = [
     ("PROCYON_ASSETS", "folder of the imported assets (default: the checkout's assets/, else the per-user folder)"),
     ("PROCYON_OVERLAY", "where this launch builds its overlay of assets, content and mods"),
     ("PROCYON_FIXED_STEP", "1 or 0: one 33 ms tick per frame (also --fixed-step); 0 switches it off even for --shot"),
@@ -80,6 +81,8 @@ pub const ENV_VARS: [(&str, &str); 16] = [
     ("PROCYON_NIS_SHOT", "<png>: a screenshot 4 s into a cutscene, then quit"),
     ("PROCYON_AUTOINVULN", "autopilot: the player's fleet cannot be sunk or boarded"),
     ("PROCYON_AUTOKILL", "autopilot: sink the pirate once the player is close"),
+    ("PROCYON_UPDATE_CHECK", "0: never ask GitHub for a newer release (the main menu's update line)"),
+    ("PROCYON_UPDATE_FAKE", "<vX.Y.Z>: show that release as newer without asking GitHub (screenshots of the main menu's line)"),
 ];
 
 static ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -132,6 +135,9 @@ Play:
   --menu <name>               open the front end at the screen <name> (skirmish, games, create-network, ...)
   --mod <folder>              load a mod folder over the assets (repeatable, later ones win)
   --only-mod                  with --mod: load only the --mod folders, not the installed mods
+  --try-weapon <gun id>       start a test battle to try one gun (takes --mod): the gun on every mount of the human's ship (--ship,
+                                 else Ship_Navy_Cutter), a target that never fires back (--enemies), which the ship opens fire on
+                                 (auto fire on); an unknown gun, ship or target: the message and exit 2
   --lobby <spec>              set the skirmish lobby up from <spec> (map=<id>;points=N;limit=N;seed=N;slots=human,2*computer)
                                  and launch; leaving the battle (the summary's continue arrow, F10) then exits the process instead of
                                  opening the main menu, so a tool that started the game sees it end
@@ -152,7 +158,8 @@ Developer and smoke-test flags (docs/development.md):
   --shot <file.png>           play the battle and save a screenshot (1280x720), then exit; implies --fixed-step
   --shot-frame <n[,m,...]>    the frame(s) to picture (default 500); --late-frame <n> adds a _late picture
   --script <name>             run a scripted smoke scenario (fxtest, victory, defeat, restart, mission, console, ...)
-  --ship <class>              the human's ship of a --map battle without a lobby (a class name such as Ship_Navy_Frigate)
+  --ship <class>              the human's ship of a --map battle without a lobby (a class name such as Ship_Navy_Frigate); on a
+                              mission map (--mission N, or a map with a mission) the mission's own command ship becomes that class
   --allies <a,b,...>          allied computer ships of that battle; --enemies <a,b,...|none> the enemy ships
   --speed <x>                 game speed multiplier (default 1)
   --seed <n>                  replay a battle's random seed (also PROCYON_SEED); --fixed-step: one 33 ms tick per frame (PROCYON_FIXED_STEP=1)
@@ -186,7 +193,8 @@ Other:
   --version                   print the version and exit
   -h, --help                  print this help and exit
 
-Environment: PROCYON_ASSETS is the folder of the imported assets (default: the per-user folder). Docs: docs/modding.md.
+Environment: PROCYON_ASSETS is the folder of the imported assets (default: the per-user folder); PROCYON_UPDATE_CHECK=0
+turns off the check for a newer release. Docs: docs/modding.md.
 ";
 
 /// Runs `--help`, `--version`, `--scenery-collision`, `--check-mod` or `--dump-schemas <dir>` when given and returns the exit status;
@@ -240,7 +248,7 @@ fn scenery_collision(model: Option<&String>, out: Option<&String>) -> i32 {
     let entry = match crate::authoring::scenery_collision(&bytes) {
         Ok(v) => v.to_string(),
         Err(e) => {
-            eprintln!("{model}: {e}");
+            eprintln!("{model}: {}", e.message);
             return 1;
         }
     };
@@ -355,6 +363,7 @@ mod tests {
             "--check-mission",
             "--dump-schemas",
             "--dump-rule-schema",
+            "--try-weapon",
             "--rule-trace",
             "--why",
             "--rule-report",
@@ -406,7 +415,7 @@ mod tests {
             assert!(HELP.contains(f.name) || INTERNAL.contains(&f.name), "{} is in the table but neither in --help nor internal", f.name);
         }
         let scripted: Vec<&str> = FLAGS.iter().filter(|f| f.scripted).map(|f| f.name).collect();
-        assert_eq!(scripted, ["--script", "--find-games", "--shot", "--menu", "--map", "--mission"]);
+        assert_eq!(scripted, ["--script", "--find-games", "--shot", "--menu", "--map", "--mission", "--try-weapon"]);
         assert_eq!(flag_named("--seed").map(|f| (f.value, f.recorded)), Some((true, true)));
         assert!(flag_named("nonsense").is_none());
     }

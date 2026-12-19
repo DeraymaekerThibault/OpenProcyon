@@ -38,15 +38,19 @@ Source: observed behaviour of the original game, WOT collision definitions and t
   human's own ship takes the difficulty factor like any hit, no cooldown, no ally test); the rock breaks at 0, and a rock the touch breaks counts as destroyed by that ship, so the ship's owner is credited exactly as for a shell kill (the kill count by object type, rule events).
 - **Spill (every hit, shells too):** a hit that leaves its section at 0 hit points (already dead or not) passes 0.4 x its damage
   on to each of the section's neighbours (the WOT section's `adjacent` list), and on again from any neighbour left at 0, each
-  section at most once per hit. Base parts (towers, defence rings) take shells through the same routine, so they spill too.
-- **Sound:** each tick a touching pair has a 7 % chance of a collision sound: a coin picks one of the two hulls, and its section
-  nearest the contact plays `Ship_Collision_Wood` or `_Metal` by material (cloth, stone and others are silent), heard to 700 units.
-  A damaging ram plays the struck section's `Damage_<material>` sound at the contact (once when both struck sections share a
-  material). Lifeboats pass through ships.
-- Remake: the ram factor follows ownership (`ram_scale`); a damaging ram plays the struck section's `Damage_<material>` sound once
-  per shared material, with the shell hit's per-material pool. `collision::sail`, `combat::lob::ram_damage`, `combat::shells::apply_ship_hit` and `apply_base_hit` (spill). PROVISIONAL:
-  a rock touch plays the ship's collision sound (the rock's own impact sound is not read); shells on bases take no difficulty factor
-  (the original applies one on the same routine, but its value for bases is not measured).
+  section at most once per hit. Island parts (towers, defence rings, an armed asteroid's rock) take every hit through the same routine
+  (#950, movement.md "One hit routine"), so they spill too.
+- **Contact effect:** each tick a touching pair has a 7 % chance of a contact effect, with no sound: a coin picks one of the two
+  hulls, and its section nearest the contact throws wood splinters or metal sparks (effects `Ship_Collision_Wood` / `_Metal`;
+  cloth, stone and the rest show nothing).
+- **Sound:** played with the ram hit, so at most once per 3.5 s per ship (the same clock as the damage, started when the ship is
+  created). Allies get the hit too: no damage, but it restarts their clock and sounds. Each ship's section nearest the contact plays
+  its material's collision pool at the contact: `Ship_Collision_Wood01-05` (wood and reinforced wood) or `Ship_Collision_Metal01-05`
+  (metal); cloth, stone and the rest are silent. The pool carries 200 units (full volume within 20). The second ship stays quiet
+  when both struck sections are of the same material. No `Damage_*` sound on a ship's ram. Lifeboats pass through ships.
+- Remake: the ram factor follows ownership (`ram_scale`); the contact effect and the ram's collision sound are in `collision::sail`. `collision::sail`, `combat::lob::ram_damage`, `combat::shells::apply_hit` (spill). PROVISIONAL:
+  a rock touch throws the ship's contact effect and plays the struck section's `Damage_` sound every touching tick (the original's
+  ship-rock routine is not read for either); the difficulty factor on island hits is not measured.
 
 ## A shell's rejection list (unchecked against play; the reset timing measured on retail, 2026-11)
 
@@ -75,17 +79,12 @@ counts ticks from the one after the shot.
 - A whale has the space-object type: against ships, rocks, wrecks and other space objects the only response is a mass-weighted push apart (each moves
   along the contact normal by the depth times the other's share of the total mass); no velocity change, no damage, no sound. Ramming a whale
   does nothing but push. Shells that hit a whale are consumed (or deflected and then inert) without damage, since only rocks take hit points from
-  shells. Islands push a whale out. Remake: shells match. Ships do not push a whale; the whale steers round them instead (Different, engine-added, below). The whale's mass was not read.
-
-## Whales steer round hulls and rocks (engine-added; not the original's behaviour)
-Retail does nothing but push a whale apart from what it touches (above), and the whale's own path following ignores the contact. The remake
-does not push a whale with a ship (no mass for it was read); a flock animal on its path instead looks 2.5 s of swimming ahead (three samples) and
-turns away from a ship's collision box or a rock that its body (the exported box's half diagonal plus 1.5 u of margin) would hit, in proportion to how
-deep the body is inside that clearance, then heads for its next path point again, so it rejoins the path by itself without a recorded detour. It never
-slows. A body that clears it by the margin changes nothing (a ship can pass between two whales that leave the room), and a body at another height does
-not count (whales are not held to the water plane: mission 2 flies them 36 above the ships). A hull that sails onto a whale pushes only the whale
-out. Dragons and every other animal are untouched. Code: `environment/avoid.rs`. PROVISIONAL: the look-ahead, the margin and the turn gain are
-tuned by eye; they are not read from the original.
+  shells. Islands and bases push a whale out (only the whale moves). The push: w = |cos(a)| x D, D the boxes' overlap depth along the 3-D
+  contact normal and a its angle to the horizontal unit normal the push runs along; the first body moves w x m2 / (m1 + m2), the second
+  w x m1 / (m1 + m2), once per 0.033 s step while they overlap (whale mass 2000, #962). Manta rays have no collision response. Remake:
+  `environment::swim::contact`, after the ships' collision pass; shells match. PROVISIONAL: the order of the pairs (each whale in creation order
+  against land, ships, rocks; then whale against whale); a pinned, docked or cinematic-held ship does not move (the whale takes the whole push);
+  a wreck counts as land, so only the whale moves (Different from the push apart above).
 
 ## Teleport and overlap (engine-added; not the original's behaviour)
 'Teleport Group/Unit' sets the position (the first point of the set) and nothing else in the original, so a group lands stacked and ships
@@ -254,5 +253,4 @@ The rope also turns the towee about its tow point so it trails the rope: PROVISI
   (0.16-0.18/s), so it coasts further, and its hull is longer, so resting against the base is plausible for it in the original too.
 - Obstacle avoidance for AI ships: the original's avoider, see [movement.md](movement.md#collision-avoidance-read-from-the-originals-code-2026-10-31).
 - Course preview (`course.rs`) is clipped at the first pose whose box touches visible scenery (`collision::clear_prefix`). It still uses free motion (no drift, no steer-away) and 0.1 s samples, so very thin walls can be stepped over in the preview.
-- Collision sound: not wired. `audio.rs` has only the generic `Sfx` message and no collision event; the `Ship_Collision_*` pools stay unused until the response/sound trigger is recovered.
 - This is discrete contact, not continuous collision detection. Extreme modded speeds/very thin modded boxes and ships spawned completely inside a closed island are not validated. Large fleet/contact stress tests and all 13 missions' changed routes still need playtesting.

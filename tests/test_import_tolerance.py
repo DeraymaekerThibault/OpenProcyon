@@ -104,6 +104,7 @@ class ImportTolerance(unittest.TestCase):
             gun_visual=mock.Mock(side_effect=MdbError("truncated")),
             base_safe_physics=mock.Mock(return_value={}),
             lifeboat_fields=mock.Mock(return_value={}),
+            render_radius=mock.Mock(return_value=None),
         ):
             j = export_combat.export("root", "Ship_X", "out")
         self.assertEqual(j["gun_defs"], {})

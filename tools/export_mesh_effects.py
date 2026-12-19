@@ -1,6 +1,6 @@
 """Ambient effect points of mesh scenes: assets/data/mesh_effects.json = {scene: [{kind, name, descriptor, pos}]} for the MSB nodes of
 kind PlayEffect or VolcanoSmoke (fire stacks, smoke, lighthouse beams, volcano fountains, buoy light). `pos` is the node's own
-position moved with its mesh layer (`with_layer_offset`, as docks; x starboard, y forward, z up); `descriptor` names the effect ('default' leaves it to the node name).
+place in the frame under the scene's root (`mdb_to_glb.place`, as docks; x starboard, y forward, z up); `descriptor` names the effect ('default' leaves it to the node name).
 A node may carry several attributes (one volcano smoke node has both kinds) and gets one entry per attribute.
 `effect` is the effect file the world object names for the point (None for VolcanoSmoke points).
 usage: python -m tools.export_mesh_effects <game_root> <assets_dir>"""
@@ -12,7 +12,7 @@ from pathlib import Path
 from tools import cli
 from tools.gamefs import ci_files
 from tools.jsonio import write
-from tools.mdb_to_glb import with_layer_offset
+from tools.mdb_to_glb import place, scene_poses
 from tools.msb import parse as parse_msb
 from tools.msb import parse_scene
 
@@ -47,20 +47,15 @@ def export(root, out):
         try:
             data = msb.read_bytes()
             scene = parse_scene(data)
-            nodes = {n.id: n for n in parse_msb(data)}
+            nodes = parse_msb(data)
         except (ValueError, struct.error) as e:
             print(
                 f"{msb.name}: skipped ({e})"
             )  # unreadable (modded) scene: no effect points
             continue
         # The lighthouse beam hangs under a layer 8.6 below the object; without its offset it floated above the tower.
-        offsets = {
-            m["name"].lower(): tuple(
-                a - b for a, b in zip(m["pos"], m["pivot"], strict=True)
-            )
-            for m in scene["meshes"]
-        }
-        placed = {n.name: with_layer_offset(offsets, nodes, n) for n in nodes.values()}
+        poses = scene_poses(nodes)
+        placed = {n.name: place(poses, n) for n in nodes}
         points = [
             dict(
                 kind=kind,

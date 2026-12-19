@@ -142,15 +142,36 @@ pub fn interval(boarder: &Strength, target: &Strength, r: f32) -> f32 {
     if weaker <= 0 { 0.0 } else { (TICK_BASE + TICK_SPREAD * r) / (2.0 * weaker as f32) }
 }
 
-static DATA: OnceLock<Value> = OnceLock::new();
-fn data() -> &'static Value {
-    DATA.get_or_init(|| crate::data::try_json(&assets_dir().join("data/boarding.json")).unwrap_or(Value::Null))
+/// One type of `data/boarding.json`: its crew by station and its BoardingEffectPoint nodes (game axes).
+#[derive(Default)]
+struct BoardingEntry {
+    crew: Vec<u32>,
+    points: Vec<[f32; 3]>,
+}
+impl BoardingEntry {
+    /// Lenient, as the authoring tools read the table (`data/ships/resolved.rs`, `--check-mod`): a listed type keeps its place in the
+    /// table whatever its fields hold, and a count or coordinate that is not a number reads as 0.
+    fn from_json(v: &Value) -> Self {
+        let n = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
+        BoardingEntry {
+            crew: v["crew"].as_array().into_iter().flatten().map(|c| c.as_u64().unwrap_or(0) as u32).collect(),
+            points: v["points"].as_array().into_iter().flatten().map(|p| [n(&p[0]), n(&p[1]), n(&p[2])]).collect(),
+        }
+    }
+}
+static DATA: OnceLock<std::collections::HashMap<String, BoardingEntry>> = OnceLock::new();
+/// `data/boarding.json`, read once. A null entry (a mod's `"Type": null` merged in) is no entry.
+fn data() -> &'static std::collections::HashMap<String, BoardingEntry> {
+    DATA.get_or_init(|| {
+        let file = crate::data::load_or_base::<std::collections::BTreeMap<String, Value>>(&assets_dir().join("data/boarding.json"), None, "no type has boarding data from it");
+        file.into_iter().flatten().filter(|(ty, e)| ty != "$schema" && !e.is_null()).map(|(ty, e)| (ty, BoardingEntry::from_json(&e))).collect()
+    })
 }
 /// Crew and boarding points of ships `data/boarding.json` does not list (a mod's ships carry theirs in `ship.json` and the model).
 static MODDED: std::sync::Mutex<Vec<(String, [u32; 8], Vec<Vec3>)>> = std::sync::Mutex::new(Vec::new());
 /// Offers a class's own crew and boarding points; used only for types the retail table lacks.
 pub fn register(entity: &str, crew: [u32; 8], points: &[Vec3]) {
-    if data()[entity].is_null() {
+    if !data().contains_key(entity) {
         let mut m = MODDED.lock().unwrap();
         m.retain(|(n, ..)| n != entity);
         m.push((entity.into(), crew, points.to_vec()));
@@ -158,8 +179,8 @@ pub fn register(entity: &str, crew: [u32; 8], points: &[Vec3]) {
 }
 pub fn counts(entity: &str) -> [u32; 8] {
     let mut out = [0; 8];
-    for (o, v) in out.iter_mut().zip(data()[entity]["crew"].as_array().into_iter().flatten()) {
-        *o = v.as_u64().unwrap_or(0) as u32;
+    for (o, v) in out.iter_mut().zip(data().get(entity).into_iter().flat_map(|e| &e.crew)) {
+        *o = *v;
     }
     if let Some((_, crew, _)) = MODDED.lock().unwrap().iter().find(|(n, ..)| n == entity) {
         out = *crew;
@@ -168,9 +189,22 @@ pub fn counts(entity: &str) -> [u32; 8] {
 }
 /// The object's BoardingEffectPoint nodes in its Bevy frame.
 pub(super) fn points(entity: &str) -> Vec<Vec3> {
-    let f = |v: &Value, i: usize| v[i].as_f64().unwrap_or(0.0) as f32;
     if let Some((_, _, p)) = MODDED.lock().unwrap().iter().find(|(n, ..)| n == entity) {
         return p.clone();
     }
-    data()[entity]["points"].as_array().into_iter().flatten().map(|p| conv(f(p, 0), f(p, 1), f(p, 2))).collect()
+    data().get(entity).into_iter().flat_map(|e| &e.points).map(|&[x, y, z]| conv(x, y, z)).collect()
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+    /// A listed type keeps its place in `data/boarding.json` whatever its fields hold (the authoring tools read it the same way):
+    /// a count or coordinate that is not a number reads as 0 instead of dropping the entry.
+    #[test]
+    fn a_boarding_entry_reads_leniently() {
+        let e = BoardingEntry::from_json(&serde_json::json!({"crew": [2, 3.5, -1, "x"], "points": [[1, 2, "z"], [4]]}));
+        assert_eq!(e.crew, [2, 0, 0, 0]);
+        assert_eq!(e.points, [[1.0, 2.0, 0.0], [4.0, 0.0, 0.0]]);
+        assert!(BoardingEntry::from_json(&serde_json::json!(5)).crew.is_empty());
+    }
 }

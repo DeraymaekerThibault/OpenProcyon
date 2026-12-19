@@ -1,5 +1,5 @@
 //! Crew voice callouts (docs/re/sound.md "Crew voice lines"). `Tracker` turns snapshots of the player's situation into event names
-//! (`content/voice/events.json`); `callouts` queues them and plays one line at a time. PROVISIONAL: the event grouping is the community remake's,
+//! (`content/voice/events.json`); `callouts` queues them and plays one line at a time. PROVISIONAL: the event grouping is the community remake's (but `thrusters_hit`, #913),
 //! the thresholds and 15 s per-event cooldown are guesses; the speaker's voice follows `voice_line`; spotting uses shared sensors. Hazards
 //! (nebula, storm, black hole, asteroids, dragons, whales, currents, meteors), weapon reports (torpedoes, mortars), fires, the
 //! collision alarm and out-of-bounds are reported on entering/starting; the rules' 'Crew Speech - Toggle On Off' mutes them all.
@@ -19,9 +19,22 @@ const COOLDOWN: f32 = 15.0;
 /// per voice line (some events list lines with 1.0 and 0.5), and rolls before or after its interval check.
 fn play_chance(ev: &str) -> f32 {
     match ev {
-        "engine_hit" | "weapons_destroyed" | "fire_weapon" => 0.5,
+        "engine_hit" | "thrusters_hit" | "weapons_destroyed" | "fire_weapon" => 0.5,
         _ => 1.0,
     }
+}
+
+/// The engineer's event for a destroyed section's critical system (docs/re/movement.md "Critical hits"); the other tags are silent.
+/// The subtitles split the engines: ENGINEER07/07B (transformers) go with the transformers, ENGINEER09 (thrusters) with "Engines" (#913).
+fn critical_event(tag: &str) -> Option<&'static str> {
+    Some(match tag {
+        "Power Transformer Engines" => "engine_hit",
+        "Engines" => "thrusters_hit",
+        "Power Transformer Guns" => "weapons_destroyed",
+        "Rudder Linkage" => "rudder_destroyed",
+        "Munnitions" => "ammo_hit",
+        _ => return None,
+    })
 }
 
 /// What `Tracker` watches, gathered from the ECS each frame.
@@ -84,6 +97,8 @@ impl Tracker {
                         Some("pirate") => "enemy_ship_spotted_pirate",
                         Some("navy") => "enemy_ship_spotted_navy",
                         Some("procyon") => "enemy_ship_spotted_procyon",
+                        // The original's lookout: "Ironclad sighted, Cap'n!" for a Dark Matter hull.
+                        Some("ironclad") => "ironclad_spotted",
                         Some("civilian") => "enemy_ship_spotted_civilian",
                         _ => "enemy_ship_spotted",
                     });
@@ -153,6 +168,16 @@ const SPECIES_VOICE: [(&str, &str); 16] = [
     ("Zirrelian", "zi"),
 ];
 /// Dialogue post name -> `crew_arms::ROLES` index.
+/// What the lookout calls a sighted enemy: its race ("pirate", "navy", "procyon", "civilian", else ""), or "ironclad" for a Procyon
+/// hull with a Dark Matter engine (the original picks "Ironclad sighted" over "Procyon vessel sighted" by the engine type alone).
+fn sighting_kind(class: &crate::data::Class) -> &'static str {
+    let race = class.race.to_lowercase();
+    match ["pirate", "navy", "procyon", "civilian"].into_iter().find(|r| race.contains(r)).unwrap_or("") {
+        "procyon" if class.dark_matter => "ironclad",
+        kind => kind,
+    }
+}
+
 const POSTS: [(&str, usize); 7] = [("gunner", 0), ("captain", 1), ("firstmate", 2), ("helmsman", 3), ("engineer", 4), ("rigger", 5), ("spotter", 7)];
 
 /// The faction's generic crew (voice prefix, face) when no named crew member holds the post. The face is the Crew screen's default
@@ -170,7 +195,9 @@ fn faction_crew(race: &str) -> (&'static str, &'static str) {
 /// first named crew member at the line's post whose species voices it, else by the ship's faction crew (`race` = the hull's
 /// race), else the human-male table entry. `exists` says whether a dialogue file was imported.
 pub fn voice_line(event: &str, n: usize, race: &str, posts: Option<&crate::crew_arms::CrewPosts>, exists: impl Fn(&str) -> bool) -> Option<(String, String)> {
-    let files = events().human_male.get(event).filter(|a| !a.is_empty())?;
+    let table = &events().human_male;
+    // A mod's table from before #913 has no thrusters_hit: the thrusters say the shared engine line, as they did then.
+    let files = table.get(event).or_else(|| table.get("engine_hit").filter(|_| event == "thrusters_hit")).filter(|a| !a.is_empty())?;
     let base = files[n % files.len()].as_str();
     let rest = base.strip_prefix("hm")?;
     let role = POSTS.iter().find(|(p, _)| rest.starts_with(p)).map(|(_, r)| *r);
@@ -195,7 +222,7 @@ pub fn plugin(app: &mut App) {
 /// The world around the player that crew callouts react to (beyond the ships).
 #[derive(bevy::ecs::system::SystemParam)]
 struct Surroundings<'w, 's> {
-    mission: Option<ResMut<'w, crate::campaign::Mission>>,
+    mission: Option<ResMut<'w, crate::rules::BattleScript>>,
     table: crate::alliance::Viewer<'w>,
     sensors: Res<'w, crate::environment::Sensors>,
     holes: Query<'w, 's, &'static GlobalTransform, With<crate::blackhole::BlackHole>>,
@@ -236,9 +263,10 @@ fn callouts(
     let mut hazards = vec![];
     let mut reports = vec![];
     hazards.extend(world.sensors.hazards_at(here));
-    if let Some(m) = world.mission.as_deref_mut()
-        && std::mem::take(&mut m.script.helm_off_course)
-    {
+    // The rule's helm line, or the command ship outside its border zone (the helm's border check zeroes its throttle at every think; the
+    // line's cooldown spaces the repeats).
+    let rule_line = world.mission.as_deref_mut().is_some_and(|m| std::mem::take(&mut m.script.helm_off_course));
+    if rule_line || (!hp.destroyed && !ship.zone.contains(here)) {
         reports.push("out_of_bounds");
     }
     let near = |p: Vec3, r: f32| p.distance(here) < r;
@@ -249,7 +277,8 @@ fn callouts(
         hazards.push("asteroids");
     }
     for (e, a, dragon) in &world.animals {
-        if a.visible && !a.dead && world.sensors.player_sees(e, world.mission.as_deref()) {
+        // 'Report spotting' false: no sighting line at all (#913).
+        if a.visible && a.report && world.sensors.player_sees(e, world.mission.as_deref()) {
             hazards.push(if dragon { "dragons" } else { "whale_spotted" });
         }
     }
@@ -271,15 +300,7 @@ fn callouts(
     let now_dead: Vec<bool> = hp.sections.iter().map(|h| *h <= 0.0).collect();
     if dead.len() == now_dead.len() {
         for (k, _) in now_dead.iter().zip(dead.iter()).enumerate().filter(|(_, (n, o))| **n && !**o) {
-            for tag in &lib.classes[ship.class].sections[k].criticals {
-                match tag.as_str() {
-                    "Power Transformer Engines" | "Engines" => reports.push("engine_hit"),
-                    "Power Transformer Guns" => reports.push("weapons_destroyed"),
-                    "Rudder Linkage" => reports.push("rudder_destroyed"),
-                    "Munnitions" => reports.push("ammo_hit"),
-                    _ => {}
-                }
-            }
+            reports.extend(lib.classes[ship.class].sections[k].criticals.iter().map(String::as_str).filter_map(critical_event));
         }
     }
     *dead = now_dead;
@@ -300,10 +321,9 @@ fn callouts(
     let mut races = vec![];
     for (e, _, s, h) in &ships {
         match s.side {
-            _ if !world.table.friendly(s.side) => {
+            _ if !world.table.friendly(crate::alliance::Party::ship(s, &lib)) => {
                 enemies.push((e.to_bits(), world.sensors.player_sees(e, world.mission.as_deref()), h.destroyed));
-                let race = lib.classes[s.class].race.to_lowercase();
-                races.push((e.to_bits(), ["pirate", "navy", "procyon", "civilian"].into_iter().find(|r| race.contains(r)).unwrap_or("")));
+                races.push((e.to_bits(), sighting_kind(&lib.classes[s.class])));
             }
             _ => allies_lost += h.destroyed as usize,
         }
@@ -390,7 +410,20 @@ mod tests {
     #[test]
     fn only_the_half_chance_events_can_stay_silent() {
         assert_eq!(play_chance("engine_hit"), 0.5);
+        assert_eq!(play_chance("thrusters_hit"), 0.5);
         assert_eq!(play_chance("ammo_hit"), 1.0);
+    }
+
+    /// The two engine criticals say different lines (#913); unlisted tags stay silent.
+    #[test]
+    fn engine_transformers_and_thrusters_are_separate_events() {
+        assert_eq!(critical_event("Power Transformer Engines"), Some("engine_hit"));
+        assert_eq!(critical_event("Engines"), Some("thrusters_hit"));
+        assert_eq!(critical_event("Munnitions"), Some("ammo_hit"));
+        assert_eq!(critical_event("Hull"), None);
+        let table: VoiceEvents = crate::data::load(&shipped()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(table.human_male["engine_hit"], ["hmengineer07", "hmengineer07b"]);
+        assert_eq!(table.human_male["thrusters_hit"], ["hmengineer09"]);
     }
 
     #[test]
@@ -410,6 +443,16 @@ mod tests {
         s.sails = vec![0.0, 0.0];
         s.outcome = Some(true);
         assert_eq!(t.observe(s), ["all_sails_destroyed", "mission_won"]);
+    }
+
+    /// A Procyon hull with a Dark Matter engine is called an ironclad; other Procyon hulls and other races keep their race (#290).
+    #[test]
+    fn the_lookout_calls_dark_matter_procyon_hulls_ironclads() {
+        let class = |race: &str, dark_matter| crate::data::Class { race: race.into(), dark_matter, ..crate::fixed_tests::synthetic_class() };
+        assert_eq!(sighting_kind(&class("Procyon", true)), "ironclad");
+        assert_eq!(sighting_kind(&class("Procyon", false)), "procyon");
+        assert_eq!(sighting_kind(&class("Pirate", false)), "pirate");
+        assert_eq!(sighting_kind(&class("Monster", false)), "");
     }
 
     #[test]
@@ -443,12 +486,14 @@ mod tests {
             "put_out_fire",
             "all_weapons_destroyed",
             "engine_hit",
+            "thrusters_hit",
             "weapons_destroyed",
             "rudder_destroyed",
             "ammo_hit",
             "fire_weapon",
             "enemy_ship_spotted_pirate",
             "enemy_ship_spotted_procyon",
+            "ironclad_spotted",
         ] {
             let (f, _) = voice_line(ev, 0, "Navy", None, |_| false).unwrap_or_else(|| panic!("{ev}"));
             assert!(crate::assets_dir().join(format!("voice/{f}.ogg")).is_file(), "{f}");

@@ -28,8 +28,24 @@ class DefaultRelay(unittest.TestCase):
 
     def test_release_json_is_what_the_game_reads(self):
         doc = json.loads(package_release.release_json("relay.example.org:47625"))
-        self.assertEqual(doc, {"relay": "relay.example.org:47625"})
+        self.assertEqual(
+            doc,
+            {
+                "relay": "relay.example.org:47625",
+                "updates": "DeraymaekerThibault/OpenProcyon",
+            },
+        )
+        # #894: no relay, still the update check's repository (`update::release_repo` reads `updates`)
+        self.assertEqual(
+            json.loads(package_release.release_json(None)),
+            {"updates": "DeraymaekerThibault/OpenProcyon"},
+        )
         self.assertEqual(package_release.RELEASE_FILE, "release.json")
+
+    def test_play_txt_says_what_the_update_check_sends_and_how_to_stop_it(self):
+        text = package_release.PLAY
+        self.assertIn("Check for Updates", text)
+        self.assertIn("PROCYON_UPDATE_CHECK=0", text)
 
     def test_play_txt_names_the_relay_and_what_it_keeps(self):
         text = package_release.INTERNET.format(

@@ -181,7 +181,7 @@ fn a_mission_merges_its_rules_by_name_and_ships_by_id_without_saying_so() {
 fn an_extending_mission_changes_one_task_by_name_and_repeated_names_are_left_alone() {
     let tasks = json!([{"Name": "Reach", "text": "Reach the gate", "Active": true}, {"Name": "Clear", "text": "Clear it", "Active": false}]);
     let diff = json!({"extends": "m", "tasks": [{"Name": "Clear", "required": true, "complete_when": [{"Type": "Group Destroyed", "Group Name": "Raiders"}]}, {"Name": "Reach", "$remove": true}, {"Name": "Escape", "text": "Leave"}]});
-    let (merged, warnings) = crate::authoring::extend("maps/m/mission.json", json!({"tasks": tasks}), &diff).unwrap();
+    let (merged, warnings) = crate::authoring::extend(std::path::Path::new(""), "maps/m/mission.json", json!({"tasks": tasks}), &diff).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(merged["tasks"][0]["Name"], "Clear");
     assert_eq!((merged["tasks"][0]["text"].as_str(), merged["tasks"][0]["required"].as_bool()), (Some("Clear it"), Some(true)), "an entry of the parent is merged, not replaced");
@@ -192,12 +192,12 @@ fn an_extending_mission_changes_one_task_by_name_and_repeated_names_are_left_alo
     // a parent that repeats a task name keeps both: a diff entry with that name is left out with a warning, `merge: false` replaces the list
     let twice = json!({"tasks": [{"Name": "A"}, {"Name": "B", "n": 1}, {"Name": "A"}]});
     let change = json!({"extends": "m", "tasks": [{"Name": "A", "x": 1}, {"Name": "B", "n": 2}]});
-    let (merged, warnings) = crate::authoring::extend("maps/m/mission.json", twice.clone(), &change).unwrap();
+    let (merged, warnings) = crate::authoring::extend(std::path::Path::new(""), "maps/m/mission.json", twice.clone(), &change).unwrap();
     assert_eq!(merged["tasks"], json!([{"Name": "A"}, {"Name": "B", "n": 2}, {"Name": "A"}]));
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("merges '/tasks'") && warnings[0].contains("more than one entry"), "{warnings:?}");
     let whole = json!({"extends": "m", "merge": {"/tasks": false}, "tasks": [{"Name": "Only"}]});
-    assert_eq!(crate::authoring::extend("maps/m/mission.json", twice, &whole).unwrap().0["tasks"], json!([{"Name": "Only"}]));
+    assert_eq!(crate::authoring::extend(std::path::Path::new(""), "maps/m/mission.json", twice, &whole).unwrap().0["tasks"], json!([{"Name": "Only"}]));
 }
 
 #[test]
@@ -222,7 +222,7 @@ fn check_mod_reports_misuse_with_file_and_pointer() {
     std::fs::write(m.join("data/a.json"), r#"{"x": 1}"#).unwrap();
     std::fs::write(m.join("data/b.json"), r#"{"extends": "a", "merge": {"/list": "id"}, "list": [{"id": 1, "$remove": true}]}"#).unwrap();
     std::fs::write(m.join("data/c.json"), r#"{"extends": "a", "merge": {"/list": "id"}, "list": [{"n": 1}]}"#).unwrap();
-    let found = check_mod_with(&m, None, &[]);
+    let found = check_mod::check_mod_with(&m, None, &[]);
     let at = |file: &str| found.iter().find(|f| f.file == file).unwrap_or_else(|| panic!("{file}: {found:#?}"));
     let (warn, error) = (at("data/b.json"), at("data/c.json"));
     assert_eq!((warn.level, warn.path.as_str(), warn.pointer.as_str()), (Level::Warning, "list", "/list"), "{warn:?}");

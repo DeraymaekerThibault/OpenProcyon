@@ -19,3 +19,4 @@ Files that ship with the code. Everything here must be our own work or carry a l
 | `templates/ambush-on-arrival.json` | mission template (ambush on arrival), `docs/modding.md` "Mission templates" | hand-written for this project |
 | `templates/escort-to-gate.json` | mission template (escort to a gate), `docs/modding.md` "Mission templates" | hand-written for this project |
 | `templates/sink-group.json` | mission template (sink a group to win), `docs/modding.md` "Mission templates" | hand-written for this project |
+| `templates/survive.json` | mission template (survive a time to win), `docs/modding.md` "Mission templates" | hand-written for this project |

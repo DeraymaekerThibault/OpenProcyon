@@ -94,7 +94,8 @@ impl Script {
         self.diag.last.insert(i, failed.to_vec());
         self.diag.state.remove(&i);
         let why: Vec<String> = failed.iter().map(|&c| format!("#{} {}", c + 1, self.explain(&r.conds[c], w))).collect();
-        info!("t={:.1} rule trace: '{}' (rule #{i}) waits for {} of {} conditions: {}", self.time, self.diag.name(i), failed.len(), r.conds.len(), why.join(" | "));
+        // The first false condition stops the rule (the ones after it are not evaluated this pass).
+        info!("t={:.1} rule trace: '{}' (rule #{i}) of {} conditions waits for {}", self.time, self.diag.name(i), r.conds.len(), why.join(" | "));
     }
 
     /// One condition as the trace shows it: its Type and fields, then what the world says about each name it reads.
@@ -241,7 +242,7 @@ mod tests {
         let mut s = script();
         s.diag.all = true;
         s.step(&[fleet()], 0.1, false);
-        assert_eq!(s.diag.last.get(&1), Some(&vec![0, 1]), "the flag and the volume are both false");
+        assert_eq!(s.diag.last.get(&1), Some(&vec![0]), "the flag is false; the volume after it is not evaluated");
         s.flags.insert("Go".into(), true);
         s.step(&[fleet()], 0.1, false);
         assert_eq!(s.diag.last.get(&1), Some(&vec![1]), "the flag now holds");

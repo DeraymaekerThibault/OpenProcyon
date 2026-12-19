@@ -1,6 +1,7 @@
 """Export the nebula / solar storm / meteor storm setups of every world (World/*.twt, World/SinglePlayer/*.twt) into the
 matching assets/maps/<id>.json as "nebulae", plus the GeoSolar mesh and the weather sounds.
-Each entry: the rule's 'Setup Nebula' fields, its polygon (game x, y) and the cloud/storm/meteor point sets (pos, magnitude).
+Each entry: the rule's 'Setup Nebula' fields, its world object's position (game axes), its polygon (game x, y) and the
+cloud/storm/meteor point sets (pos, magnitude).
 usage: python -m tools.export_nebulae <game_root> <assets_dir>   (patches existing map files; run after export_maps/export_campaign)
 """
 
@@ -17,6 +18,7 @@ from tools.gamefs import ci_files
 from tools.jsonio import write
 from tools.mdb_to_glb import convert
 from tools.models import model_path
+from tools.wot import objects, parse_text
 
 SOUNDS = [
     "Ambience_SolarStorm_Loop",
@@ -31,6 +33,12 @@ def nebulae(text, source):
     campaign.SOURCE = source
     m = parse_mission(text)
     env = m["environment"]
+    # where each world object is placed: the nebula object's position is the AI's avoidance sphere (#976)
+    placed = {
+        o["id"]: o["pos"]
+        for o in objects(parse_text(text, source)[0])
+        if o["id"] is not None
+    }
     out = []
     for n in env["nebulae"]:
 
@@ -47,6 +55,11 @@ def nebulae(text, source):
                     for g, ids in m["groups"].items()
                     if n.get("World Object ID") in ids
                 ],
+                **(
+                    {"pos": placed[n.get("World Object ID")]}
+                    if n.get("World Object ID") in placed
+                    else {}
+                ),
                 "polygon": m["volumes"].get(n["Polygon Name"], []),
                 "cloud": {
                     "effect": n["Nebula Cloud Effect Name"],

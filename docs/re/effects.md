@@ -106,9 +106,20 @@ glow's size is #752).
   The same routine forces D = 0 for an effect that is off screen, so it emits at its low-detail rate. Remake: `fx::sim::effect_distance`,
   a sphere of radius 1 at the effect's origin against the camera's view (PROVISIONAL: the radius is the one recorded for the off-screen
   freeze in `gunnery.md`, assumed to be the same test). The freeze itself is not modelled.
-* Rectangle2D render info: per particle it stores four floats evaluated at the particle's age (default -1, 1, 1, -1) and exposes them
-  through a getter (default infos return false). The consumer that builds the quad was not found, so the remake still
-  multiplies them by the size curve. The Damaged Section smoke texture is 32x128, matching its tall rectangle (about 1:4), so the tall plume itself is probably right.
+* Rectangle2D render info: per particle it stores four floats evaluated at the particle's age (default -1, 1, 1, -1); the quad
+  builder below reads them. The Damaged Section smoke texture is 32x128, matching its tall rectangle (about 1:4).
+
+## Particle quad
+(Static reading of the original, not yet checked on a running game; settles #752.) A particle's quad spans **-size .. +size** on
+both axes, so it is **2 x size** wide and high, with or without a Rectangle2D:
+* every quad starts from the corners (-1, 1), (-1, -1), (1, -1), (1, 1);
+* a primitive with a Rectangle2D replaces them with its four curves (defaults -1, 1, 1, -1, the same square); a rotation turns them;
+* the corners are turned into the view basis, then multiplied by the particle size: the size curve, or **0.08** when the primitive has
+  none, times a distance factor when the primitive uses distance size scaling.
+Remake: `fx::draw`. Distance size scaling (`DistanceSizeScaling`: min distance, max distance, the size multiply at the min
+distance; 20 primitives, cannonball and carronade trails, ship-death chunks, crater smoke, ...) shrinks a particle near the camera:
+the multiply at or inside the min distance, full size at or beyond the max. PROVISIONAL: linear in between (the curve is not read). Example: the Grav Charge's `GravCharge_Medium_Bullet` Core at size
+1.0-1.5 is 2.0-3.0 units across, which covers the 2.88-long charge mesh.
 
 ## Particle initialisation
 Position and velocity are sums of: position emitter, angle emitter, **source emitter** (adds only a *position*
@@ -240,8 +251,8 @@ destroyed. PROVISIONAL: the fraction is speed over Full (the original multiplies
 
 **Engine flame** (`NavyEngine_*`, one particle system): 2 particles per tick x the rate multiplier, life 1 s, size 0.4 (Medium) to
 1.6 (ExtraHeavy), launched astern at `LengthInterpolator` (4 to 16 units/s) x the velocity multiplier, so the plume length follows
-speed. Remake: `combat::engine_rate`, `fx::Fx::vel_scale`. Still provisional: `size_scale` 2.6 (the data sizes give a thread
-against the reference footage; whether a particle's quad is size or twice size without a Rectangle2D is undecided).
+speed. Remake: `combat::engine_rate`, `fx::Fx::vel_scale`. Still provisional: `size_scale` 1.3 (fitted as 2.6 against the reference
+footage while the remake drew quads half their size; to be checked again, 1 if the fit was also off).
 
 **Wake** (`Wake_Light/Medium/Heavy`, one Trail primitive): `BackDrift` 0.11 / 0.13 / 0.15, `OutDrift` 0.02 / 0.04 / 0.05,
 `InitialWidth` 30 / 40 / 50 (constructor defaults 0.15 / 0.05 / 3). Per engine tick, in world space:
@@ -283,12 +294,20 @@ clip only moves the section meshes.
 
 The timeline is data, in two parts. Each ship's mesh scene carries one clip `ANIMATION00` (2-20 s) that moves the section layers
 rigidly (translation up to 17 units, rotation up to 8.5 rad; values are offsets from the rest pose). It starts 0.14 s after the
-kill and plays once; the ship is removed 0.14 s + the clip length after the kill. Each damage section's WOT association also
+kill and plays once; the ship is removed 0.14 s + the clip length after the kill (Cutter 3.14 s). Each damage section's WOT association also
 carries `destructFx = { effect start end ( a b c ) }`, e.g. the Cutter's bow `Final_Ship_Chunk 2.9 3.0`, stern `1.9 2.0`, upper mast
-`0.9 1.0`, mid hulls `none 0 2`. When the clip time passes a section's `start` the section is hidden and its effect bursts
+`0.9 1.0`, mid hulls `none 0 2`. On each tick after the 0.14 s step, a section whose `start` has passed (strictly) is hidden and its effect bursts
 (`start` is the clip's end for that piece minus 0.1 s). The three numbers are **where the burst appears**, a point in the section's
-own frame read in the order first, third, second (game x, y, z), not a velocity. Sections with `none` and start 0 stay until `end`
-(PROVISIONAL; the earlier frames show the mid hulls drifting away, and a hide at start 0 would remove them at once). A mast that broke off earlier in the fight keeps
+own frame read in the order first, third, second (game x, y, z), not a velocity. The `end` is not used. A section is hidden by
+not drawing its own mesh: what hangs under its node (a child layer, the falling debris below) still draws. Sections with `none`
+and start 0 (the Cutter's mid hulls) are hidden on the first tick after the step; the pieces seen drifting away are the debris
+pieces of "Death wipe", not the hull's nodes (#964). At the step every layer of the hull also gets a `Falling_Debris` effect,
+attached to it. When more than the clip's length has passed since the step, the object is queued for removal; a scene without an
+`ANIMATION00` clip counts as length 0, so it is removed on the first tick after the step, 0.14 s plus one tick after the kill.
+No base scene has one (their `ENVIRONMENT` and crane clips play on until removal), nor do the sloops, gunboats, fishing boats, the
+weapon barge, the armed asteroids and some lifeboats; a killed base takes this path: its sections go down at once without bursts,
+the entries with a start of about zero burst on the next tick, then it goes. Dragons share the manager in the original, but are
+never destroyed here (#980). A mast that broke off earlier in the fight keeps
 tumbling away for 6+ s: see "Section debris" below.
 
 ### Death wipe (0.14 s after the kill)
@@ -300,7 +319,7 @@ Man-O-War (game time 104.5 s): the five sections with a debris piece are the bow
 rudder were lost earlier and had dropped theirs, the three masts were still standing and three new pieces appeared one tick after
 the wipe; a standing section without a piece (1100 HP, 197 left) gave none. The pieces ended 7.9 to 11.7 s later.
 When the dying ship is the player's own flagship the original also speaks the "section lost" lines for each section kind; not built.
-Remake: `combat::damage::death_wipe`, called once from `breakup` when the 0.14 s have passed; it works from each section's damage level
+Remake: `combat::damage::death_wipe`, called once from `sink_clock` on the first tick past the 0.14 s; it works from each section's damage level
 (not yet lost), not from the stored health, which stays as the hull died.
 
 ### Death drive (what a dead hull does until it is removed)
@@ -328,10 +347,14 @@ passed (`Sinking::drive_health`; the stored health, crew speech and damage looks
 have no captain loop (`ai` returns early there), so a dead mission ship holds its last throttle, rudder and course.
 
 Implementation (`combat/mod.rs`, `clips.rs`): death marks Health destroyed and reports ShipLost at once, plays the class explosion
-and the death sound, then plays the clip on the section mesh nodes (normal and damaged variants), hides and bursts each section as
-above, and at the end removes the presentation and queues the ship itself for removal (it goes at the start of the next tick; the rules keep a record of it as destroyed). The exporter writes
+and the death sound, then plays the clip on the section mesh nodes (normal and damaged variants) between ticks (`breakup`). The tick
+(`sink_clock`) does the step (wipe, `Falling_Debris` on each section's drawn layer node), hides the section meshes and bursts
+their effects as above, and at the end removes the presentation and queues the ship itself for removal (it goes at the start of the
+next tick; the rules count it as a member of its group until then, #994). The exporter writes
 `sections[].destruct` = {fx, start, end, point} (point in game axes, already reordered). Dev kills (K/J, `--script victory|defeat`)
-zero the core and go through the same path. Classes without a clip hold 1 s.
+zero the core and go through the same path. PROVISIONAL: the original attaches `Falling_Debris` to every layer of the scene; the
+remake to the drawn mesh node of each section (the damaged one of a section lost earlier); the step does not swap the meshes of swappable sections (the original does, by the
+wipe); the clip and the removal are timed from 0.14 s after the kill, not from the step's tick (at most one tick apart).
 
 ### Break-apart animation clips (mesh scene animations)
 `data/animations.json` holds every clip (`tools/export_animations.py`). Values are offsets added to the node's rest position and rest
@@ -339,11 +362,14 @@ yaw/pitch/roll; the rotation is rebuilt from the summed angles (yaw about up, th
 Every pose of a mesh layer, the clip's included, is placed as its position minus its pivot turned by that rotation: a layer's mesh is
 modelled around its pivot, so the layer turns about the point its position names. Norville's windmill: the blades are modelled about
 a hub 13.2 units above the layer origin, the layer's rest yaw is -0.57 rad (blades facing out from the tower), and the clip is one
-full pitch turn (-2 pi) about that yawed starboard axis every 16.7 s, the hub fixed. Remake (`clips::Clip::pose`): applied to a
-layer that has no layer under it, no rotated parent and a name used once in its scene. PROVISIONAL: other layers (crane arms, whose
-parents are rotated; the Iron-clad mines and Whocaresville scenes, which repeat a layer name three times; the remake draws one) keep
-the pose without pivot and rest angles until scene hierarchies are built; whether a parent's position minus pivot also shifts its
-children (it would lower Norville's windmill by 6.5) is not settled. No ship clip returns to its start (0 of 41). Other scenes: the animals' swim cycles are rotations of their bones
+full pitch turn (-2 pi) about that yawed starboard axis every 16.7 s, the hub fixed. Every element is placed this way under its
+parent's pose, so whatever hangs under an animated element follows its shift and turn (#964). Remake (`clips::Clip::pose`): a clip
+lists, besides the elements it animates, every element above and below them with their rest values (`tools/export_animations.py`), and
+a node is posed by how its element moves along that chain; the break-up also carries the hull's guns (on their section's layer) and
+flags (on the root) with the clip (`Clip::carry`). 17 ship clips animate the scene's root: the whole hull sinks (Navy Frigate 20.8
+units, StarHammer 65) and tilts while its layers break apart. PROVISIONAL: a mesh name used more than once in a scene (the Iron-clad
+mines' wheels, Whocaresville, the Procyon base's cranes) is drawn once, posed as the last element of that name; scars and effects
+already playing stay where the hull was (they hang on the ship, not on its nodes). No ship clip returns to its start (0 of 41). Other scenes: the animals' swim cycles are rotations of their bones
 (whale up to 0.6 rad, manta 1.0, dragon 1.4 plus up to one unit of translation); base windmills (clip `ENVIRONMENT`, also some mine
 and shipyard machinery) loop from spawn, one full turn (-2 pi) over 10-16.7 s (`clips::play_loops`); base cranes (`CRANES`, or `CRANES01`-`04` for the dock point of that number) run 10 s from their first frame while a ship sits docked at a matching point and stop on their end pose (`docking::play_cranes`). PROVISIONAL: that docking starts them is the owner's reading (the clips are matched to dock points by name); the exact start/stop moments in the dock routine are not measured. The smoothing value of a key picks the curve
 (see "Animal skeletons").
@@ -362,9 +388,10 @@ stored tangents, 2 (nearly every key) Kochanek-Bartels from the key values with 
 incoming tangent is only the chord, so two-key channels are straight lines). The dragon's clip always loops from a random start
 phase at 0.2 x its speed, held between 0.8 and 1.3; the whale's loops at 1 from a random phase but only while it moves (frozen
 otherwise). Remake: `tools/skin.py` bakes the skeleton, weights and clip (sampled at 30 per second) into the animal's GLB;
-`environment::play_clips` / `clip_rates` play it. PROVISIONAL: weights are normalised per vertex (stored values are small and do
-not sum to one; most vertices have a single bone), at most four kept; the whale's on/off value is read as its speed; the manta ray
-is not exported.
+`environment::play_clips` / `clip_rates` play it; a whale's phase is a draw from the battle's stream at its first tick and its clip
+runs while its throttle is at least 0.01 (#962). PROVISIONAL: weights are normalised per vertex (stored values are small and do
+not sum to one; most vertices have a single bone), at most four kept; the dragon's phase comes from its entity, not a draw; the manta
+ray is not exported.
 
 ### Ambient effect points on scenery
 A mesh scene node can carry a `PlayEffect` attribute; the world object that uses the scene lists it under the node's name with a
@@ -443,7 +470,14 @@ piece's material and the effect and sound hooks at the end; the 5 / 7 draws only
   crew rule above. Fires kill: that Cutter burnt to 0 HP on every section. A section can carry several fires at once
   (five on one section in one save).
 - Remake (`combat::damage::fire_fighting`): the crew rule above, with the same crew slots as damage control (every ship its
-  own crew: bought or generic, empty slots rating-1 hands at 0.1, leadership bonuses as in crew.md). PROVISIONAL: at most one fire per section (retail allows several).
+  own crew: bought or generic, empty slots rating-1 hands at 0.1, leadership bonuses as in crew.md). As in retail, a section can carry several fires. Not retail: a fire's intensity stops at the largest finite number,
+  so one doubling under a floor for over 12 minutes stays a number.
+  Each burn goes through the one hit routine (`combat::shells::apply_hit`, #950): it spills when it leaves its section at 0, and a
+  burn that would take a section under the script floor is dropped whole (#982; read, not yet checked in play). The tick does not
+  look at what its burns did: a fire goes out only when the crew brings it to exactly 0 or its section is at 0. Under a floor no section
+  reaches 0, so a fire whose burn is dropped burns on and doubles (less what the crew fights each tick); ignition is blocked only at a
+  floor of 1.0, so fires still start under a partial one. Once the floor is lifted, or lowered far enough for the burn to fit above it,
+  the next burn lands with the whole built-up intensity (difficulty-scaled), and if it takes the section to 0 the 0.4 spill runs from it.
 
 ## Black holes (Vortex primitive, spawn, point update; Trail)
 Terrain_BlackHole_* WOTs name a render mesh, a radius, `Magnitude` (the pull, below), an ambient sound and a
@@ -477,57 +511,67 @@ core: run by fx/) plus a `Vortex` primitive, implemented in `game/src/blackhole.
     inside the edge, Frigate 0.040 and Man-O-War 0.033 at full depth (the Man-O-War the same at 105 and 48 units).
   - **Breaking free.** A ship that breaks free of the snap falls freely: its velocity follows v' = a − k v with the hull's
     own rate k = MaxThrust / (MaxSpeed × Mass) (Cutter 1.862/s), so it settles at A / k (Cutter 2.42 units/s, measured
-    within 0.05 units over a 37 s fall). Inside R/4 the pull stops and the speed decays at the same rate. What triggers the
-    break is not known (PROVISIONAL): both Cutter runs broke free ~21 s after stopping 122.5 units out, at 120.5 units where
-    a ≈ 2.9-3.0 units/s²; a Frigate (a ≤ 1.26) resting 45 s and a Man-O-War (a ≤ 1.04) resting 200 s never did. Both Cutter
-    runs started at the same spot, so time spent inside and depth cannot be told apart; the remake breaks free at
-    a ≥ 2.9 units/s².
+    within 0.05 units over a 37 s fall). Inside R/4 the pull stops and the speed decays at the same rate. The break comes
+    from the snap: one tick of pull must reach 0.1 units/s, a ≥ 0.1 / 0.033 ≈ 3.0 units/s² (both Cutter runs broke free ~21 s
+    after stopping 122.5 units out, at 120.5 units where a ≈ 2.9-3.0 units/s²; a Frigate (a ≤ 1.26) resting 45 s and a
+    Man-O-War (a ≤ 1.04) resting 200 s never did).
   - **Class.** Full-depth pull A: Cutter 4.50, Frigate 1.21-1.26, Man-O-War 0.99-1.04 units/s². The original's hull factor
     (read from its code, #643) is A = Magnitude × min(0.31546 × Y / Mass, 0.0005), Y the collision box's forward extent
     (MaxExtents.y: 6.5, 8.5, 14), applied in the hull's horizontal plane. It gives 4.50 (capped), 1.21 and 0.99 with no fitted
     number. So no hull is pulled harder than 0.0005 × Magnitude: 4.5, 7.5 and 12.5 units/s² on the Small, Medium and Big holes,
     and the cap binds for light hulls. That Y is MaxExtents.y is an inference from the three classes (PROVISIONAL). The earlier
     fit (1330 × full box length / Mass) matched the three classes but pulled light hulls far too hard.
-  - **Kill.** A ship, under way or not, is destroyed about 1.1 s after it comes inside R/4 (Cutter at 35.3 units, Frigate
-    at 32.4; the pull ends at 36.5 ± 0.5). The hull then breaks up where it is (the distances logged earlier, 33.6 and ~21
-    units, were where the wreck stopped).
+  - **Kill.** A ship, under way or not, is destroyed the first tick it is at or inside R/4 (the pull ends at 36.5 ± 0.5); the
+    measured lag of about 1.1 s (Cutter at 35.3 units, Frigate at 32.4) is the destruction sequence that follows, not a delay
+    in the rule. The hull then breaks up where it is (the distances logged earlier, 33.6 and ~21 units, were where the wreck
+    stopped).
+  - **The rule (#961; unchecked against play).** Each tick, before ships and rocks take their own movement
+    step, the hole walks every object in the world and acts on visible ships (hidden ones are skipped), rocks and torpedoes;
+    nothing else (mines, ordinary shells, whales and dragons are untouched). It does not look at friend or foe, nor at whether
+    a ship is under way, docked, sinking, towed or pinned. With d the 3-D distance to the centre: beyond R nothing; for
+    R/4 < d < R a force Magnitude x min((1 - d/R) / 0.25, 1) (full inside 0.75 R, linear to 0 at R) along the unit vector to
+    the centre turned 15 degrees about the vertical axis (clockwise seen from above, the same side for every object; the
+    vertical part is lost in the horizontal projection below). At d ≤ R/4 (exactly a quarter for every hole) there is no pull:
+    a ship's core hit points go to 0 that tick and every tick it stays inside (the destruction itself begins only once), the
+    hole's owner the killer; a rock takes exactly all its hit points and is destroyed; a torpedo is not harmed. A destroyed
+    ship stays in the world through its whole explosion clip and is removed the tick after, so a sinking hull keeps being
+    pulled until then.
+  - **The field routine** (shared with etherium currents and gravity charge wells, docs/re/nebula-landmark.md and
+    docs/re/gunnery.md): the force is cut to its part in the hull's horizontal plane, scaled by a per-class response g and
+    divided by mass. Ships (and whales and dragons, which no field touches) g = min(0.31546 x bow, 0.0005 x mass), so the
+    acceleration is |F| x min(0.31546 x bow / mass, 0.0005) (the Class law above); torpedoes 0.6; rocks 0.1 with the rock's
+    own definition mass (huge 60000, large 40000, medium 20000, small 10000, dark matter 20000), so a rock accelerates at most
+    |F| x 0.1 / mass. The acceleration a feeds the object's field velocity v, separate from its engine velocity: per tick of
+    dt = 1/30 s, v gains dt x (a - k v), the object moves dt x v, and a field speed under 0.1 is zeroed (k the hull's MaxThrust /
+    (MaxSpeed x Mass)). A not-movable object (the rules' Set Movable off) gathers the force and steps the velocity
+    but its position writes are dropped: a pinned ship below 3.0 units/s² is snapped to 0 every tick, above it the stored
+    velocity carries it off the moment it is freed. A tow link only moves positions and never changes the pull.
   - Destruction by the hole credits no kill: the Game Summary showed the computer with 0 Ships Sunk, and our Damage Taken only
-    counted the earlier gunfire.
-  - **Unchecked against play.** Per tick, for anything overlapping the hole: nothing beyond R; pull between R/4 and R
-    (ramp (1 - d/R) / 0.25, capped at 1), destroy at or inside R/4 for every class (a ship's core HP goes to 0, the hole is the
-    killer, no credit; rocks die at their full hit points; torpedoes are pulled and survive). The pull direction is the line to the centre turned
-    15 degrees clockwise seen from above. The pull is an acceleration, Magnitude x min(0.31546 x MaxExtents.y / Mass, 0.0005) (the
-    Class law above). Why a resting ship creeps then falls: speeds under 0.1 are snapped
-    to 0 each tick, so a resting ship only creeps until one tick of pull (at 30 Hz) reaches 0.1, i.e. pull 3.0. Medium hole: only
-    the Cutter breaks free (7.5); Large: Cutter 12.5 and Frigate 3.4, the Man-O-War (2.8) never. Nothing in the pull or the
-    kill looks at whether the ship is under way. The 1.1 s lag is probably the destruction sequence. The Star mortar blast pushes through the same acceleration
-    helper, so its push takes the same capped hull factor (12000 x the factor for up to ~2.7 s; not built here; displacement
-    PROVISIONAL, likely under a few units). A gravity charge's well uses it too (built).
-  **Which kinds a hole acts on** (unchecked against play, 2026-11; not measured): ships, rocks and torpedoes, nothing else. Ordinary shells and
-  the other bullets carry none of the three kinds and are skipped (an earlier note said shells were pulled: that was wrong, the kind it meant is the
-  torpedo). Inside R/4 a ship's core goes to 0 (no credit), a rock takes damage equal to its whole hit points, a torpedo is not harmed. The pull on a rock
-  goes through the same force helper but with the rock's own response of 0.1 along both horizontal hull axes and 0 vertically, against a ship's 0.6 on every axis
-  (so a rock is pulled at about a sixth of a ship's rate per unit force over mass; mass and hull-length factor for rocks not read: PROVISIONAL). Remake:
-  `blackhole.rs` acts on ships only (rocks and torpedoes missing).
-  Remake (`blackhole.rs`): exactly the law above for every free, undocked ship, with A = Magnitude × min(0.31546 × MaxExtents.y /
-  Mass, 0.0005), D = R/4, the break-free threshold 3.0 units/s² and the 1.1 s kill inside R/4, credited to nobody in the Game Summary.
-  The vortex's KILL_RADIUS only ends its ribbon points. Computer captains keep out of the radius (movement.md).
-  A ship the rules pinned ('Set Group/Unit Movable' FALSE) is neither pulled nor destroyed: missions 4 and 11 strand ships at a
-  hole's rim that way until the player comes to tow them (inferred from the scripts, PROVISIONAL). The light `_Feather` hulls they
-  use (Mass 2000-4000) feel the capped pull. Mission 11's SS Harvester (Mass 2000, 11.6 units inside a Small hole's rim) gets 1.44
-  units/s² there, under the 3.0 break-free line, so it stores no pull speed (a retail save, 26 s in) and creeps when released.
-  Mission 4's St. Christopher (Tender Feather, Mass 4000, MaxExtents.y 11, 8.9 units inside a Medium hole's rim) creeps at about
-  0.034 units/s once released and breaks free about 26 units deep, roughly 280 s later (the earlier law gave about 80 s, too little
-  to save it); the core follows about 9 s after. A tow does not stop a falling ship (`docs/re/collision.md` "Tow constraint"), so
-  the player must link the tow before the break-free. Unchecked in play: the tender's creep speed just after release.
+    counted the earlier gunfire. The original names the hole's owner as the killer; holes have no owner here.
+  - Remake: the law is `blackhole::Pull` (`force`, `at`, `core`), the hull term `blackhole::hull_factor`; `field::forces`
+    applies the hole, the current and the well and kills in the core, `field::integrate` runs the field velocity
+    (`field::FieldVelocity`). A rock destroyed in the core sends `Destroyed` with the hole as the killer, so no player is
+    credited. PROVISIONAL: a rock's drag rate k is not read (the remake uses 1/s, `field::ROCK_RATE`); no retail field gives a
+    rock more than 0.4 units/s², far under the snap, so it never keeps a velocity. PROVISIONAL too: hidden rocks are left
+    alone (as by collisions); hulls the helm does not steer (pinned, docked) take no yaw push from a current; a torpedo's field
+    move is not swept for hits. The Star mortar blast pushes through the same routine in
+    the original (12000 x the hull term for up to ~2.7 s; not built here). The vortex's KILL_RADIUS only ends its ribbon
+    points. Computer captains keep out of the radius (movement.md).
+  - Missions 4 and 11 strand ships at a hole's rim with 'Set Group/Unit Movable' FALSE until the player comes to tow them.
+    Pinned, they stay put but are pulled (and a pinned ship in the core dies). The light `_Feather` hulls they use (Mass
+    2000-4000) feel the capped pull. Mission 11's SS Harvester (Mass 2000, 11.6 units inside a Small hole's rim) gets 1.44
+    units/s² there, under the 3.0 line, so it stores no pull speed (a retail save, 26 s in) and creeps when released.
+    Mission 4's St. Christopher (Tender Feather, Mass 4000, MaxExtents.y 11, 8.9 units inside a Medium hole's rim) gets about
+    1 units/s², creeps at about 0.034 units/s once released and breaks free about 26 units deep, roughly 280 s later; the core
+    follows about 9 s after. A tow does not stop a falling ship (`docs/re/collision.md` "Tow constraint"), so the player must
+    link the tow before the break-free. Unchecked in play: the tender's creep speed just after release.
 * Unknown: strip UV mapping/blend (ours: additive, v = 0.5 per segment), the funnel mesh
   (not drawn: the reference video shows only the glow, beams and ribbons).
 
-## Plank sprites (Splintering_Wood, Boarding_Fight) - PROVISIONAL scale
-These effects' particles carry a 2D rectangle but no size entry (planks 2x20 up to 6x20, boarding sprites 2x11). Drawn at face value a splinter
-is a plank the length of a ship (owner playtest). The original sends no scale message when it plays them and the renderer was not decoded, so
-the remake multiplies such rectangles by 0.1 (`fx::Prim::rect_scale`); rectangles that have a size entry (ship-death streaks, debris smoke)
-keep their authored size. Tunable: confirm against retail footage.
+## Plank sprites (Splintering_Wood, Boarding_Fight)
+These effects' particles carry a 2D rectangle but no size entry (planks 2x20 up to 6x20, boarding sprites 2x11). With no size curve the
+size is 0.08 ("Particle quad"), so a 2x20 plank is 0.16 x 1.6 units (the remake's earlier guess, the rectangle x 0.1 at half size, gave
+0.2 x 2.0).
 
 ## Keys-only rate curves (decoded)
 A particle-rate curve flagged `UseValuesAtKeysOnly` (exported as `keys_only`) is not a per-tick rate: it returns its value only on the tick

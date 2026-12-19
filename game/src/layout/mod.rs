@@ -123,6 +123,7 @@ struct GunSnap {
     recharge: f32,
     armed: bool,
     volley: bool,
+    detonate: bool,
     icon: String,
 }
 
@@ -192,6 +193,8 @@ struct Snap {
     players_changeable: bool,
     /// Every live boarding fight, by its boarder: the player's side's share of strength, and whether the player's side boards.
     fights: std::collections::HashMap<Entity, (f32, bool)>,
+    /// The mission's journal, while it is open.
+    journal: crate::menu::journal::Journal,
 }
 
 /// A row of the player list as the layout shows it.
@@ -268,7 +271,7 @@ struct Sources<'w, 's> {
     vtime: Res<'w, Time<Virtual>>,
     /// The frame's game clock, as the classic HUD's animations read it.
     time: Res<'w, Time>,
-    mission: Option<Res<'w, crate::campaign::Mission>>,
+    mission: Option<Res<'w, crate::rules::BattleScript>>,
     toggles: Res<'w, crate::panels::Toggles>,
     fleet: Res<'w, crate::panels::FleetHud>,
     chat: Res<'w, crate::panels::ChatLog>,
@@ -276,6 +279,7 @@ struct Sources<'w, 's> {
     speed: Option<Res<'w, crate::panels::SpeedControl>>,
     head: Res<'w, crate::panels::HeadState>,
     armed: Option<Res<'w, combat::ArmedBank>>,
+    fused: Option<Res<'w, combat::FusedBanks>>,
     #[allow(clippy::type_complexity)]
     player: Query<
         'w,
@@ -323,6 +327,7 @@ struct Sources<'w, 's> {
     loading: Option<Res<'w, crate::loading::Loading>>,
     screen: Res<'w, crate::rules::MissionScreen>,
     roster: Option<Res<'w, crate::alliance::Roster>>,
+    journal: Res<'w, crate::menu::journal::Journal>,
 }
 
 #[allow(deprecated)] // Interaction, see pointer.rs
@@ -333,7 +338,7 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
     let end = src.end_line.as_ref().and_then(|l| l.0.as_deref());
     if end != s.end_line.as_ref().map(|(id, _)| id.as_str()) {
         // The string table is read once, when the line appears.
-        s.end_line = end.map(|id| (id.to_string(), crate::menu::text_of(crate::menu::strings(), id)));
+        s.end_line = end.map(|id| (id.to_string(), crate::menu::end_text(crate::menu::strings(), id)));
     }
     s.loading = src.loading.is_some();
     let overlay = src.mission.as_ref().and_then(|m| m.script.overlay.as_deref());
@@ -373,6 +378,9 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
             s.fights.insert(boarder, (crate::boarding::friendly_share(&b.strength, &t.strength, !attacking), attacking));
         }
     }
+    if s.journal != *src.journal {
+        s.journal.clone_from(&src.journal);
+    }
     let Ok((e, ship, health, guns, crew, fire, name, ms, dock, board)) = src.player.single() else { return };
     let class = &src.lib.classes[ship.class];
     let mission = src.mission.as_deref();
@@ -401,7 +409,7 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
     s.hull = gauge(crate::panels::Gauge::Health);
     s.crew = gauge(crate::panels::Gauge::Combat);
     s.sail = gauge(crate::panels::Gauge::Sail);
-    s.ship_name = name.map(|n| n.0.clone()).or_else(|| ms.map(|m| m.name.clone())).unwrap_or_else(|| class.name.clone());
+    s.ship_name = name.map(|n| n.0.clone()).or_else(|| ms.map(|m| m.name.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| class.name.clone());
     s.ship_class = class.name.clone();
     s.ship_icon = class.icon("ShipBar");
     s.outline = class.icon("WeaponBar");
@@ -415,7 +423,8 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
             recharge: gauge(crate::panels::Gauge::Recharge(bank)),
             armed: src.armed.as_ref().is_some_and(|a| a.0 == Some(bank)),
             volley: volley == Some(bank),
-            icon: combat::gun_icon(guns.gun(first)),
+            detonate: src.fused.as_ref().is_some_and(|f| f.0.contains(&bank)),
+            icon: combat::gun_icon(&src.lib, guns.gun(first)),
         })
         .collect();
     s.fleet.clone_from(&src.fleet.rows);
@@ -432,7 +441,7 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
             .ships
             .iter()
             .map(|(e, sh, h, ms, named, owner, player)| {
-                let friendly = src.table.friendly(sh.side);
+                let friendly = src.table.friendly(crate::alliance::Party::ship(sh, &src.lib));
                 let snap = ShipSnap {
                     name: crate::panels::banner_text(&src.lib, sh, ms, named),
                     health: crate::panels::hull_share(&src.lib.classes[sh.class], h),
@@ -500,11 +509,15 @@ impl Snap {
             Flag::Overlay => self.overlay.is_some(),
             Flag::MissionSpeech => self.mission.speech.is_some(),
             Flag::MissionCutscene => self.mission.cutscene.is_some(),
+            Flag::MissionTop => self.mission.top.is_some(),
+            Flag::MissionBottom => self.mission.bottom.is_some(),
             Flag::MissionPortrait => self.mission.portrait.is_some(),
             Flag::MissionBars => self.mission.bars,
             Flag::MissionFade => self.mission.fade > 0.0,
-            Flag::MissionHint => self.mission.hint.is_some(),
-            Flag::MissionEnd => self.mission.end.is_some(),
+            // Retired (#834): the original has no hint line; kept so format 1 layouts that use it still load.
+            Flag::MissionHint => false,
+            // Kept so layouts written before #939 step 8 still load: every battle's end now shows the Game Summary.
+            Flag::MissionEnd => false,
             Flag::Briefing => self.mission.briefing.is_some(),
             Flag::BriefingLine => self.mission.briefing.as_ref().is_some_and(|l| !l.is_empty()),
             Flag::Players => !self.players.is_empty(),
@@ -518,6 +531,7 @@ impl Snap {
             Flag::GunOutOfRange => gun(&|g| g.state == Some(BankState::OutOfRange)),
             Flag::GunArmed => gun(&|g| g.armed),
             Flag::GunVolley => gun(&|g| g.volley),
+            Flag::GunDetonate => gun(&|g| g.detonate),
             Flag::RowSelected => row(&|r| r.selected),
             Flag::RowDocking => row(&|r| r.status == "Docking"),
             Flag::RowBoarding => row(&|r| r.status == "Boarding"),
@@ -545,6 +559,11 @@ impl Snap {
             Flag::RowLast => matches!(item, Some(Item::Row(i)) if i + 1 == hl::ship_bar_rows(self.fleet.len())),
             Flag::Formation(f) => self.formation == Some(f),
             Flag::FightAttacking => matches!(item, Some(Item::Fight(e)) if self.fights.get(&e).is_some_and(|f| f.1)),
+            Flag::Journal => self.journal.is_open(),
+            Flag::JournalReady => self.journal.ready(),
+            Flag::JournalHasPrev => self.journal.has_prev(),
+            Flag::JournalHasNext => self.journal.has_next(),
+            Flag::JournalBook => self.journal.book.is_some(),
         }
     }
 
@@ -561,6 +580,7 @@ impl Snap {
             (hl::Value::Pulse, _) => self.pulse,
             (hl::Value::EngineLevel, _) => self.engine.index() as f32 / 3.0,
             (hl::Value::MissionFade, _) => self.mission.fade,
+            (hl::Value::JournalOpen, _) => self.journal.opened(),
             (hl::Value::FightShare, Some(Item::Fight(e))) => self.fights.get(&e).map_or(0.0, |f| f.0),
             (hl::Value::GunRecharge, Some(Item::Gun(i))) => self.guns.get(i).map_or(0.0, |g| g.recharge),
             (hl::Value::ItemHealth, Some(Item::Fleet(i))) => self.fleet.get(i).map_or(0.0, |r| r.health),
@@ -585,10 +605,15 @@ impl Snap {
             (hl::Text::Overlay, _) => self.overlay.clone().unwrap_or_default(),
             (hl::Text::MissionSpeech, _) => self.mission.speech.clone().unwrap_or_default(),
             (hl::Text::MissionCutscene, _) => self.mission.cutscene.clone().unwrap_or_default(),
-            (hl::Text::MissionHint, _) => self.mission.hint.clone().unwrap_or_default(),
-            (hl::Text::MissionEnd, _) => self.mission.end.clone().unwrap_or_default(),
+            (hl::Text::MissionTop, _) => self.mission.top.clone().unwrap_or_default(),
+            (hl::Text::MissionBottom, _) => self.mission.bottom.clone().unwrap_or_default(),
+            (hl::Text::MissionHint, _) => String::new(),
+            (hl::Text::MissionEnd, _) => String::new(),
             (hl::Text::BriefingLine, _) => self.mission.briefing.clone().unwrap_or_default(),
             (hl::Text::PlayersCount, _) => self.players.len().to_string(),
+            (hl::Text::JournalTitle, _) => self.journal.title.clone(),
+            (hl::Text::JournalText, _) => self.journal.current().map(|p| p.text.clone()).unwrap_or_default(),
+            (hl::Text::JournalBackdrop, _) => self.journal.book.clone().unwrap_or_default(),
             (hl::Text::ItemFlag, _) => self.player_row(item).map(|p| p.flag.to_string()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Player(_))) => self.player_row(item).map(|p| p.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.name.clone()).unwrap_or_default(),
@@ -616,6 +641,7 @@ impl Snap {
             (Picture::ItemIcon, Some(Item::Gun(i))) => self.guns.get(i).map(|g| g.icon.clone()),
             (Picture::ItemIcon, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.icon.clone()),
             (Picture::MissionPortrait, _) => self.mission.portrait.clone(),
+            (Picture::JournalPicture, _) => self.journal.current().and_then(|p| p.picture.clone()),
             _ => None,
         }
     }
@@ -627,6 +653,8 @@ impl Snap {
             (Tint::ItemColour, _) => self.ship_of(item).map_or(Color::WHITE, |s| s.colour),
             // PROVISIONAL, as the classic view had it: gold when the speech event names no colour.
             (Tint::SpeechColour, _) => self.mission.speech_colour.map_or(SPEECH_GOLD, |[r, g, b, a]| Color::srgba(r, g, b, a)),
+            (Tint::JournalInk, _) if self.journal.book.is_some() => JOURNAL_INK,
+            (Tint::JournalInk, _) => JOURNAL_GREEN,
         }
     }
 
@@ -749,6 +777,10 @@ fn bound_tint(colour: Option<&str>, item: Option<Item>) -> Option<BoundTint> {
 
 /// Gameplay and cutscene speech without a colour of its own.
 const SPEECH_GOLD: Color = Color::srgb(1.0, 0.65, 0.1);
+/// The journal's title and text on its black glass: hud.hdt's Journal Title Color and Journal Text Color.
+const JOURNAL_GREEN: Color = Color::srgb(0.678, 0.890, 0.694);
+/// The journal's title and text on the book picture's pages. PROVISIONAL: ours (#913 follow-up); hud.hdt's green is not readable there.
+const JOURNAL_INK: Color = Color::srgb(0.169, 0.114, 0.055);
 
 #[derive(Component)]
 struct BoundImage {
@@ -763,8 +795,9 @@ struct Ctx<'a> {
     assets: &'a AssetServer,
     /// Window px per unit of the widgets being built.
     u: f32,
-    /// Their units are retail reference px (`units: "ref"`), else layout units.
-    refs: bool,
+    /// Units per window height of the widgets being built: layout units, retail reference px (`units: "ref"`) or front-end canvas px
+    /// (`units: "canvas"`).
+    units: f32,
     /// The player's art set.
     skin: &'static str,
     snap: &'a Snap,
@@ -793,11 +826,15 @@ impl Ctx<'_> {
     }
     /// Units per window height.
     fn unit_h(&self) -> f32 {
-        if self.refs { REF_H } else { UNIT_H }
+        self.units
     }
-    /// Units per reference px.
+    /// Retail art px are drawn in units (`@` terms, a sprite's own size): reference px, or on the front-end canvas its own px.
+    fn refs(&self) -> bool {
+        self.units != UNIT_H
+    }
+    /// Units per retail art px: the canvas's art (the journal's) is drawn at its own px, the battle HUD's in reference px.
     fn k(&self) -> f32 {
-        self.unit_h() / REF_H
+        if self.units == hl::CANVAS_H { 1.0 } else { self.unit_h() / REF_H }
     }
     /// A template with `{skin}` and `{item.bank}` read from the tree being built (the snapshot's may be a frame old).
     fn fill(&self, t: &Template, item: Option<Item>) -> String {
@@ -821,8 +858,8 @@ impl Ctx<'_> {
     }
     /// An `at` or `size` in units, its `@` terms read in `skin` (the text bindings in their names filled for `item`).
     fn resolve(&self, p: &Pair, skin: &str, item: Option<Item>) -> [f32; 2] {
-        // The window in reference px, as the retail numbers are.
-        let screen = self.screen * REF_H / self.screen.y.max(1.0);
+        // The window in retail art px, as the retail numbers are.
+        let screen = self.screen * self.unit_h() / self.k() / self.screen.y.max(1.0);
         p.filled(&|e| self.fill(&Template::parse(e, scope(item)).0, item)).resolve(self.k(), &|r| if r == Retail::Screen { Some(screen) } else { retail(skin, r) })
     }
 }
@@ -873,7 +910,7 @@ fn build(
         layout: &loaded.0,
         assets: &assets,
         u: window.height().max(1.0) / UNIT_H,
-        refs: false,
+        units: UNIT_H,
         skin,
         snap: &snap,
         lib: &lib,
@@ -997,7 +1034,7 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
     let c = match hl::units_h(w.units.as_deref()) {
         Some(h) if w.units.is_some() && h != c.unit_h() => {
             let u = c.u * c.unit_h() / h;
-            sub = Ctx { u, refs: h == REF_H, parent_h: c.parent_h.map(|p| p * c.u / u), ..c.clone() };
+            sub = Ctx { u, units: h, parent_h: c.parent_h.map(|p| p * c.u / u), ..c.clone() };
             &sub
         }
         _ => c,
@@ -1040,7 +1077,7 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
             None => missing = true,
         }
     }
-    let mut node = node_for(w, at, size, u, in_flow, c.refs);
+    let mut node = node_for(w, at, size, u, in_flow, c.refs());
     if let hl::Padding::Sides(sides) = &w.padding {
         let [top, right, bottom, left] = sides.clone().map(|l| px(c.resolve(&l.as_pair(), skin, item)[1], u));
         node.padding = UiRect { left, right, top, bottom };
@@ -1219,7 +1256,7 @@ fn spawn_repeat(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, in
         let cell = Widget { kind: "panel".into(), anchor: w.anchor.clone(), ..default() };
         let at = places.as_ref().and_then(|p| p.get(i)).map_or(at, |p| [at[0] + p[0], at[1] + p[1]]);
         let flow = in_flow && places.is_none();
-        let mut node = node_for(&cell, at, size, c.u, flow, c.refs);
+        let mut node = node_for(&cell, at, size, c.u, flow, c.refs());
         shape_node(&mut node, &Style::default(), c.u);
         let live = Live {
             base: Style::default(),
@@ -1332,6 +1369,9 @@ fn tag_action(e: &mut EntityCommands, action: Action, item: Option<Item>, banks:
         (Action::Item, Some(Item::Formation(f))) => e.insert(FleetButton::Formation(f)),
         (Action::Item, Some(Item::Player(i))) => e.insert(crate::alliance::RosterName(i)),
         (Action::Alliance, Some(Item::Player(i))) => e.insert(crate::alliance::AllianceIcon(i)),
+        (Action::JournalPrev, _) => e.insert(crate::menu::journal::JournalButton::Prev),
+        (Action::JournalNext, _) => e.insert(crate::menu::journal::JournalButton::Next),
+        (Action::JournalExit, _) => e.insert(crate::menu::journal::JournalButton::Exit),
         // Refused by the file check: a player's action outside a repeat over players.
         (Action::Alliance, _) => e,
         // Refused by the file check: an item action outside a repeat.
@@ -1575,6 +1615,8 @@ struct SpriteArt {
     crop: Option<Vec2>,
     /// `fit: "stretch"`: the art stretched over its box to the pixel (Bevy's `Stretch`), not drawn at its own shape inside it.
     stretch: bool,
+    /// Art px per window height: reference px (`REF_H`), or the front-end canvas's own px (`units: "canvas"`).
+    art_h: f32,
     /// The sprite and cursor state last drawn.
     last: Option<(Option<String>, usize)>,
 }
@@ -1620,6 +1662,7 @@ fn spawn_sprite(
         on: w.on_sprite.as_deref().map(|s| fixed(Source::parse(s, sc).0)),
         states: w.states.unwrap_or(w.kind == "button"),
         stretch: w.fit.as_deref() == Some("stretch"),
+        art_h: c.unit_h() / c.k(),
         idle: w.idle.unwrap_or(true),
         skin,
         item,
@@ -1682,8 +1725,8 @@ fn sprite_art(
     mut q: Query<(&mut SpriteArt, &Live, Option<&Interaction>)>,
     mut images: Query<(&mut ImageNode, &mut Node, &mut Visibility), Without<SpriteArt>>,
 ) {
-    let s = window.height().max(1.0) / REF_H;
     for (mut art, live, interaction) in &mut q {
+        let s = window.height().max(1.0) / art.art_h;
         let pointer = interaction.map_or(0, |i| match crate::pointer::of(i) {
             crate::pointer::Pointer::Off => 0,
             crate::pointer::Pointer::Over => 1,
@@ -2286,7 +2329,7 @@ mod tests {
                 layout: &layout,
                 assets: &assets,
                 u: 0.75,
-                refs: false,
+                units: UNIT_H,
                 skin: "Navy",
                 snap: &snap,
                 lib: &lib,
@@ -2354,7 +2397,7 @@ mod tests {
                 layout,
                 assets: &assets,
                 u: 0.75,
-                refs: false,
+                units: UNIT_H,
                 skin,
                 snap: &snap,
                 lib: &lib,
@@ -2522,7 +2565,7 @@ mod tests {
                 layout: &layout,
                 assets: &assets,
                 u: 720.0 / UNIT_H,
-                refs: false,
+                units: UNIT_H,
                 skin,
                 snap: &snap,
                 lib: &lib,
@@ -2581,7 +2624,7 @@ mod tests {
             layout: &layout,
             assets: &assets,
             u: 720.0 / UNIT_H,
-            refs: false,
+            units: UNIT_H,
             skin: "Navy",
             snap: &snap,
             lib: &lib,
@@ -2654,6 +2697,47 @@ mod tests {
         assert_eq!(s.opacity(Some(&hl::Opacity::By("mission.fade".into())), None), 0.25);
         assert_eq!(s.opacity(Some(&hl::Opacity::Fixed(0.5)), None), 0.5);
         assert_eq!(s.opacity(None, None), 1.0);
+    }
+
+    /// #913 follow-up: the book picture draws behind the journal when the assets have it; without it (an older import) its path
+    /// is empty, so the image loads nothing, and the black glass box shows instead.
+    #[test]
+    fn the_journal_book_shows_only_when_imported() {
+        use crate::menu::journal::{BOOK, Journal, JournalPage};
+        let pages = vec![JournalPage::default()];
+        let old = Snap { journal: Journal { pages: pages.clone(), book: None, ..default() }, ..default() };
+        assert!(!old.flag(Flag::JournalBook, None));
+        assert_eq!(old.text(hl::Text::JournalBackdrop, None), "");
+        let (path, _) = Template::parse("{journal.backdrop}", Scope::None);
+        assert_eq!(old.path(&path), None, "nothing to load");
+        let new = Snap { journal: Journal { pages, book: Some(BOOK.into()), ..default() }, ..default() };
+        assert!(new.flag(Flag::JournalBook, None));
+        assert_eq!(new.path(&path).as_deref(), Some("menu/journal_bg.png"));
+        assert_eq!((old.tint(Tint::JournalInk, None), new.tint(Tint::JournalInk, None)), (JOURNAL_GREEN, JOURNAL_INK), "green on the glass, ink on the book");
+    }
+
+    /// #834: the original has no hint line. The retail layout keeps its `mission.hint` widget (format 1's ids are frozen), and it
+    /// never shows, whatever the mission screen holds.
+    #[test]
+    fn the_retired_hint_widget_still_loads_and_never_shows() {
+        let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content").join(hl::RETAIL)).unwrap();
+        let layout: Layout = serde_json::from_str(&text).unwrap();
+        let w = layout.screens.messages.iter().find(|w| w.id.as_deref() == Some("mission.hint")).expect("the retail hint widget");
+        let show = Cond::parse(w.show.as_deref().unwrap(), Scope::None).unwrap();
+        let (line, _) = Template::parse(w.text.as_deref().unwrap(), Scope::None);
+        let mission = crate::rules::MissionScreen {
+            speech: Some("Ahoy".into()),
+            top: Some("Ahoy".into()),
+            portrait: Some("TalkingHead_Character_Jim_Stoic".into()),
+            bars: true,
+            fade: 0.5,
+            briefing: Some("Ahoy".into()),
+            ..default()
+        };
+        for s in [Snap::default(), Snap { mission, ..default() }] {
+            assert!(!show.holds(&|f| s.flag(f, None), EngineOrder::Stop), "the hint widget never shows");
+            assert!(s.fill(&line, None).is_empty(), "the hint text is always empty");
+        }
     }
 
     #[test]
@@ -2809,6 +2893,7 @@ mod tests {
             to: None,
             crop: None,
             stretch: false,
+            art_h: REF_H,
             last: None,
         };
         let snap = Snap::default();
@@ -2845,6 +2930,7 @@ mod tests {
             to: None,
             crop: None,
             stretch: false,
+            art_h: REF_H,
             last: None,
         };
         let shown = |art: &SpriteArt, snap: &Snap| sprite_shown(art, false, 0, snap).0.unwrap();

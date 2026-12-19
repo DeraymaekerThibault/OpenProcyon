@@ -1,6 +1,6 @@
 """Export World/*.twt skirmish maps -> assets/maps/<id>.json + index.json, scenery/skybox GLBs, map backdrops, music.
 
-Per map: English name/description (Strings/English_GameStrings.txt), MustAssembleFleet, players (name, team, start point,
+Per map: English name/description (Strings/English_GameStrings.txt), MustAssembleFleet, IsCampaign, players (name, team, start point,
 forward vector, FormationType), allied player pairs (`alliances`), skybox mesh, music track (first 'Play Music Track'), backdrop texture, and the static
 objects (islands, asteroids, bases) whose WOT names a Mesh Scene. Positions stay in game axes (x starboard, y fwd, z up).
 
@@ -105,8 +105,17 @@ def parse_twt(text):
         ship_names={},
         primaries=[],  # lists, not sets: export_campaign writes this dict as JSON
     )
+    # The map's campaign flag (the world's first 'IsCampaign': the 13 missions and both tutorials), written only when set: a map without
+    # the key is no campaign map unless it has a mission.json, so a custom mission whose map `extends` a skirmish map inherits no `false`.
+    if metadata.get("IsCampaign", False):
+        m["campaign"] = True
     size, buf = metadata.get("World Size - Max"), metadata.get("World Buffer Size")
     m["world_half"] = size[0] - buf if size is not None and buf is not None else None
+    # The whole world box, buffer band included (game axes x, y, z): a ship's default border zone (#951). Additive; absent when the
+    # world gives none.
+    low = metadata.get("World Size - Min")
+    if size is not None and low is not None:
+        m["world_min"], m["world_max"] = low, size
     for b in list(blocks(nodes, "Team List - Element"))[
         : metadata.get("Team List - Size", 0)
     ]:
@@ -259,8 +268,9 @@ def tiles(root, name):
     """Reassembles a GUI texture split into <name>_<col>_<row>.tga tiles."""
     t = {}
     for f in ci_files(Path(root) / "BD_GUITextures", f"{name}_*_*.tga"):
-        c, r = map(int, f.stem[len(name) + 1 :].split("_"))
-        t[(c, r)] = Image.open(f).convert("RGBA")
+        # Only <col>_<row> tiles: a modded install may add other files with the same prefix.
+        if m := re.fullmatch(r"(\d+)_(\d+)", f.stem[len(name) + 1 :]):
+            t[(int(m[1]), int(m[2]))] = Image.open(f).convert("RGBA")
     if not t:
         return None
     cols, rows = max(k[0] for k in t) + 1, max(k[1] for k in t) + 1
@@ -436,6 +446,7 @@ def main(root, out):
         "ShipScreen",
         "FE_ShipScreen_bg",
         "FE_Ingame_Window",
+        "Journal_BG",
     ]:
         if not (out / "menu" / f"{n.lower()}.png").exists():
             im = tiles(root, n)

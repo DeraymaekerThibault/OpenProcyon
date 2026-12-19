@@ -78,7 +78,7 @@ VIEW_STATE_OK = {
         "fire",
     ): "the shell's friendly/enemy look (presentation only)",
     (
-        "combat/gunnery.rs",
+        "combat/islands.rs",
         "base_fire",
     ): "the shell's friendly/enemy look (presentation only)",
     ("docking.rs", "markers"): "the dock points' marker effect (view)",
@@ -86,6 +86,10 @@ VIEW_STATE_OK = {
     ("docking.rs", "hostile_base"): "click picking of the local player's dock (input)",
     ("docking.rs", "viewer"): "click picking of the local player's dock (input)",
     ("combat/asteroid.rs", "asteroid_demo"): "dev hook",
+    (
+        "combat/fuse.rs",
+        "fused_banks",
+    ): "the banks whose icon pulses and sets shells off for the local player (HUD state, #257)",
     ("combat/mod.rs", "draw"): "the view's target marker",
     ("commands.rs", "commander_set"): "the marker follows the local Commander",
     ("commands.rs", "commander_removed"): "the marker follows the local Commander",
@@ -117,7 +121,70 @@ def view_state_reads(path: Path):
         yield (fns[-1] if fns else "-"), m[0]
 
 
+# One helm per ship (#288): a ship's course, heading goal, engine order and throttle (`Ship::waypoints`, `goal`, `order`, `throttle`) are
+# written by the helm (helm.rs, helm/: `steer`, and the movement interface the routines and the rules call) and only these others.
+# file (or folder/): why.
+STEERING = re.compile(
+    r"\.(?:waypoints|goal|order|throttle)\b[^;=\n]*\)\s*=(?![=>])"  # in a tuple: (ship.goal, ship.order) = ...
+    r"|\.waypoints\.(?:clear|push|insert|remove|retain|truncate|drain|extend|pop)\("
+    r"|\.(?:set_course|add_waypoint)\("
+    r"|(?<!mission)\.(?:waypoints|goal|order|throttle)\s*(?:\[[^\]]*\]\s*)?[-+*/]?=(?![=>])"  # a write: =, indexed or compound
+    r"|&mut [\w.]*\.(?:waypoints|goal|order|throttle)\b"  # handed out: mem::take(&mut ship.waypoints)
+    r"|\.(?:waypoints|goal|order|throttle)\.(?:take|replace|last_mut|first_mut|iter_mut|dedup|splice|swap|sort)\w*\("
+)
+STEERS_OK = {
+    "helm.rs": "the helm and its movement interface",
+    "helm/": "the helm",
+    "ship.rs": "the ship's own course setters, the fleet's formation commands, a promoted ship's speed, the follower's station",
+    "commands.rs": "the player's speed buttons",
+    "collision.rs": "the waypoint follower's arrival and the collision avoider's detour",
+    "boarding/fight.rs": "boarding's own routines",
+    "lifeboats.rs": "a new boat's drift course",
+    "dragons.rs": "a dragon's own follower (no ship)",
+    "environment/swim.rs": "a whale's own throttle (no ship)",
+    "scenario/script.rs": "dev scripts acting as the player",
+    "smoke/": "smoke scripts acting as the player",
+}
+
+
+def is_test_file(rel: str) -> bool:
+    name = rel.rsplit("/", 1)[-1]
+    return name == "tests.rs" or name.endswith("_tests.rs") or name.startswith("tests_")
+
+
 class Layers(unittest.TestCase):
+    def test_only_the_helm_steers(self):
+        for path in sorted(SRC.rglob("*.rs")):
+            rel = path.relative_to(SRC).as_posix()
+            if is_test_file(rel) or any(
+                rel == s or (s.endswith("/") and rel.startswith(s)) for s in STEERS_OK
+            ):
+                continue
+            found = STEERING.search(code_without_tests(path))
+            self.assertIsNone(
+                found,
+                f"{rel} writes a ship's steering ({found and found[0]}): go through the helm (helm.rs) or list it in STEERS_OK",
+            )
+
+    def test_the_steering_guard_finds_a_write(self):
+        code = (
+            "ship.order = EngineOrder::Stop;\nif s.order == o.order => {}\nms.mission.throttle = x;\nsh.waypoints.clear();\n"
+            "(ship.goal, ship.order) = (None, o);\nassert_eq!(f(s.order), o);\n"
+            "let c = std::mem::take(&mut s.ship.waypoints);\nship.waypoints[0] = p;\nship.goal.take();\nship.throttle -= 0.1;\n"
+        )
+        self.assertEqual(
+            [m[0] for m in STEERING.finditer(code)],
+            [
+                ".order =",
+                ".waypoints.clear(",
+                ".goal, ship.order) =",
+                "&mut s.ship.waypoints",
+                ".waypoints[0] =",
+                ".goal.take(",
+                ".throttle -=",
+            ],
+        )
+
     def test_simulation_does_not_read_the_local_players_view_state(self):
         for path in sorted(SRC.rglob("*.rs")):
             rel = path.relative_to(SRC).as_posix()

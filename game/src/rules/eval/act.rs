@@ -5,11 +5,35 @@ use serde_json::Value;
 use super::*;
 
 /// A follow-path order for `units` on the path named by field `path_key`; 'Follow Mode' "loop" repeats it.
-pub(super) fn follow(units: Vec<Entity>, a: &Value, path_key: &str, closest: bool) -> Fx {
-    Fx::Path { units, path: s(a, path_key).into(), closest, looping: s(a, "Follow Mode") == "loop" }
+pub(super) fn follow(units: Vec<Entity>, a: &Value, path_key: &str, closest: bool, fleet: bool) -> Fx {
+    Fx::Path { units, path: s(a, path_key).into(), closest, mode: crate::combat::PathMode::parse(s(a, "Follow Mode")), fleet }
 }
 
 impl Script {
+    /// 'Team With Most Points Wins': the players in turn, with the best score so far starting at 0. A higher score restarts the list with
+    /// that player's team, an equal one adds its team again, a lower one is skipped. Exactly one entry left: that team wins; otherwise
+    /// the winner stays as it was (two players of one team on top give two entries; with everyone at 0 every player ties).
+    fn most_points_wins(&mut self) {
+        let mut players: Vec<Owner> = self.players.iter().map(|p| Owner::from(p.as_str())).collect();
+        players.extend(self.teams.values().flatten().cloned());
+        players.sort();
+        players.dedup();
+        let (mut best, mut entries) = (0.0, vec![]);
+        for p in &players {
+            let score = self.scores.get(p).copied().unwrap_or(0.0);
+            if score > best {
+                best = score;
+                entries.clear();
+            }
+            if score == best {
+                entries.push(self.team_of(p).map(String::from));
+            }
+        }
+        if let [Some(team)] = entries.as_slice() {
+            let team = team.clone();
+            self.edit_end(|e| e.kind = EndKind::Team(team));
+        }
+    }
     /// Where point `idx` of the mission's point set `set` lies (world position), if the set has that point.
     pub(in crate::rules) fn point_of(&self, set: &str, idx: usize) -> Option<Vec3> {
         self.point_sets[set].get(idx).map(|p| game_to_bevy(&p["pos"]))
@@ -51,15 +75,25 @@ impl Script {
             T::SetCurrentObjectivePoint => {
                 let n = s(a, "Objective Point");
                 self.point = self.points.as_array().and_then(|p| p.iter().position(|x| x["Name"] == n));
-                self.point_on = None;
             }
-            T::SetCurrentObjectivePointOnShip => self.point_on = Some(s(a, "Group Name").into()),
+            // A snapshot: a new point at the group's first ship as it is now, under one fixed name; the current objective becomes the
+            // first point of that name, so a second run keeps pointing at the first run's position (docs/re/campaign.md "Rule actions").
+            T::SetCurrentObjectivePointOnShip => {
+                if let Some(u) = self.ships_in_order(w, s(a, "Group Name")).first() {
+                    if !self.points.is_array() {
+                        self.points = Value::Array(vec![]);
+                    }
+                    let points = self.points.as_array_mut().expect("an array");
+                    points.push(serde_json::json!({"Name": SHIP_POINT, "Position": crate::authoring::bevy_to_game(u.pos)}));
+                    self.point = points.iter().position(|x| x["Name"] == SHIP_POINT);
+                }
+            }
             T::SetCurrentObjectivePointVisibleOnStarmap => self.point_on_map = b(a, "Visible On Starmap"),
             T::SetMapTextVisibility => {
                 self.map_text.insert(s(a, "Map Text Name").into(), b(a, "Visible On Starmap"));
             }
             T::GroupToFollowPath => {
-                out.push(follow(g("Group Name"), a, "Path Name", b(a, "Find Closest Point")));
+                out.push(follow(g("Group Name"), a, "Path Name", b(a, "Find Closest Point"), true));
                 out.push(Fx::MeteorPath {
                     group: s(a, "Group Name").into(),
                     path: s(a, "Path Name").into(),
@@ -68,7 +102,7 @@ impl Script {
                 });
             }
             T::SetupSpaceAnimalFlock => {
-                out.push(follow(g("Group Name"), a, "Path Name", b(a, "Find Closest Point")));
+                out.push(follow(g("Group Name"), a, "Path Name", b(a, "Find Closest Point"), false));
                 out.push(Fx::Velocity(g("Group Name"), f(a, "Velocity")));
             }
             T::SetupAsteroidBelt => out.push(Fx::Asteroids {
@@ -197,20 +231,14 @@ impl Script {
                 out.push(Fx::Orbit { unit, dist: f(a, "Distance"), angle: f(a, "Relative Angle") });
             }
             T::AddVictoryPointsForSinglePlayer => self.score += a["Victory points to be added"].as_u64().unwrap_or(0) as u32,
-            T::GotoNextLevel => {
-                if self.ended.is_none() {
-                    self.ended = Some((victory_text(s(a, "World")), true));
-                }
-            }
+            // The level is won: the human players win (the next mission is the campaign run's, `campaign::next`).
+            T::GotoNextLevel => self.edit_end(|e| e.kind = EndKind::Human),
+            // Ends the game with the firing rule's winners (none unless a winner action of the rule named them) and its messages.
             T::EndGame => {
-                if self.ended.is_none() {
-                    let id = s(a, "Loser - Custom Message String ID");
-                    self.ended = Some((self.media["messages"][id].as_str().unwrap_or("Mission failed").into(), false));
-                }
-                // A skirmish script that decides its game: the rule's own message ids (game strings) go to the end line.
-                let id = |k: &str| Some(s(a, k)).filter(|m| m.starts_with("IDGS_")).map(String::from);
-                let (win, lose) = (id("Winner - Custom Message String ID"), id("Loser - Custom Message String ID"));
-                self.edit_end(|e| (e.winner_message, e.loser_message) = (win, lose));
+                let (win, lose) = (self.end_message(s(a, "Winner - Custom Message String ID")), self.end_message(s(a, "Loser - Custom Message String ID")));
+                // A rule without the field shows the summary, as every retail end rule but mission 13's does.
+                let hide = a.get("Show Stats Screen").is_some_and(|v| !crate::data::wot_flag(v));
+                self.edit_end(|e| (e.winner_message, e.loser_message, e.hide_summary) = (win, lose, hide));
             }
             T::CreateReleaseEventEffect => out.push(Fx::Event(s(a, "Point Set").into(), s(a, "Effect Name").into(), b(a, "Boolean State"))),
             T::OpenHUDTextureOverlay => self.overlay = Some(s(a, "Texture Base Name").to_lowercase()),
@@ -224,7 +252,7 @@ impl Script {
                 let units: Vec<Entity> = w.iter().filter(|u| u.id == id).map(|u| u.e).collect();
                 out.push(Fx::Stance(units.clone(), Stance::parse(s(a, "AI Stance"))));
                 if self.paths.get(s(a, "Ship Path")).is_some() {
-                    out.push(follow(units, a, "Ship Path", false));
+                    out.push(follow(units, a, "Ship Path", false, false));
                 }
             }
             // Island setups are applied at spawn (campaign.rs: owner, combat strength); mission essential is the primary-alive loss rule.
@@ -244,15 +272,9 @@ impl Script {
             T::CrewSpeechHelmOffCourse => self.helm_off_course = true,
             T::OpenCrewAndArmsScreens => self.crew_screen = true,
             T::SetIsInCalyanAbyss => self.abyss = b(a, "Boolean Value"),
-            // Only Captain_Human is used by the shipped maps; the other captains keep the stance AI.
-            T::SetGroupUnitAICaptain => {
-                let units = g("Group/Unit Name");
-                let human = s(a, "AI Stance") == "Captain_Human";
-                out.push(Fx::Captain(units.clone(), human));
-                if human {
-                    out.push(Fx::Primary(units));
-                }
-            }
+            // Per ship member: Captain_Human hands the ship's owner to the human (the ship joins the human's fleet as its primary,
+            // `Fx::Captain`); any other captain is only stored on the ship (the stance AI keeps it).
+            T::SetGroupUnitAICaptain => out.push(Fx::Captain(g("Group/Unit Name"), s(a, "AI Stance") == "Captain_Human")),
             // PROVISIONAL: FOV is the vertical angle in radians, speed its change per second.
             T::NISZoom => self.zoom = Some((f(a, "FOV").max(0.05), f(a, "Speed").max(0.01))),
             T::NISToggleNISModeGunAccuracy => self.nis_accuracy = b(a, "Use NIS Gun Accuracy"),
@@ -270,12 +292,27 @@ impl Script {
             T::Mission9TeleportLongboat => out.push(Fx::Longboat(g("Longboat Group Name"))),
             T::DragonSetAIStance => out.push(Fx::DragonStance(g("Group/Unit Name"), Stance::parse(s(a, "AI Stance")))),
             T::DragonSetDamageThreshold => out.push(Fx::DragonThreshold(g("Group Name"), f(a, "Damage Threshold"))),
-            T::GrantTeamXPoints => *self.team_points.entry(s(a, "Team Name").into()).or_default() += f(a, "Points") as i32,
-            // Skirmish only: the winner is decided by victory.rs from the map's end rules; the objective point and task texts are shown by the star map and the ship ring.
+            // Each player of the team gets an equal share (not rounded); an unknown or empty team gets nothing.
+            T::GrantTeamXPoints => {
+                let players = self.teams.get(s(a, "Team Name")).cloned().unwrap_or_default();
+                let share = f64::from(f(a, "Points")) / players.len().max(1) as f64;
+                for p in players {
+                    *self.scores.entry(p).or_default() += share;
+                }
+            }
+            T::TeamWithMostPointsWins => self.most_points_wins(),
+            // Retail Types that do nothing: the slowdown looks its group up and stops there; the formation one is obsolete.
+            T::SetShipsSlowdownFactor | T::SetGroupFormation => {}
+            // Only for the teams of the battle's humans (each machine shows its own human's team): the objective point and task texts
+            // are shown by the star map and the ship ring.
             T::SetupTeamObjective => {
+                let team = s(a, "Team Name");
+                if !self.humans.iter().any(|h| self.in_team(team, h)) {
+                    return;
+                }
                 let (point, task) = (s(a, "Objective Point"), s(a, "Objective Task"));
                 let known = self.points.as_array().is_some_and(|p| p.iter().any(|x| x["Name"] == point));
-                let entry = self.team_objectives.entry(s(a, "Team Name").into()).or_default();
+                let entry = self.team_objectives.entry(team.into()).or_default();
                 if known {
                     entry.0 = point.into();
                 } else if point == "NO OBJECTIVE POINT" {
@@ -285,8 +322,7 @@ impl Script {
                     entry.1.push(task.into());
                 }
             }
-            // Skirmish only: a map that decides its own game (`"victory": "script"`) ends it here; otherwise victory.rs decides from the
-            // map's own end rules.
+            // The named team wins ('Team X Wins' with no team: the survivors, as 'Remaining Team Wins').
             T::TeamXWins => {
                 let team = s(a, "Team Name").to_string();
                 self.edit_end(|e| e.kind = if team.is_empty() { EndKind::Winner } else { EndKind::Team(team) });

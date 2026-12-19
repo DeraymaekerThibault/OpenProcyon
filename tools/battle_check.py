@@ -1,8 +1,9 @@
-"""Battle check: play short skirmish battles and fail when one stops behaving like a battle.
+"""Battle check: play short battles and fail when one stops behaving like a battle.
 usage: python3 -m tools.battle_check [NAME ...] [--speed N] [--profile fast|release] [--jobs N] [--twice | --replay]   (default: every scenario below)
 Two kinds of scenario: a map with the --ship/--allies/--enemies fleet shortcut, and a lobby scenario (`--lobby <spec>`,
 game/src/menu/lobby_scenario.rs) that sets the skirmish lobby up like a player (slots, victory points, fleet limit) and presses
 Launch. The shortcut never plays an allied computer slot or a full lobby; only lobby scenarios do.
+A third kind, a mission scenario (`mission(...)`), starts a campaign mission at a later beat (`--fire-rule`, `--start-at`).
 Each scenario runs the game (Cargo profile `fast` unless --profile) with PROCYON_REPORT (game/src/smoke/report.rs), which logs
 one `battle report {json}` line when one side is gone or the time is up. The expectations below are whole-battle invariants (the computer engages and
 fires, nothing panics): they catch regressions where one feature quietly changes another (armed volcanoes taken for bases,
@@ -56,7 +57,8 @@ SPEND = 0.6
 FIRE_BY = 240
 # PROVISIONAL: a longer limit for one scenario. side5 heads for the nearest hostile base at about 2400 units, at 3-9 units/s; it first
 # fires at 279 s (seed 1). The old 240 s dates from before the one captain.
-FIRE_BY_FOR = {"border_dispute_full": 360}
+# m1_pirates: the small ships sail about 2000 units to the pirate and fire first at 314 s (seed 1).
+FIRE_BY_FOR = {"border_dispute_full": 360, "m1_pirates": 360}
 
 
 class Scenario(NamedTuple):
@@ -76,10 +78,24 @@ def lobby(name, spec, seconds, expect):
     return Scenario(name, ["--lobby", spec], seconds, expect)
 
 
+def mission(name, number, rules, at, seconds, expect):
+    """A campaign mission started at a later beat: `rules` fire in order once the world-initialise rules have run (`--fire-rule`),
+    and the human's ship starts at game position `at` (`--start-at`)."""
+    fire = [a for rule in rules for a in ("--fire-rule", rule)]
+    return Scenario(
+        name,
+        ["--mission", str(number), *fire, "--start-at", f"{at[0]},{at[1]}"],
+        seconds,
+        expect,
+    )
+
+
 # Expectations. "fight": both sides fire and hit, the computer's first burst within 60 s. "engage": the same for side1 only
 # (the human fleet receives no orders, so its firing is not guaranteed). "patrol": every computer-commanded ship
 # (allied computer fleets included, the human's own fleet excluded) that is still afloat sails at least 300 units. "fire": every side fires within FIRE_BY
 # s, and on a side with computer ships one of them fires. "budget": every computer fleet spends most of its victory points.
+# "fires:<side>": that side fires within FIRE_BY and hits (a mission scenario names the sides its fight is between).
+# "all-fire:<side>": every ship of that side fires at least once (lifeboats, which have no guns, aside).
 # "resolve": the battle ends (one side left) or a ship sinks within the time. "as-player": with --replay, a second replay plays
 # player 1 live (`--as-player 1 --script commands`, the others from the log) and must give the same report (#369 phase 2 E).
 # "lockstep": with --replay, another replay hands every player's orders out as lock-step turns, late and in bursts (`--lockstep 8`),
@@ -103,8 +119,15 @@ def lobby(name, spec, seconds, expect):
 # PROVISIONAL.
 # Every scenario also checks for panics, non-finite or far-off positions, runaway entity counts and stutter ("no-stutter" skips the last, only with an open issue).
 SCENARIOS = [
-    shortcut("ambush", "ambush", 120, {"engage"}),  # starts 514 apart among 22 islands
-    shortcut("bayles_stand", "bayles_stand", 120, {"engage"}),  # starts 464 apart
+    # A historical map plays its own placed fleets (the lobby's): its end rules name them (Ambush ends when the RLS Mercy is gone).
+    # Since #939 step 9 `--map` on a historical map places them too and ignores the command-line fleets, so these run as lobby setups.
+    lobby(
+        "ambush",
+        "map=ambush;points=1000;limit=10;slots=human,3*computer",
+        120,
+        {"engage"},
+    ),  # 22 islands
+    lobby("bayles_stand", "map=bayles_stand;slots=human,computer", 120, {"engage"}),
     shortcut(
         "diablo_strait", "diablo_straight", 120, {"patrol"}
     ),  # armed volcanoes, starts 861 apart
@@ -156,11 +179,42 @@ SCENARIOS = [
         60,
         {"network", "relay"},
     ),
+    # The campaign's mission AI (#288): Mission 1's pirate fight. The rules fired are the beats before it, in the mission's order (the
+    # archipelago and nebula beats are passed over: the first one sets the flag that keeps them from starting, the second clears the
+    # orders and alliances they would leave), up to the small ships' attack order, which the mission gives once they reach the tender in
+    # distress (fired here at once, so they sail across the map to it instead of 2000 units at half throttle). The human's ship starts in the
+    # trigger volume and takes no orders. side1 is the small ships (Small Ships (Red Team)), side4 the pirate schooner; the Navy
+    # tenders (side3) hold fire and the big ships (side2) have no orders. The human's ship and the small ships are vulnerable. The
+    # small ships keep their Diamond formation on Amelia's ship and attack from it, every one of them firing (#288). With seed 1 the
+    # schooner sinks at 378 s and the mission is won at 402 s; "resolve" asks only that the battle ends or a ship sinks.
+    mission(
+        "m1_pirates",
+        1,
+        [
+            "Small Ships To Start Around Archipelago",
+            "Battle @ Top Of Nebula Over [Clear & Set AI] (Timer > 125 sec)",
+            "Player Reaches Tender (Speech Event) (Reset Vulnerability)  XXXMUSICXXX",
+            "Small Ships Start Towards Tender (Timer 77 sec.)",
+            "Visible--Tender in Distress",
+            "Visible--Pirates",
+            "Player Triggers Pirate Schooner (Small Ships Head to Tender)",
+            "Small Ships Go To Full Throttle & Attack Pirates",
+        ],
+        (842, -261),
+        480,
+        {"fires:side1", "all-fire:side1", "fires:side4", "resolve"},
+    ),
     Scenario("net_menu_relay", [], 30, {"network", "relay", "menus"}),
     # "report" (with "menus"): the joining machine's state hash is made to differ (`PROCYON_DESYNC_AT`), the match stops on a desync,
     # and each machine sends the report it is offered (`PROCYON_SEND_REPORT`) to the relay, which keeps reports here (#833 phase C).
     Scenario("net_report_desync", [], 30, {"network", "relay", "menus", "report"}),
 ]
+# The game's warnings that a mission scenario did not start where it says (rules/eval.rs, scenario/spawn.rs): a beat the mission does
+# not have (the name is logged with Rust's {:?}, quotes escaped), no primary ship for --start-at, a map with no script to fire.
+START_WARNING = re.compile(
+    r'--fire-rule "(?:[^"\\]|\\.)*": no such rule|--start-at: the mission has no primary ship to place'
+    r"|--fire-rule / --start-at: map '[^']*' has no script\.json"
+)
 MENU_STARTED = re.compile(r"net-play-(?:host|join): the match started")
 RELAY_JOINED = re.compile(r"the relay joined this machine to game [A-Z0-9]{4,6}")
 REPORT_STORED = re.compile(r"report: the relay stored it as (\S+)")
@@ -367,6 +421,23 @@ def evaluate(report, expect, fire_by=FIRE_BY):
                 if s["side"] == name and computer(s)
             ) and any(computer(s) for s in report["ships"] if s["side"] == name):
                 fails.append(f"no computer ship of {name} fired")
+    for name in sorted(e.split(":", 1)[1] for e in expect if e.startswith("fires:")):
+        line = sides.get(name, {})
+        first = line.get("first_burst")
+        if first is None:
+            fails.append(f"{name} never fired")
+        elif first > fire_by:
+            fails.append(f"{name} first fired at {first:.0f} s")
+        elif not line.get("hits"):
+            fails.append(f"{name} never hit")
+    for name in sorted(e.split(":", 1)[1] for e in expect if e.startswith("all-fire:")):
+        fails += [
+            f"{s['class']} ({name}) never fired"
+            for s in report["ships"]
+            if s["side"] == name
+            and not s.get("bursts")
+            and "Lifeboat" not in s["class"]
+        ]
     if "patrol" in expect:
         fails += [
             f"{s['class']} ({s['side']}) sailed only {s['sailed']:.0f} units"
@@ -394,12 +465,20 @@ def evaluate(report, expect, fire_by=FIRE_BY):
     return fails
 
 
+def start_problem(log):
+    """Why a mission scenario did not start at its beat: a renamed or mistyped beat, a missing primary ship or script would start the
+    battle somewhere else without failing anything else."""
+    return f"the start did not happen as asked: {START_WARNING.search(log)[0]}"
+
+
 def recorded(log):
     """(passed, summary) for the recorded run of `--replay`: it ran and its report is sane. The battle's rules are not judged here: a
     normal-clock run is a different battle every time, so a rule failure in it could not be reproduced. The default mode judges them
     on fixed-step, seeded battles, which repeat exactly; this mode only asks that the replay gives the same report."""
     if "panicked at" in log:
         return False, "PANIC"
+    if START_WARNING.search(log):
+        return False, start_problem(log)
     m = REPORT.search(log)
     if not m:
         return False, "no battle report (crash or wall-clock timeout)"
@@ -420,6 +499,8 @@ def outcome(log, expect, fire_by=FIRE_BY):
     """(passed, summary) for one run's log text."""
     if "panicked at" in log:
         return False, "PANIC"
+    if START_WARNING.search(log):
+        return False, start_problem(log)
     m = REPORT.search(log)
     if not m:
         return False, "no battle report (crash or wall-clock timeout)"
@@ -779,7 +860,7 @@ def main():
             log,
             r"panicked at|battle report|desync at tick|the match (?:cannot start|ends)"
             r"|net-play-\w+: the match started|hosting through the relay|the relay joined this machine"
-            r"|report: ",
+            r"|report: |--fire-rule|--start-at",
         )
 
     start = time.monotonic()

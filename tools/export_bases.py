@@ -1,5 +1,6 @@
 """Armed bases and islands: assets/ships/<Base_*|Island_*|Asteroid_*_Armed>/{ship.json,geometry.json} for every Base_*/Island_*/Asteroid_*_Armed world object that places guns
 (island gun towers, the volcanoes, the pirate asteroids of mission 11 and Convoy Raid; those are island objects in the original).
+The dragon class (Animal_SpaceDragon) goes the same way: its one damage section, core 0, its breath gun mount and its physics (#950).
 Same layout as a ship (pack_data/pack_layout) so the game loads it as a class; no model.glb: the base's visual is its map scenery GLB (models/bases).
 New gun/bullet definitions are merged into data/weapons. usage: python3 -m tools.export_bases <game_root> <assets_dir>
 """
@@ -14,6 +15,22 @@ from tools.jsonio import write
 from tools.pack_data import rnd, sections_by_label
 
 
+def gun_keys(guns):
+    """The `guns` keys of a base's mounts, in order: the label; a label several mounts share (the volcanoes name every mount
+    'default') takes `_<bank>`, and a key still taken (volcano 4's two mounts share Bank00 too, #955) a further `_2`, `_3`."""
+    labels = [g["label"] for g in guns]
+    keys = []
+    for g in guns:
+        key = (
+            g["label"] if labels.count(g["label"]) == 1 else f"{g['label']}_{g['bank']}"
+        )
+        n, base = 2, key
+        while key in keys:
+            key, n = f"{base}_{n}", n + 1
+        keys.append(key)
+    return keys
+
+
 def export_bases(root, assets):
     assets = Path(assets)
     wdir = assets / "data/weapons"
@@ -23,7 +40,12 @@ def export_bases(root, assets):
     )
     wots = [
         w
-        for pattern in ("Base_*.wot", "Island_*.wot", "Asteroid_*_Armed.wot")
+        for pattern in (
+            "Base_*.wot",
+            "Island_*.wot",
+            "Asteroid_*_Armed.wot",
+            "Animal_SpaceDragon.wot",
+        )
         for w in ci_files(Path(root) / "WorldObjects", pattern)
     ]
     for wot in wots:
@@ -68,15 +90,9 @@ def export_bases(root, assets):
             physics={k: v["value"] for k, v in j["physics"].items()},
         )
         ship["sections"] = sections_by_label(j)
-        # The volcanoes name every mount 'default'; the bank (unique per mount) then tells them apart.
-        labels = [g["label"] for g in j["guns"]]
         ship["guns"] = {
-            (
-                g["label"]
-                if labels.count(g["label"]) == 1
-                else f"{g['label']}_{g['bank']}"
-            ): {k: v for k, v in g.items() if k != "label"}
-            for g in j["guns"]
+            key: {k: v for k, v in g.items() if k != "label"}
+            for key, g in zip(gun_keys(j["guns"]), j["guns"], strict=True)
         }
         for k in (
             "engines",

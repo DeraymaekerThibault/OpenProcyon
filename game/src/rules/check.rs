@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
-use super::schema::{Equivalence, Field, Kind, Origin, RULE_TYPES, Role, TypeDef, lookup};
+use super::schema::{Equivalence, Field, Kind, Origin, RULE_TYPES, Role, RuleType, TypeDef, lookup};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -194,6 +194,8 @@ pub(crate) struct Defs {
     ship_names: BTreeSet<String>,
     /// The map's team name ids (`map.json` `teams`); empty without a map.json.
     teams: BTreeSet<String>,
+    /// A `map.json` was given: its `teams` are the whole team list (a team field naming another team never holds).
+    map: bool,
     /// Flags, timers and counters the rules write (`Set Flag`, `Start Timer`, `OP Set Counter`, ...), by name.
     flags: BTreeSet<String>,
     timers: BTreeSet<String>,
@@ -384,6 +386,7 @@ impl Defs {
         d.point_set_len = mission["environment"]["point_sets"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_array().map_or(0, Vec::len))).collect();
         d.players.extend(names(map, "players"));
         d.teams = map["teams"].as_array().into_iter().flatten().filter_map(|t| t["name_id"].as_str()).map(String::from).collect();
+        d.map = map.is_object();
         // The interpreter reads the human player under its TWT name or as "Player0 Group" (`alias_player`).
         d.players.insert("Player0 Group".into());
         d.players.extend(mission["player_start"]["name"].as_str().map(String::from));
@@ -401,12 +404,12 @@ impl Defs {
         collect_strings(&mission["environment"], &mut d.other_groups);
         for r in mission["rules"].as_array().into_iter().flatten() {
             for a in r["actions"].as_array().into_iter().flatten() {
-                match a["Type"].as_str() {
-                    Some("*State Init* Setup Ship") => {
+                match RuleType::of(Role::Action, a) {
+                    Some(RuleType::StateInitSetupShip) => {
                         d.units.extend(a["Ship Name"].as_str().filter(|n| !n.is_empty()).map(String::from));
                         d.other_groups.extend(a["Player/Owner"].as_str().map(String::from));
                     }
-                    Some("*State Init* Setup Nebula") => {
+                    Some(RuleType::StateInitSetupNebula) => {
                         d.other_groups.extend(["New Nebula Name", "Polygon Name"].iter().filter_map(|k| a[*k].as_str()).map(String::from));
                     }
                     _ => {}
@@ -579,8 +582,6 @@ struct Place {
 
 struct Checker<'a> {
     defs: &'a Defs,
-    /// Checking a skirmish map's `script.json`.
-    skirmish: bool,
     out: Vec<Problem>,
     rule: String,
     at: String,
@@ -657,9 +658,6 @@ impl Checker<'_> {
             self.err("Type", format!("unknown {kind_word} Type{hint}; the interpreter ignores it"));
             return;
         };
-        if def.campaign_only && self.skirmish {
-            self.err("Type", format!("'{ty}' is campaign-only: only a campaign mission shows its effect, so a skirmish map script cannot use it"));
-        }
         let Some(obj) = e.as_object() else { return };
         self.wants_true = e["Boolean Value"].as_str().is_none_or(|v| !v.eq_ignore_ascii_case("FALSE"));
         if def.name == "OP Counter Condition" {
@@ -668,8 +666,15 @@ impl Checker<'_> {
             let holds_at_zero = e["Equivalence"].as_str().and_then(Equivalence::parse).is_some_and(|q| q.holds(0.0, value as f32, 1e-4));
             self.wants_true = !holds_at_zero;
         }
-        if def.name == "OP Teleport" {
+        if def.name == "OP Teleport" || def.name == "OP Spawn Ship" {
             self.teleport_index(e);
+        }
+        // The class is checked against the library only at run time (a mod may add ship classes); a name that is no ship class at all is
+        // caught here.
+        if def.name == "OP Spawn Ship"
+            && let Some(class) = e["Ship Type"].as_str().filter(|c| !c.starts_with("Ship_"))
+        {
+            self.err("Ship Type", format!("'{class}' is no ship class (ship classes start with Ship_, as `ships` in mission.json names them); nothing is placed"));
         }
         for key in obj.keys().filter(|k| k.as_str() != "Type") {
             if def.field(key).is_none() {
@@ -692,18 +697,19 @@ impl Checker<'_> {
         }
     }
 
-    /// `OP Teleport`: `Point Index` is a whole number inside the point set (the interpreter would skip the action with a warning).
+    /// `OP Teleport` and `OP Spawn Ship`: `Point Index` is a whole number inside the point set (the interpreter would skip the action with a
+    /// warning).
     fn teleport_index(&mut self, e: &Value) {
         let Some(index) = e["Point Index"].as_f64() else { return };
         if index < 0.0 || index.fract() != 0.0 {
-            self.err("Point Index", format!("{index} is not a whole number from 0 up; nothing is moved"));
+            self.err("Point Index", format!("{index} is not a whole number from 0 up; nothing is moved or placed"));
         } else if let Some(len) = e["Point Set Name"].as_str().and_then(|n| self.defs.point_set_len.get(n))
             && index as usize >= *len
         {
             self.err(
                 "Point Index",
                 format!(
-                    "point set '{}' has {len} points (0..{}); index {index} is past its end, so nothing is moved",
+                    "point set '{}' has {len} points (0..{}); index {index} is past its end, so nothing is moved or placed",
                     e["Point Set Name"].as_str().unwrap_or(""),
                     len.saturating_sub(1)
                 ),
@@ -814,6 +820,11 @@ impl Checker<'_> {
             }
             Kind::Message if !d.accepts(Kind::Message, text) => self.warn(name, format!("message '{text}' has no media entry; the game falls back to a default")),
             Kind::ShipName if !d.accepts(Kind::ShipName, text) => self.warn(name, format!("ship name '{text}' has no media entry; the rule does nothing")),
+            // A team the map does not list has no members, on every map (#939 step 7): a team condition naming it never holds.
+            Kind::Team if d.map && !d.teams.contains(text) => {
+                let hint = self.suggest(text, d.teams.iter().map(String::as_str));
+                self.warn(name, format!("no team '{text}' in map.json `teams`: it has no members, so the condition never holds{hint}"));
+            }
             Kind::Flag => {
                 if role == Role::Action {
                     self.flags_set.insert(text.into());
@@ -883,18 +894,14 @@ fn check_tasks_and_victory(c: &mut Checker, mission: &Value) {
                 c.err("required", format!("{other} is not true/false; the task is not required"));
             }
         }
-        // Engine-added `team` (skirmish script): the team a required task decides for.
+        // Engine-added `team`: the team a required task decides for (a required task of no team decides for the human players).
         if !t["team"].is_null() {
             c.rule = format!("task '{name}'");
             match t["team"].as_str() {
                 None => c.err("team", format!("{} is not a team name id (a string)", t["team"])),
-                Some(team) if !c.skirmish => c.warn("team", format!("'{team}' is ignored outside a skirmish map script")),
                 Some(team) if !c.defs.teams.is_empty() && !c.defs.teams.contains(team) => c.warn("team", format!("no team '{team}' in map.json")),
                 Some(_) => {}
             }
-        } else if c.skirmish && t["required"] == true {
-            c.rule = format!("task '{name}'");
-            c.err("team", "a required task of a skirmish script must name its \"team\": without one it never decides the game".into());
         }
         for key in ["complete_when", "fail_when"] {
             if t[key].is_null() {
@@ -919,13 +926,12 @@ fn check_tasks_and_victory(c: &mut Checker, mission: &Value) {
     c.rule = "(mission)".into();
     c.at = "mission".into();
     let victory = &mission["victory"];
-    let objectives = victory.as_str() == Some("objectives");
-    // A skirmish script may carry a `victory` object of its own; only a plain value is the engine-added mode.
-    let script_decides = c.skirmish && victory.as_str() == Some("script");
-    if !victory.is_null() && !victory.is_object() && !script_decides {
+    // `"script"` is the older spelling of `"objectives"` (#939 step 8: every map's end rules are in its script).
+    let objectives = matches!(victory.as_str(), Some("objectives" | "script"));
+    // A `victory` object is not the engine-added mode (older skirmish scripts carried one); it is ignored.
+    if !victory.is_null() && !victory.is_object() {
         if !objectives {
-            let want = if c.skirmish { "\"objectives\" or \"script\"" } else { "\"objectives\" (\"script\" is for a skirmish map's script.json)" };
-            c.err("victory", format!("{victory} is not {want}; the rules decide how the game ends"));
+            c.err("victory", format!("{victory} is not \"objectives\"; the rules decide how the game ends"));
         } else if !required {
             c.warn("victory", "no task has \"required\": true, so the mission never ends this way".into());
         }
@@ -1018,7 +1024,7 @@ pub fn outside_world(mission: &Value, map: &Value) -> Vec<Finding> {
 /// entry's `id`, its message naming the earlier entry's file and JSON pointer (`map.json /objects/2`; `mission /ships/0`). `file` is
 /// "map.json" for a map entry and empty for a mission one, as for [`outside_world`]. An entry of the mission (or skirmish `script.json`)
 /// that has the same id and the same `type` as one of `map.json` is the same entity described twice, not a clash: the script's
-/// `ships` name the map's ships by id (`SkirmishScript::ship_names`), and a mission ship of a hull with no ship class (a wreck) only
+/// `ships` name the map's ships by id (`skirmish::ship_names`), and a mission ship of a hull with no ship class (a wreck) only
 /// adds group and rule membership to the map's object. A repeat within one file, or with a different type, still warns. PROVISIONAL:
 /// a warning rather than an error because no retail file could be read to see whether the originals ever repeat an id; the
 /// same-entity rule is read from the spawn code, not from the original.
@@ -1056,7 +1062,7 @@ pub fn duplicate_ids(mission: &Value, map: &Value) -> Vec<Finding> {
 
 /// Warnings for a nebula whose three records disagree (docs/missions.md section 8): `map.json` `nebulae[]` (what is drawn, drains and
 /// damages), the mission's `environment.nebulae[]` (the `*State Init* Setup Nebula` record: what hides ships) and the `volumes` entry
-/// its `Polygon Name` names (what `Unit is Within any Nebula` and sight occlusion read). Reported: a map nebula with no record of that
+/// its `Polygon Name` names (what sight occlusion reads). Reported: a map nebula with no record of that
 /// `New Nebula Name`, a record with no map nebula of that name, a `Polygon Name` that is no volume (or one with fewer than three
 /// points), and a volume whose points differ from the map nebula's `polygon` (same points in the same order, to 0.001). `file` as for
 /// [`duplicate_ids`]. PROVISIONAL: reads the rules of agreement from the docs and the exporter (the retail exporter copies the polygon
@@ -1148,12 +1154,12 @@ pub fn check(mission: &Value, map: &Value, media: &Value) -> Vec<Problem> {
     check_with(mission, map, media, false)
 }
 
-/// `check`, for a skirmish map's `script.json` when `skirmish`: a campaign-only Type (`TypeDef::campaign_only`) is an error there.
-pub fn check_with(mission: &Value, map: &Value, media: &Value, skirmish: bool) -> Vec<Problem> {
+/// `check`, for a skirmish map's `script.json` when `skirmish`. The checks are the same on every map since every rule acts and every
+/// end rule decides on every map (#939 steps 7 and 8); the flag stays for the callers.
+pub fn check_with(mission: &Value, map: &Value, media: &Value, _skirmish: bool) -> Vec<Problem> {
     let defs = Defs::collect(mission, map, media);
     let mut c = Checker {
         defs: &defs,
-        skirmish,
         out: vec![],
         rule: String::new(),
         at: "rule".into(),
@@ -1381,25 +1387,34 @@ mod tests {
     }
 
     #[test]
-    fn campaign_only_types_are_errors_in_a_skirmish_script_only() {
-        let m = mission(json!([rule(json!([{"Type": "World Initialize"}]), json!([{"Type": "NIS Start"}, {"Type": "Open Weapon Bar", "OpenState": "TRUE"}]))]));
-        let skirmish: Vec<String> = check_with(&m, &Value::Null, &Value::Null, true).iter().filter(|p| p.level == Level::Error).map(ToString::to_string).collect();
-        assert_eq!(skirmish.len(), 2, "{skirmish:?}");
-        assert!(skirmish[0].contains("action #1 'NIS Start', field \"Type\": 'NIS Start' is campaign-only"), "{skirmish:?}");
-        assert_eq!(check(&m, &Value::Null, &Value::Null), vec![], "a campaign mission may use them");
+    fn a_team_field_naming_a_team_the_map_does_not_list_is_a_warning() {
+        let cond = |team: &str| json!([{"Type": "Team has captured a ship from Group/Unit", "Team Name": team, "Group/Unit": "Rival", "Number Of Captures": 0}]);
+        let map = json!({"teams": [{"name_id": "NAVY"}], "players": [{"name": "Rival"}]});
+        let found = |team: &str| check(&mission(json!([rule(cond(team), json!([{"Type": "Set Flag Action", "Flag Name": "x", "Boolean Value": "TRUE"}]))])), &map, &Value::Null);
+        assert!(found("NAVY").iter().all(|p| !p.message.contains("team")), "{:?}", found("NAVY"));
+        let p = found("NAVVY");
+        assert!(p.iter().any(|p| p.level == Level::Warning && p.message.contains("no team 'NAVVY'") && p.message.contains("NAVY")), "{p:?}");
     }
 
     #[test]
-    fn a_skirmish_script_may_decide_its_game_and_its_required_tasks_name_a_team() {
+    fn every_type_is_allowed_in_a_skirmish_script() {
+        // #939 step 7: every rule Type acts on every map, so a skirmish script may use a cutscene or the weapon bar as a mission does.
+        let m = mission(json!([rule(json!([{"Type": "World Initialize"}]), json!([{"Type": "NIS Start"}, {"Type": "Open Weapon Bar", "OpenState": "TRUE"}]))]));
+        assert_eq!(check_with(&m, &Value::Null, &Value::Null, true), vec![]);
+        assert_eq!(check(&m, &Value::Null, &Value::Null), vec![]);
+    }
+
+    #[test]
+    fn every_map_may_end_on_its_objectives_and_a_required_task_may_name_a_team() {
+        // #939 step 8: `"script"` is the older spelling of `"objectives"`, on every map; a required task of no team decides for the
+        // human players.
         let mut m = mission(json!([]));
         m["victory"] = json!("script");
         m["tasks"] = json!([{"Name": "Task A", "required": true}, {"Name": "Task B", "required": true, "team": "NAVY"}]);
         let map = json!({"teams": [{"name_id": "NAVY"}]});
-        let text = |skirmish| check_with(&m, &map, &Value::Null, skirmish).iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
-        let t = text(true);
-        assert!(t.contains("task 'Task A'") && t.contains("must name its \"team\""), "{t}");
-        assert!(!t.contains("Task B") && !t.contains("\"script\" is not"), "{t}");
-        assert!(text(false).contains("\"script\" is for a skirmish map's script.json"), "{}", text(false));
+        for skirmish in [true, false] {
+            assert_eq!(check_with(&m, &map, &Value::Null, skirmish), vec![], "skirmish {skirmish}");
+        }
         m["tasks"][1]["team"] = json!("PIRATES");
         assert!(check_with(&m, &map, &Value::Null, true).iter().any(|p| p.message.contains("no team 'PIRATES' in map.json")));
     }

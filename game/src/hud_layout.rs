@@ -462,7 +462,8 @@ pub struct Widget {
     pub at: Pair,
     pub size: Option<Pair>,
     /// `"ref"`: this widget's and its children's lengths are retail reference px (1/960 of the window height), every edge on a whole
-    /// pixel; `"layout"` (the default) is 1/1080 of the window height.
+    /// pixel; `"canvas"`: the retail front-end screens' 800x600 canvas (1/600 of the window height, retail terms read as its px);
+    /// `"layout"` (the default) is 1/1080 of the window height.
     pub units: Option<String>,
     pub style: Option<StyleRef>,
     #[serde(flatten)]
@@ -844,11 +845,14 @@ impl Len {
 pub const REF_H: f32 = 960.0;
 /// Layout units per window height.
 pub const UNIT_H: f32 = 1080.0;
-/// Widget units per window height under `units` (`ref` or `layout`, the default).
+/// Front-end canvas px per window height (the retail 800x600 screens, such as the journal's).
+pub const CANVAS_H: f32 = 600.0;
+/// Widget units per window height under `units` (`ref`, `canvas` or `layout`, the default).
 pub fn units_h(units: Option<&str>) -> Option<f32> {
     match units {
         None | Some("layout") => Some(UNIT_H),
         Some("ref") => Some(REF_H),
+        Some("canvas") => Some(CANVAS_H),
         Some(_) => None,
     }
 }
@@ -1037,17 +1041,23 @@ pub enum Flag {
     Loading,
     /// The mission rules show a full-screen picture (`Open HUD Texture Overlay`: the end credits, the tutorial pages).
     Overlay,
-    /// Gameplay speech shows (the subtitle over the battle).
+    /// Gameplay speech at the docked talking head shows (the subtitle over the battle).
     MissionSpeech,
-    /// A cutscene line shows (the banner at the top).
+    /// A line shows while the cutscene bars are up (either floating head).
     MissionCutscene,
-    /// The cutscene banner has a speaker's portrait.
+    /// A line shows at the floating talking head at the top left (speech `head` 0).
+    MissionTop,
+    /// A line shows at the floating talking head at the bottom right (speech `head` 1 in a cutscene).
+    MissionBottom,
+    /// The floating talking head's line has a speaker's portrait.
     MissionPortrait,
     /// The cutscene bars show.
     MissionBars,
     /// Not retail: `OP Fade` darkens the picture.
     MissionFade,
+    /// Never on: retired by #834 (the original has no hint line); kept for format 1.
     MissionHint,
+    /// Never on: kept so older layouts load (a battle's end shows the Game Summary since #939 step 8).
     MissionEnd,
     /// Mission one's opening runs.
     Briefing,
@@ -1069,6 +1079,8 @@ pub enum Flag {
     GunOutOfRange,
     GunArmed,
     GunVolley,
+    /// Not retail: the bank has a shell in flight a click on its icon sets off (`combat::FusedBanks`, #257).
+    GunDetonate,
     RowSelected,
     RowDocking,
     RowBoarding,
@@ -1093,6 +1105,15 @@ pub enum Flag {
     Formation(Formation),
     /// A boarding fight's target is not the player's side: the player's side boards.
     FightAttacking,
+    /// The mission's journal is open (`menu::journal`).
+    Journal,
+    /// The journal's opening has reached its contents (its title, page and buttons show).
+    JournalReady,
+    /// The journal has a page before, or after, the one shown.
+    JournalHasPrev,
+    JournalHasNext,
+    /// The journal's book picture is in the assets (`menu/journal_bg.png`: an older import has none).
+    JournalBook,
 }
 
 use Scope as S;
@@ -1125,6 +1146,8 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("overlay", Flag::Overlay, ANY),
     ("mission.speech", Flag::MissionSpeech, ANY),
     ("mission.cutscene", Flag::MissionCutscene, ANY),
+    ("mission.top", Flag::MissionTop, ANY),
+    ("mission.bottom", Flag::MissionBottom, ANY),
     ("mission.portrait", Flag::MissionPortrait, ANY),
     ("mission.bars", Flag::MissionBars, ANY),
     ("mission.fade", Flag::MissionFade, ANY),
@@ -1143,6 +1166,7 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("item.out_of_range", Flag::GunOutOfRange, &[S::Gun]),
     ("item.armed", Flag::GunArmed, &[S::Gun]),
     ("item.volley", Flag::GunVolley, &[S::Gun]),
+    ("item.detonate", Flag::GunDetonate, &[S::Gun]),
     ("item.selected", Flag::RowSelected, &[S::Fleet]),
     ("item.docking", Flag::RowDocking, &[S::Fleet]),
     ("item.boarding", Flag::RowBoarding, &[S::Fleet]),
@@ -1157,6 +1181,11 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("item.hover", Flag::ItemHover, &[S::Slot, S::Gun]),
     ("item.last", Flag::RowLast, &[S::Row]),
     ("item.attacking", Flag::FightAttacking, &[S::Fight]),
+    ("journal", Flag::Journal, ANY),
+    ("journal.ready", Flag::JournalReady, ANY),
+    ("journal.has_prev", Flag::JournalHasPrev, ANY),
+    ("journal.has_next", Flag::JournalHasNext, ANY),
+    ("journal.book", Flag::JournalBook, ANY),
 ];
 
 /// A condition: `!name` negates, `a & b` needs both, `a | b` either (`&` binds tighter).
@@ -1190,6 +1219,8 @@ pub enum Value {
     MissionFade,
     /// A boarding fight's share of strength on the player's side (`boarding::friendly_share`).
     FightShare,
+    /// How far the journal has opened.
+    JournalOpen,
 }
 const VALUES: &[(&str, Value, &[Scope])] = &[
     ("ship.hull", Value::Hull, ANY),
@@ -1202,6 +1233,7 @@ const VALUES: &[(&str, Value, &[Scope])] = &[
     ("engine.level", Value::EngineLevel, ANY),
     ("mission.fade", Value::MissionFade, ANY),
     ("item.share", Value::FightShare, &[S::Fight]),
+    ("journal.open", Value::JournalOpen, ANY),
 ];
 
 /// A text binding.
@@ -1238,10 +1270,15 @@ pub enum Text {
     Overlay,
     /// Gameplay speech's line.
     MissionSpeech,
-    /// A cutscene's line.
+    /// A cutscene's line (either floating head).
     MissionCutscene,
+    /// The floating talking head's line at the top left.
+    MissionTop,
+    /// The floating talking head's line at the bottom right.
+    MissionBottom,
+    /// Always empty: retired by #834; kept for format 1.
     MissionHint,
-    /// The mission's end text (the result, the tallies, the keys).
+    /// Always empty: kept so older layouts load (a battle's end shows the Game Summary since #939 step 8).
     MissionEnd,
     /// The opening's line.
     BriefingLine,
@@ -1249,6 +1286,11 @@ pub enum Text {
     PlayersCount,
     /// A player's flag number, for its picture's name (`FrontEnd_Flag_Small_Icon_{item.flag:02}`).
     ItemFlag,
+    /// The journal's title, and the text of its page shown.
+    JournalTitle,
+    JournalText,
+    /// The path of the journal's book picture, empty without one (`"src": "{journal.backdrop}"`).
+    JournalBackdrop,
 }
 const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("ship.name", Text::ShipName, ANY),
@@ -1269,11 +1311,16 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("overlay.name", Text::Overlay, ANY),
     ("mission.speech", Text::MissionSpeech, ANY),
     ("mission.cutscene", Text::MissionCutscene, ANY),
+    ("mission.top", Text::MissionTop, ANY),
+    ("mission.bottom", Text::MissionBottom, ANY),
     ("mission.hint", Text::MissionHint, ANY),
     ("mission.end", Text::MissionEnd, ANY),
     ("briefing.line", Text::BriefingLine, ANY),
     ("players.count", Text::PlayersCount, ANY),
     ("item.flag", Text::ItemFlag, &[S::Player]),
+    ("journal.title", Text::JournalTitle, ANY),
+    ("journal.text", Text::JournalText, ANY),
+    ("journal.backdrop", Text::JournalBackdrop, ANY),
 ];
 
 /// A text with bindings in braces: `"Captain of the {ship.name}"`.
@@ -1317,6 +1364,8 @@ pub enum Picture {
     ItemIcon,
     /// The cutscene banner's speaker.
     MissionPortrait,
+    /// The picture of the journal's page shown.
+    JournalPicture,
 }
 const PICTURES: &[(&str, Picture, &[Scope])] = &[
     ("ship.icon", Picture::ShipIcon, ANY),
@@ -1324,15 +1373,18 @@ const PICTURES: &[(&str, Picture, &[Scope])] = &[
     ("head.portrait", Picture::HeadPortrait, ANY),
     ("item.icon", Picture::ItemIcon, &[S::Gun, S::Fleet]),
     ("mission.portrait", Picture::MissionPortrait, ANY),
+    ("journal.picture", Picture::JournalPicture, ANY),
 ];
 
 /// A colour, or a colour binding: `{item.colour}` (a labelled ship's banner colour), `{mission.speech_colour}` (the speech event's
-/// text colour).
+/// text colour), `{journal.ink}` (the journal's text colour).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tint {
     Fixed(Color),
     ItemColour,
     SpeechColour,
+    /// The journal's title and text colour: hud.hdt's on the black glass, a dark ink on the book picture.
+    JournalInk,
 }
 
 /// What a button does (the shared input code acts on the marker the view tags it with).
@@ -1361,6 +1413,10 @@ pub enum Action {
     Item,
     /// A player's alliance icon: offer, accept, withdraw or break an alliance (shared `alliance::click`).
     Alliance,
+    /// The journal's buttons (`menu::journal::JournalButton`).
+    JournalPrev,
+    JournalNext,
+    JournalExit,
 }
 const ACTIONS: &[(&str, Action, &[Scope])] = &[
     ("pause", Action::Pause, ANY),
@@ -1379,6 +1435,9 @@ const ACTIONS: &[(&str, Action, &[Scope])] = &[
     ("engine_dial", Action::EngineDial, ANY),
     ("item", Action::Item, &[S::Gun, S::Fleet, S::Engine, S::Formation, S::Player]),
     ("alliance", Action::Alliance, &[S::Player]),
+    ("journal.prev", Action::JournalPrev, ANY),
+    ("journal.next", Action::JournalNext, ANY),
+    ("journal.exit", Action::JournalExit, ANY),
 ];
 
 /// The list a `repeat` goes over.
@@ -1603,6 +1662,7 @@ impl Tint {
             "{item.colour}" if matches!(scope, Scope::Ship | Scope::Player) => Ok(Tint::ItemColour),
             "{item.colour}" => Err(format!("colour '{{item.colour}}' cannot be used {}", scope.name())),
             "{mission.speech_colour}" => Ok(Tint::SpeechColour),
+            "{journal.ink}" => Ok(Tint::JournalInk),
             c => crate::theme::hex(c).map(Tint::Fixed).ok_or_else(|| format!("'{c}' is not a #RRGGBB or #RRGGBBAA colour")),
         }
     }
@@ -1740,9 +1800,8 @@ pub fn check(doc: &Json) -> Report {
         if c.sprite.is_none() && c.size.iter().any(|v| *v <= 0.0) {
             r.error(&at.clone().key("size"), "an image cursor needs a `size`");
         }
-        if let Some(u) = &c.units
-            && units_h(Some(u)).is_none()
-        {
+        // `canvas` is for widgets only: a cursor's art and hot spot are drawn in reference px.
+        if let Some(u) = c.units.as_ref().filter(|u| !matches!(u.as_str(), "ref" | "layout")) {
             r.error(&at.clone().key("units"), format!("units '{u}' (ref or layout)"));
         }
         match c.hot.as_ref().map(Pair::names) {
@@ -1809,7 +1868,7 @@ pub fn check(doc: &Json) -> Report {
         let at = world.clone().key("target");
         let t = &doc["world"]["target"];
         r.keys(&at, t, &["min", "scale", "widgets", "units", "corners"]);
-        if let Some(u) = t["units"].as_str().filter(|u| units_h(Some(u)).is_none()) {
+        if let Some(u) = t["units"].as_str().filter(|u| !matches!(*u, "ref" | "layout")) {
             r.error(&at.clone().key("units"), format!("units '{u}' (ref or layout)"));
         }
         if let Some(c) = layout.world.target.as_ref().and_then(|t| t.corners.as_ref()) {
@@ -2168,7 +2227,7 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
     if let Some(u) = &w.units
         && units_h(Some(u)).is_none()
     {
-        r.error(&key("units"), format!("units '{u}' (ref or layout)"));
+        r.error(&key("units"), format!("units '{u}' (ref, canvas or layout)"));
     }
     let floor = w.floor.as_ref().map(Len::as_pair);
     let strike = w.strike.as_ref().map(|s| s.width.as_pair());
@@ -2594,7 +2653,7 @@ fn apply_edit(doc: &mut Json, e: &Json, at: &JsonPath, mark: bool, r: &mut Repor
 pub fn extend(parent: Json, doc: &Json, mark: bool) -> Result<(Json, Report), String> {
     let mut diff = doc.clone();
     let edits = diff.as_object_mut().and_then(|o| o.remove("edits"));
-    let (mut merged, _) = crate::modding::extend(parent, &diff, PATH)?;
+    let (mut merged, _) = crate::modding::extend(parent, &diff, PATH, None)?;
     let mut r = Report::default();
     if let (Some(edits), Some(o)) = (edits, merged.as_object_mut()) {
         o.insert("edits".into(), edits);
@@ -2900,7 +2959,7 @@ mod tests {
         ]}});
         let found = messages(doc.clone());
         let expected = [
-            "screens.battle[1].units: units 'px' (ref or layout)",
+            "screens.battle[1].units: units 'px' (ref, canvas or layout)",
             "screens.battle[1].skin: skin 'Martian' (player, menu, Navy, Pirate, Procyon)",
             "screens.battle[1].sprite: only an image, a button, a crop gauge or a box's backdrop draws a sprite",
             "screens.battle[2].sprite: a sprite with bindings needs a `size` (its own is not known when the widget is built)",
@@ -2934,6 +2993,7 @@ mod tests {
         assert!(art.contains(&("screens.plate.children[1].min".into(), s("Plate_Center_{faction}"))), "{art:?}");
         assert!(per_faction("Plate_{faction}") && per_faction("Plate") && !per_faction("Plate_{item.bank}_{faction}"));
         assert_eq!(units_h(Some("ref")), Some(REF_H));
+        assert_eq!(units_h(Some("canvas")), Some(CANVAS_H));
         assert_eq!(skin_of(Some("menu"), "Pirate"), "Navy");
         assert_eq!(skin_of(Some("player"), "Pirate"), "Pirate");
         assert_eq!(skin_of(Some("Procyon"), "Pirate"), "Procyon");
@@ -3085,7 +3145,7 @@ mod tests {
             "extends names the layout this file changes (\"layout\": the one below it)"
         );
         // The overlay runs the same edits when it lays the file over its base; one that cannot apply is a warning there.
-        let (merged, warnings) = crate::modding::extend(base(), &file, PATH).unwrap();
+        let (merged, warnings) = crate::modding::extend(base(), &file, PATH, None).unwrap();
         assert_eq!(merged["screens"]["battle"][0]["children"][0]["show"], "pasued");
         assert_eq!(warnings, ["edits[2].id: no widget with id 'nothing' in the base layout"]);
         assert!(merged.get(FROM_EDIT).is_none() && !merged.to_string().contains(SET_BY_EDIT), "the game's layout carries no check marks");
@@ -3669,6 +3729,10 @@ mod tests {
         "mission.banner.frame",
         "mission.banner.portrait",
         "mission.banner.line",
+        "mission.head_bottom",
+        "mission.head_bottom.portrait",
+        "mission.head_bottom.frame",
+        "mission.head_bottom.line",
         "briefing",
         "briefing.portrait",
         "briefing.frame",
@@ -3676,10 +3740,20 @@ mod tests {
         "briefing.bottom",
         "mission.speech",
         "mission.hint",
-        "mission.end",
         "notice",
         "notice.text",
         "end",
+        "journal",
+        "journal.canvas",
+        "journal.book",
+        "journal.glass",
+        "journal.picture",
+        "journal.title",
+        "journal.text",
+        "journal.prev",
+        "journal.prev.label",
+        "journal.next",
+        "journal.next.label",
         "loading",
         "loading.text",
         "map.background",
@@ -3729,7 +3803,7 @@ mod tests {
         let at = |id: &str| ids.iter().position(|i| *i == id).unwrap_or_else(|| panic!("no {id} in {ids:?}"));
         let cover = at("mission.fade");
         assert!(["mission.bar_top", "mission.bar_bottom"].iter().all(|b| at(b) < cover));
-        assert!(["mission.banner", "briefing", "mission.speech", "mission.hint", "mission.end"].iter().all(|t| at(t) > cover));
+        assert!(["mission.banner", "mission.head_bottom", "briefing", "mission.speech", "mission.hint"].iter().all(|t| at(t) > cover));
         assert_eq!(retail["screens"]["messages"][cover]["opacity"], "mission.fade");
     }
 
@@ -3827,7 +3901,7 @@ mod tests {
         // The other lists name their widgets for their part: `chat.*`, `plate.*`, `menu.*`, `map.*`, `label.*`, `target.*`, `boarding.*`.
         let rest: Vec<String> = ids_of(&retail).into_iter().filter(|id| !battle_ids.contains(id)).collect();
         assert!(
-            rest.iter().all(|id| ["chat", "plate", "overlay", "mission", "briefing", "notice", "end", "loading", "menu.", "map", "label", "target", "boarding"]
+            rest.iter().all(|id| ["chat", "plate", "overlay", "mission", "briefing", "notice", "end", "journal", "loading", "menu.", "map", "label", "target", "boarding"]
                 .iter()
                 .any(|p| id.starts_with(p))),
             "{rest:?}"

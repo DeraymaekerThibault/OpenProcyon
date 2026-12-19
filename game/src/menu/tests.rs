@@ -86,17 +86,45 @@ fn skirmish_list_counts_playable_players_like_the_original() {
     for (id, n) in [("ambush", 4), ("bayles_stand", 2), ("iron_war", 3), ("locusts", 4), ("storm_front", 2), ("the_maw", 3)] {
         assert_eq!((get(id).2, get(id).3), (false, n), "{id}");
     }
+    // #939: the list is the maps without the campaign flag: every retail skirmish map, no mission or tutorial (an install with
+    // community maps may list more).
+    let ids: Vec<&str> = maps.iter().map(|m| m.0.as_str()).collect();
+    let retail = [
+        "ambush",
+        "bayles_stand",
+        "border_dispute",
+        "convoy_raid",
+        "diablo_straight",
+        "dragons_nest",
+        "iron_war",
+        "locusts",
+        "mousetrap",
+        "red_rover",
+        "shadow_dance",
+        "storm_front",
+        "the_maw",
+        "zemyatin",
+    ];
+    for id in retail {
+        assert!(ids.contains(&id), "{id}: {ids:?}");
+    }
+    assert!(ids.iter().all(|id| !crate::campaign::is_campaign(id) && !id.contains("tutorial")), "{ids:?}");
 }
 
 #[test]
-fn skirmish_row_reads_the_flag_name_assembly_and_playable_slots_of_a_map_leniently() {
-    let map = serde_json::json!({"skirmish": true, "name": "Duel", "assemble": true, "players": [{"playable": true}, {"playable": false}, {}, {"playable": "yes"}, 7, {"playable": true}]});
-    assert_eq!(skirmish_entry("duel".into(), &map), Some(("duel".into(), "Duel".into(), true, 2)));
-    assert_eq!(skirmish_entry("bare".into(), &serde_json::json!({"skirmish": true})), Some(("bare".into(), String::new(), false, 0)));
-    assert_eq!(skirmish_entry("odd".into(), &serde_json::json!({"skirmish": true, "name": 5, "assemble": "x", "players": {}})), Some(("odd".into(), String::new(), false, 0)));
-    assert_eq!(skirmish_entry("no".into(), &serde_json::json!({"name": "x"})), None, "not flagged");
-    assert_eq!(skirmish_entry("no".into(), &serde_json::json!({"skirmish": "true"})), None, "the flag is a JSON boolean");
-    assert_eq!(skirmish_entry("no".into(), &serde_json::json!([1])), None);
+fn skirmish_row_lists_every_map_but_campaign_maps_and_missions_and_reads_it_leniently() {
+    let map = serde_json::json!({"name": "Duel", "assemble": true, "players": [{"playable": true}, {"playable": false}, {}, {"playable": "yes"}, 7, {"playable": true}]});
+    assert_eq!(skirmish_entry("duel".into(), &map, false), Some(("duel".into(), "Duel".into(), true, 2)));
+    assert_eq!(skirmish_entry("bare".into(), &serde_json::json!({}), false), Some(("bare".into(), String::new(), false, 0)));
+    assert_eq!(skirmish_entry("odd".into(), &serde_json::json!({"name": 5, "assemble": "x", "players": {}}), false), Some(("odd".into(), String::new(), false, 0)));
+    assert_eq!(skirmish_entry("odd".into(), &serde_json::json!([1]), false), Some(("odd".into(), String::new(), false, 0)), "not an object: nothing set");
+    // #939: the campaign flag filters the list; `skirmish` is no longer read.
+    assert_eq!(skirmish_entry("no".into(), &serde_json::json!({"campaign": true}), false), None, "a campaign map");
+    assert_eq!(skirmish_entry("no".into(), &serde_json::json!({"campaign": true, "skirmish": true}), false), None, "`skirmish` does not list it");
+    assert!(skirmish_entry("yes".into(), &serde_json::json!({"skirmish": false}), false).is_some(), "nor does `skirmish: false` hide one");
+    assert!(skirmish_entry("yes".into(), &serde_json::json!({"campaign": "true"}), false).is_some(), "the flag is a JSON boolean");
+    assert_eq!(skirmish_entry("no".into(), &serde_json::json!({}), true), None, "a mission (campaign by default)");
+    assert_eq!(skirmish_entry("no".into(), &serde_json::json!({"campaign": false}), true), None, "a mission is never a lobby map");
 }
 
 #[test]
@@ -133,7 +161,7 @@ fn every_menu_sound_is_a_retail_file() {
 fn map(id: &str) -> Value {
     crate::data::read_json(&assets_dir().join(format!("maps/{id}/map.json")))
 }
-pub(super) fn skirmish(id: &str) -> Skirmish {
+pub(crate) fn skirmish(id: &str) -> Skirmish {
     let mut sk = Skirmish {
         map: None,
         slots: vec![],
@@ -164,6 +192,13 @@ pub(super) fn skirmish(id: &str) -> Skirmish {
     };
     sk.load_map();
     sk
+}
+/// A map with no playable player (or one the lobby cannot read) has no lobby row: Launch is refused with a message, not started.
+#[test]
+fn a_map_without_playable_players_cannot_launch() {
+    let sk = skirmish("no_such_map");
+    assert!(sk.slots.is_empty());
+    assert_eq!(sk.launch_error(), Some("This map has no playable player."));
 }
 #[test]
 #[ignore = "needs imported assets"]
@@ -307,6 +342,56 @@ fn three_team_historical_map_is_a_three_way_battle() {
     assert_eq!(sides, [crate::Side::Player, crate::Side::Enemy, crate::Side(2)]);
 }
 #[test]
+fn a_new_lobby_opens_on_the_maps_rows_and_leaving_a_menu_match_restores_them() {
+    let doc = crate::data::MapDoc::from_value(&serde_json::json!({
+        "assemble": true,
+        "alliance_change": false,
+        "teams": [{"race": 0}, {"race": 3}],
+        "players": [
+            {"playable": true, "team": 0, "race": 0},
+            {"playable": true, "team": 1, "race": 3},
+            {"playable": true, "team": 0, "race": 0},
+            {"playable": true, "team": 1, "race": 3}
+        ]
+    }));
+    let mut sk = bare_skirmish(true, 1);
+    sk.map_doc = doc;
+    sk.opening_rows();
+    let points = sk.victory_limit;
+    // The previous match: a computer on team 2, the joiner on the second Navy row, the host's fleet, the seat names.
+    sk.slots[1].kind = Kind::Computer;
+    sk.slots[2].kind = Kind::Human;
+    sk.slots[0].fleet.push("Ship_Navy_Cutter".into());
+    sk.seat_names = vec!["accbar".into(), "".into(), "SYPIAC".into()];
+    sk.seat = Some(0);
+    sk.opening_rows();
+    assert_eq!(sk.victory_limit, points, "the Create screen's victory points stay");
+    assert!(sk.seat_names.is_empty() && sk.seat.is_none());
+    assert_eq!(
+        sk.slots.iter().map(|s| (s.kind, s.race, s.flag)).collect::<Vec<_>>(),
+        [(Kind::Human, Race::Navy, 0), (Kind::Open, Race::Procyon, 0), (Kind::Open, Race::Navy, 0), (Kind::Open, Race::Procyon, 0)]
+    );
+    assert!(sk.slots.iter().all(|s| s.fleet.is_empty()));
+
+    sk.slots[1].kind = Kind::Computer;
+    sk.seat_names = vec!["accbar".into()];
+    sk.seat = Some(2);
+    let mut world = bevy::prelude::World::new();
+    world.insert_resource(sk.clone());
+    world.insert_resource(crate::commands::net::MenuMatch);
+    crate::commands::net::end_match(&mut world);
+    let restored = world.resource::<Skirmish>();
+    assert_eq!(restored.slots[1].kind, Kind::Open, "a menu match ends on the map's own rows");
+    assert!(restored.seat_names.is_empty() && restored.seat.is_none());
+    assert!(!world.contains_resource::<crate::commands::net::MenuMatch>());
+    // A single-player skirmish keeps the lobby the player built.
+    let mut alone = bevy::prelude::World::new();
+    alone.insert_resource(sk);
+    crate::commands::net::end_match(&mut alone);
+    assert_eq!(alone.resource::<Skirmish>().slots[1].kind, Kind::Computer);
+}
+
+#[test]
 #[ignore = "needs imported assets"]
 fn open_map_locks_fleet_type_to_team_and_needs_a_fleet() {
     let mut sk = skirmish("red_rover");
@@ -353,7 +438,7 @@ fn lobby_actions_edit_slots_and_fleet() {
     apply(&mut sk, &lib, &Action::PickShip(0));
     apply(&mut sk, &lib, &Action::AddShip);
     sk.choose(Cell::Team(0), Choice::Team(4));
-    assert!(sk.slots[0].fleet.is_empty() && sk.slots[0].team == 4, "the original resets the fleet when the team changes");
+    assert!(sk.slots[0].fleet.len() == 1 && sk.slots[0].team == 4, "the original keeps the fleet when the team changes");
     sk.choose(Cell::Player(2), Choice::Computer);
     assert_eq!(sk.slots[2].kind, Kind::Computer);
 }
@@ -395,27 +480,31 @@ fn auto_assign_mixes_hulls_that_fit_and_spends_the_rest_on_crew() {
 }
 #[test]
 #[ignore = "needs imported assets"]
-fn computers_cycle_fleet_types_by_slot_and_fleets_never_share_a_flag() {
+fn computers_take_fleet_type_team_and_flag_from_their_slot() {
     let mut sk = skirmish("diablo_straight");
-    for i in 1..=4 {
+    // Retail, Diablo Strait: row 4 filled first is Navy, Team 4, Navy flag 3 (not the lowest free team or flag).
+    sk.choose(Cell::Player(3), Choice::Computer);
+    assert_eq!((sk.slots[3].race, sk.slots[3].team, sk.slots[3].flag), (Race::Navy, 3, 3));
+    // A fleet type change keeps the team and puts the slot on the new type's flag of the same number.
+    sk.choose(Cell::Fleet(3), Choice::Fleet(Race::Pirate));
+    assert_eq!((sk.slots[3].race, sk.slots[3].team, sk.slots[3].flag), (Race::Pirate, 3, 3));
+    for i in [1, 2, 4] {
         sk.choose(Cell::Player(i), Choice::Computer);
     }
     assert_eq!(
-        sk.slots.iter().take(5).map(|s| s.race).collect::<Vec<_>>(),
-        [Race::Navy, Race::Pirate, Race::Procyon, Race::Navy, Race::Pirate],
-        "Navy, Pirate, Procyon, then round again"
+        sk.slots.iter().take(5).map(|s| (s.race, s.team, s.flag)).collect::<Vec<_>>(),
+        [(Race::Navy, 0, 0), (Race::Pirate, 1, 1), (Race::Procyon, 2, 2), (Race::Pirate, 3, 3), (Race::Pirate, 4, 4)],
+        "Navy, Pirate, Procyon by slot, round again"
     );
-    // Two Navy fleets: the second gets the next flag, and the first cannot take it.
-    assert_eq!((sk.slots[0].flag, sk.slots[3].flag), (0, 1));
-    assert!(sk.flag_taken(0, Race::Navy, 1));
+    // The human may fly a flag another fleet of the type flies (retail: Navy flag 6 beside a row-7 Navy computer).
+    sk.choose(Cell::Player(6), Choice::Computer);
+    assert_eq!((sk.slots[6].race, sk.slots[6].flag), (Race::Navy, 6));
     let lib = crate::testutil::lib();
-    apply(&mut sk, &lib, &Action::PickFlag(1));
-    assert_eq!(sk.slots[0].flag, 0, "a taken flag is refused");
-    apply(&mut sk, &lib, &Action::PickFlag(5));
-    assert_eq!(sk.slots[0].flag, 5);
-    // Changing a fleet type moves it off a flag the new type's fleets already fly.
-    sk.choose(Cell::Fleet(3), Choice::Fleet(Race::Pirate));
-    assert_ne!(sk.slots[3].flag, sk.slots[4].flag);
+    apply(&mut sk, &lib, &Action::PickFlag(6));
+    assert_eq!(sk.slots[0].flag, 6);
+    // A team change keeps the flag.
+    sk.choose(Cell::Team(4), Choice::Team(0));
+    assert_eq!((sk.slots[4].team, sk.slots[4].flag), (0, 4));
 }
 #[test]
 #[ignore = "needs imported assets"]
@@ -758,6 +847,19 @@ fn the_developer_console_option_is_off_by_default_listed_on_display_and_saved() 
 }
 
 #[test]
+fn the_update_check_option_is_on_by_default_listed_on_display_and_saved() {
+    let mut s = Settings::default();
+    assert!(s.update_check, "on by default (#894)");
+    let row = |s: &Settings| s.rows(true).into_iter().find(|r| r.0 == Setting::UpdateCheck).map(|r| (r.1, r.2));
+    assert_eq!(row(&s), Some(("Check for Updates", "On".to_string())));
+    s.step(Setting::UpdateCheck);
+    assert!(!s.update_check && row(&s).unwrap().1 == "Off");
+    s.step(Setting::RestoreDisplay);
+    assert!(!s.update_check, "restoring the display defaults leaves it alone");
+    assert!(!s.rows(false).iter().any(|r| r.0 == Setting::UpdateCheck), "not on the Sound screen");
+}
+
+#[test]
 fn the_fps_counter_setting_is_off_by_default_and_not_a_menu_row() {
     let s = Settings::default();
     assert!(!s.fps, "off by default");
@@ -782,6 +884,7 @@ fn dialog_and_panel_flags_change_the_menu_key() {
     world.init_resource::<crate::stats::GameStats>();
     world.insert_resource(crate::scenario::Outcome::Playing);
     world.init_resource::<crate::scenario::EndMessage>();
+    world.init_resource::<crate::rules::MissionScreen>();
     world.init_resource::<NetMenu>();
     world.init_resource::<crate::commands::net::Notice>();
     let window = Window::default();
@@ -838,7 +941,11 @@ pub(super) fn bare_skirmish(open: bool, human_ships: usize) -> Skirmish {
 }
 
 fn button(screen: Screen, impl_: &str, sk: &Skirmish) -> Option<RetailButton> {
-    retail_button(screen, impl_, &ButtonContext { page: None, skirmish: sk, outcome: crate::scenario::Outcome::Playing, net: None, net_lobby: false, seats: None })
+    retail_button(
+        screen,
+        impl_,
+        &ButtonContext { page: None, skirmish: sk, outcome: crate::scenario::Outcome::Playing, net: None, net_lobby: false, seats: None, next_mission: false },
+    )
 }
 
 #[test]
@@ -894,7 +1001,8 @@ fn fleet_screen_buttons_follow_the_pick_and_the_fleet() {
 #[test]
 fn in_game_menu_buttons_depend_on_the_page_and_the_outcome() {
     let sk = bare_skirmish(true, 1);
-    let with = |page, outcome, n: &str| retail_button(Screen::Battle, n, &ButtonContext { page, skirmish: &sk, outcome, net: None, net_lobby: false, seats: None });
+    let with =
+        |page, outcome, n: &str| retail_button(Screen::Battle, n, &ButtonContext { page, skirmish: &sk, outcome, net: None, net_lobby: false, seats: None, next_mission: false });
     use crate::scenario::Outcome;
     assert!(matches!(with(Some(Page::Menu), Outcome::Playing, "Open Previous Screen Button"), Some(RetailButton::Run(Action::Ingame(None)))));
     assert!(matches!(with(Some(Page::Options), Outcome::Playing, "Open Previous Screen Button"), Some(RetailButton::Run(Action::Ingame(Some(Page::Menu))))));

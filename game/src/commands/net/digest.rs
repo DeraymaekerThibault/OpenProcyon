@@ -274,6 +274,7 @@ fn finish(f: impl FnOnce(&mut H)) -> String {
 fn class(h: &mut H, c: &Class) {
     let Class {
         name,
+        kind,
         race,
         scene,
         mounts,
@@ -287,7 +288,7 @@ fn class(h: &mut H, c: &Class) {
         sight,
         repair_fx,
         cloakable,
-        fuel,
+        dark_matter,
         points,
         crew_posts,
         length,
@@ -297,6 +298,7 @@ fn class(h: &mut H, c: &Class) {
         lifeboats,
         is_lifeboat,
         sphere,
+        render_radius,
         tow_points,
         homing_point,
         crew,
@@ -319,6 +321,10 @@ fn class(h: &mut H, c: &Class) {
         pick_distance: _,
     } = c;
     h.s(name);
+    // What a map object of the class is: armed or not, whose.
+    h.u(kind.kind as u64);
+    h.b(kind.takes_owner);
+    h.b(kind.armed);
     h.s(race);
     // The scene keys the break-apart clip, whose length decides when a destroyed ship is removed.
     h.opt(scene, |h, s| h.s(s));
@@ -334,7 +340,8 @@ fn class(h: &mut H, c: &Class) {
     // The repair effect's name picks the repair time class.
     h.opt(repair_fx, |h, s| h.s(s));
     h.b(*cloakable);
-    h.b(*fuel);
+    // A Dark Matter hull is never slowed by a nebula.
+    h.b(*dark_matter);
     h.u(u64::from(*points));
     h.u(u64::from(*crew_posts));
     h.f(*length);
@@ -345,6 +352,8 @@ fn class(h: &mut H, c: &Class) {
     h.b(*is_lifeboat);
     h.v3(sphere.0);
     h.f(sphere.1);
+    // The meteor hit chance (`nebula::weather`).
+    h.f(*render_radius);
     tow_points.iter().for_each(|v| h.v3(*v));
     h.v3(*homing_point);
     crew.iter().for_each(|n| h.u(u64::from(*n)));
@@ -394,7 +403,8 @@ fn section(h: &mut H, s: &Section) {
     [*vital, *speed, *turn, *mission, *swappable].into_iter().for_each(|b| h.b(b));
     h.list(tris, |h, t| t.iter().for_each(|v| h.v3(*v)));
     h.opt(destruct, |h, d| {
-        // Looks: the burst's effect and where it plays. PROVISIONAL: the timings count, as they pace the breakup.
+        // Looks: the burst's effect and where it plays. The timings only pace the hidden sections and their bursts since #964 (the
+        // removal follows the clip); they stay in the digest as before. PROVISIONAL.
         let Destruct { start, end, fx: _, point: _ } = d;
         h.f(*start);
         h.f(*end);
@@ -425,9 +435,11 @@ fn gun(h: &mut H, g: &GunDef) {
         deviation,
         gravity,
         bullet,
-        family,
-        bullet_family,
+        secondary,
         bullet_torpedo,
+        bullet_mine,
+        indirect,
+        grapple,
         base,
         barrel,
         pivot,
@@ -438,22 +450,25 @@ fn gun(h: &mut H, g: &GunDef) {
         lob,
         cloak_fire,
         beam,
-        // Looks: the flash and the sound of a shot.
+        // Looks: the flash and the sound of a shot, the HUD's icon, name and lob cursor and marker.
         muzzle_fx: _,
         sound: _,
+        icon: _,
+        display_name: _,
+        lob_cursor: _,
+        lob_marker: _,
     } = g;
     h.opt(mount_type, |h, s| h.s(s));
     h.opt(points, |h, p| h.u(u64::from(*p)));
     h.opt(exclusion, |h, s| h.s(s));
-    [*point_defense, *torpedo_launcher, *dev_per_shot, *gravity, *bullet_torpedo, *cloak_fire].into_iter().for_each(|b| h.b(b));
+    [*point_defense, *torpedo_launcher, *dev_per_shot, *gravity, *bullet_torpedo, *bullet_mine, *indirect, *grapple, *cloak_fire].into_iter().for_each(|b| h.b(b));
     h.f(*muzzle);
     h.f(*reload);
     h.u(u64::from(*burst));
     h.f(*burst_reload);
     range.iter().chain(ricochet).chain(deviation).chain(pitch_limits).for_each(|x| h.f(*x));
     h.s(bullet);
-    h.s(&format!("{family:?}"));
-    h.s(&format!("{bullet_family:?}"));
+    h.opt(secondary, |h, s| h.s(s));
     // PROVISIONAL: the turret's parts count, as the shot leaves from their poses.
     h.opt(base, |h, s| h.s(s));
     h.opt(barrel, |h, s| h.s(s));
@@ -477,8 +492,13 @@ fn bullet(h: &mut H, b: &BulletDef) {
         damage,
         payload,
         net,
-        family,
         torpedo,
+        mine,
+        cluster,
+        detonate,
+        repair,
+        // Looks: the default lob art of a gun that fires it.
+        lob_art: _,
         // Looks: the model, effects, sounds and scars.
         glb: _,
         impact_snd: _,
@@ -494,25 +514,51 @@ fn bullet(h: &mut H, b: &BulletDef) {
     h.f(*lifetime);
     h.f(*hitpoints);
     h.map(damage, |h, d| d.iter().for_each(|x| h.f(*x)));
-    match *payload {
-        Payload::Shell => h.u(0),
-        Payload::Blast { radius, duration } => {
+    let Payload { blast, grav, mine: mine_def, nova } = payload;
+    h.opt(blast, |h, b| [b.radius, b.duration].into_iter().for_each(|x| h.f(x)));
+    h.opt(grav, |h, g| [g.radius, g.duration, g.magnitude].into_iter().for_each(|x| h.f(x)));
+    h.opt(mine_def, |h, m| [m.sight, m.speed].into_iter().for_each(|x| h.f(x)));
+    h.b(*nova);
+    h.opt(net, |h, (d, x)| [*d, *x].into_iter().for_each(|v| h.f(v)));
+    h.b(*torpedo);
+    h.b(*mine);
+    h.list(cluster, separation);
+    h.b(*detonate);
+    h.opt(repair, |h, r| h.map(r, |h, x| x.iter().for_each(|v| h.f(*v))));
+}
+
+/// A cluster separation: what it spawns, when and how they fly. Its effect and sound are looks.
+fn separation(h: &mut H, c: &crate::data::Separation) {
+    use crate::data::{ClusterAim, Separation, SplitAt, Spread};
+    let Separation { bullet, count, angle, shape, offset, at, keep_parent, effect: _, sound: _, aim, manual } = c;
+    h.s(bullet);
+    h.u(u64::from(*count));
+    h.f(*angle);
+    h.u(match shape {
+        Spread::Square => 0,
+        Spread::Fan => 1,
+        Spread::Ring => 2,
+    });
+    h.f(*offset);
+    match *at {
+        SplitAt::Apex => h.u(0),
+        SplitAt::Time(t) => {
             h.u(1);
-            [radius, duration].into_iter().for_each(|x| h.f(x));
+            h.f(t);
         }
-        Payload::Nova => h.u(2),
-        Payload::Grav { radius, duration, magnitude } => {
-            h.u(3);
-            [radius, duration, magnitude].into_iter().for_each(|x| h.f(x));
-        }
-        Payload::Mine { sight, speed } => {
-            h.u(4);
-            [sight, speed].into_iter().for_each(|x| h.f(x));
+        SplitAt::Distance(d) => {
+            h.u(2);
+            h.f(d);
         }
     }
-    h.opt(net, |h, (d, x)| [*d, *x].into_iter().for_each(|v| h.f(v)));
-    h.s(&format!("{family:?}"));
-    h.b(*torpedo);
+    h.b(*keep_parent);
+    h.u(match aim {
+        ClusterAim::Path => 0,
+        ClusterAim::Down => 1,
+        ClusterAim::Target => 2,
+        ClusterAim::Lob => 3,
+    });
+    h.b(*manual);
 }
 
 #[cfg(test)]

@@ -59,6 +59,8 @@ def export(root, out, mid):
                 color=ev.get("color"),
                 head=ev.get("head"),
                 speaker=ev.get("speaker"),
+                # The Chat History shows the line as "[ name ] text".
+                speaker_name=names.get(ev.get("speaker")),
             )
         elif a["Type"] == "Play Special Effect":
             # A dialogue-folder sound (cue or line) played by name; no subtitle/talking head.

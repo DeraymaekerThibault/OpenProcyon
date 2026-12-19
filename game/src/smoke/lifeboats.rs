@@ -1,7 +1,8 @@
 use super::Script;
-use crate::campaign::{Mission, MissionShip};
+use crate::campaign::MissionShip;
 use crate::lifeboats::{Lifeboat, class_for};
-use crate::{Health, Library, Ship, Side};
+use crate::rules::BattleScript;
+use crate::{Health, Library, Ship};
 use bevy::prelude::*;
 
 /// ECS smoke scenarios for `--script lifeboat-m1|lifeboat-m1-fallback|lifeboat-m2|lifeboat-m2-ladyj|lifeboat-m4|lifeboat-m9|lifeboat-kill` (needs `--shot`, which counts frames;
@@ -13,18 +14,19 @@ pub(super) fn smoke(world: &mut World, mut stage: Local<(u32, u32)>, mut score: 
     let Some(script) = cfg.script.filter(|s| s.is_lifeboat()) else { return };
     let (frame, shot) = (cfg.frame, cfg.shot.is_some());
     assert!(shot, "{script} counts frames: run it with --shot");
-    if !world.contains_resource::<Mission>() || frame < 90 {
+    if !world.contains_resource::<BattleScript>() || frame < 90 {
         return;
     }
     let pick = |w: &mut World, name: &str| w.query::<(Entity, &MissionShip)>().iter(w).find(|(_, m)| m.name == name).map_or_else(|| panic!("no ship {name}"), |(e, _)| e);
     if matches!(script, Script::LifeboatM4 | Script::LifeboatM9) {
         // Placed boats: mission 4 has three real ones (class flag) that nothing collects at the start; mission 9's longboat is a combat ship.
         if frame == 200 {
-            let found: Vec<_> = world.query::<(&Lifeboat, &Ship, &MissionShip)>().iter(world).map(|(l, s, m)| (l.owner.clone(), s.side, m.name.clone())).collect();
+            let found: Vec<_> = world.query_filtered::<(&Ship, &MissionShip), With<Lifeboat>>().iter(world).map(|(s, m)| (s.side, m.name.clone())).collect();
             if script == Script::LifeboatM4 {
                 assert_eq!(found.len(), 3, "mission 4 pre-placed lifeboats survive their first seconds");
-                assert!(found.iter().all(|f| f.0 == "navy" && f.1 == Side::Player));
-                assert_eq!(world.resource::<Mission>().script.lifeboats_saved_by("tourist", "navy"), 0);
+                let table = world.resource::<crate::alliance::Alliances>();
+                assert!(found.iter().all(|f| table.owner(f.0) == "navy"), "they keep their owner (#940)");
+                assert_eq!(world.resource::<BattleScript>().script.lifeboats_saved_by("tourist", "navy"), 0);
             } else {
                 assert!(found.is_empty());
                 pick(world, "Longboat");
@@ -42,12 +44,15 @@ pub(super) fn smoke(world: &mut World, mut stage: Local<(u32, u32)>, mut score: 
                 .query::<(Entity, &Ship, &MissionShip, &Health)>()
                 .iter(world)
                 .find(|(_, s, m, h)| m.create_lifeboats && classes[s.class].2 > 0 && !h.destroyed)
-                .map_or_else(|| panic!("{script}: no flagged enemy ship that leaves boats"), |(e, s, m, _)| (e, &classes[s.class], m.owner.clone()));
+                .map_or_else(|| panic!("{script}: no flagged enemy ship that leaves boats"), |(e, s, _, _)| (e, &classes[s.class], s.side));
+            let owner = world.resource::<crate::alliance::Alliances>().owner(owner);
             *expect = Some((class_for(&class.1), owner.clone(), class.2));
             info!("{script}: killing {} of {owner}, expecting {} x {}", class.0, class.2, class_for(&class.1));
             world.get_mut::<Health>(e).unwrap().core = 0.0;
         } else if let Some((class, owner, n)) = expect.clone() {
-            let found = world.query::<(&Lifeboat, &Ship)>().iter(world).map(|(l, s)| (l.owner.clone(), classes[s.class].0.clone())).collect::<Vec<_>>();
+            let found = world.query_filtered::<&Ship, With<Lifeboat>>().iter(world).map(|s| (s.side, classes[s.class].0.clone())).collect::<Vec<_>>();
+            let table = world.resource::<crate::alliance::Alliances>();
+            let found = found.into_iter().map(|(side, class)| (table.owner(side), class)).collect::<Vec<_>>();
             if found.len() as u32 >= n {
                 assert!(found.len() as u32 == n && found.iter().all(|f| f.0 == owner && f.1 == class), "{script}: wrong boats {found:?}");
                 info!("{script}: PASS");
@@ -61,7 +66,11 @@ pub(super) fn smoke(world: &mut World, mut stage: Local<(u32, u32)>, mut score: 
         let e = pick(w, name);
         w.get::<MissionShip>(e).unwrap().create_lifeboats
     };
-    let boats = |w: &mut World| w.query::<(Entity, &Lifeboat, &Transform)>().iter(w).map(|(e, l, t)| (e, l.owner.clone(), t.translation)).collect::<Vec<_>>();
+    let boats = |w: &mut World| {
+        let found = w.query_filtered::<(Entity, &Ship, &Transform), With<Lifeboat>>().iter(w).map(|(e, s, t)| (e, s.side, t.translation)).collect::<Vec<_>>();
+        let table = w.resource::<crate::alliance::Alliances>();
+        found.into_iter().map(|(e, side, at)| (e, table.owner(side), at)).collect::<Vec<_>>()
+    };
     let (victim, owner) = if m1 { ("Warrior", "Pirate Schooner") } else { ("Ravage", "Pirates") };
     let wait = |s: &mut (u32, u32), ok: bool, what: &str| {
         s.1 += 1;
@@ -100,14 +109,14 @@ pub(super) fn smoke(world: &mut World, mut stage: Local<(u32, u32)>, mut score: 
                 let class = |e: Entity| lib.classes[world.get::<Ship>(e).unwrap().class].name.clone();
                 assert!(b.iter().all(|x| class(x.0) == "Ship_Pirate_Lifeboat" && world.get::<crate::boarding::Boardable>(x.0).is_none()));
                 if m1 {
-                    world.resource_mut::<Mission>().script.played.insert("M01AMELIA17".into()); // scripted: skip the NIS speech
+                    world.resource_mut::<BattleScript>().script.played.insert("M01AMELIA17".into()); // scripted: skip the NIS speech
                 }
                 info!("{script}: boats spawned");
             }
         }
         2 => {
             // Boats exist: the rules see them, the exit does not fire, the objective shows.
-            let sc = &world.resource::<Mission>().script;
+            let sc = &world.resource::<BattleScript>().script;
             assert_eq!(sc.lifeboat_owners().len(), 2);
             assert!(sc.ended.is_none(), "no exit while boats are afloat");
             let objective = if m1 { "Collect Pirate Lifeboat" } else { "PickUpLifeboats" };
@@ -115,12 +124,12 @@ pub(super) fn smoke(world: &mut World, mut stage: Local<(u32, u32)>, mut score: 
             wait(&mut stage, ready, objective);
         }
         3 => {
-            let before = world.resource::<Mission>().script.score;
+            let before = world.resource::<BattleScript>().script.score;
             if fallback {
                 // Nobody collects: the retail timers end the mission ~100 s after the kill (55 s + 45 s).
-                let ended = world.resource::<Mission>().script.ended.clone();
+                let ended = world.resource::<BattleScript>().script.ended.clone();
                 if wait(&mut stage, ended.is_some(), "the fallback exit") {
-                    assert_eq!(world.resource::<Mission>().script.lifeboat_owners().len(), 2, "uncollected boats stay until the level changes");
+                    assert_eq!(world.resource::<BattleScript>().script.lifeboat_owners().len(), 2, "uncollected boats stay until the level changes");
                     info!("{script}: PASS (fallback exit)");
                     crate::exit::request(world, 0);
                 }
@@ -137,7 +146,7 @@ pub(super) fn smoke(world: &mut World, mut stage: Local<(u32, u32)>, mut score: 
             // Both boats of one wreck sit within a few units of each other, so one visit usually collects both.
             let b = boats(world);
             if wait(&mut stage, b.len() < 2, "the first pickup") {
-                let sc = &world.resource::<Mission>().script;
+                let sc = &world.resource::<BattleScript>().script;
                 let (who, per_boat) = if ladyj {
                     ("Schooner2", 0)
                 } else if m1 {
@@ -161,11 +170,11 @@ pub(super) fn smoke(world: &mut World, mut stage: Local<(u32, u32)>, mut score: 
             }
         }
         5 => {
-            let ended = world.resource::<Mission>().script.ended.clone();
+            let ended = world.resource::<BattleScript>().script.ended.clone();
             if wait(&mut stage, ended.is_some(), "the next-level exit") {
-                assert!(ended.unwrap().1, "mission won");
+                assert_eq!(world.resource::<BattleScript>().script.won(), Some(true), "mission won");
                 let left = boats(world).len();
-                let sc = &world.resource::<Mission>().script;
+                let sc = &world.resource::<BattleScript>().script;
                 if m1 {
                     assert_eq!((sc.lifeboats_saved_by("Player0 Group", owner), left), (2, 0));
                 } else {
