@@ -11,6 +11,8 @@
 //! `Cloud`, drawn on its back faces, ray-marches the cloud's ellipsoid with emission and absorption, composited premultiplied, ending
 //! at the depth prepass, lit by the sun with a cheap self-shadow, tinted by the retail colour loop (`Cloud::colour`) and sized by the
 //! retail breath (`Cloud::breath`), against a baked tiling noise (`volnoise.rs`). A bolt lights it along its whole segment.
+//! Not retail: optional keys soften the rim (`rim`, `wisps`), grain the billows (`detail`, `fine_scale`) and recolour the filaments.
+//! Left out, the march uses the constants it used to hardcode, so the draw is unchanged.
 //!
 //! Only reads `nebula::Cloud`; nothing here changes what a cloud does.
 
@@ -29,12 +31,12 @@ use crate::nebula::Cloud;
 
 pub const SHADER: &str = "shaders/nebula.wesl";
 
-/// Most steps a ray takes through a cloud.
-pub const MAX_STEPS: f32 = 24.0;
+/// Most steps a ray takes through a cloud. The volume shader's march is bounded by the same number.
+pub const MAX_STEPS: f32 = 64.0;
 
 /// Half the cloud's size along each axis, shares of its radius (`docs/re/nebula-landmark.md`; the same box for a solar storm's
 /// mesh, PROVISIONAL).
-const AXES: Vec3 = Vec3::new(1.0, 0.7, 0.99);
+pub(super) const AXES: Vec3 = Vec3::new(1.0, 0.7, 0.99);
 
 /// PROVISIONAL: seconds a bolt's light lasts inside the cloud.
 const FLASH_SECONDS: f32 = 0.3;
@@ -58,6 +60,13 @@ mod default {
     pub const MAX_OPACITY: f32 = 0.6;
     pub const LIGHT_STEPS: f32 = 2.0;
     pub const SUN: f32 = 1.0;
+    /// Where the gas starts to thin, the finer octave's scale, and how thin the filament seams are: the literals `volume.wesl` used
+    /// to hardcode. A profile that leaves the keys out keeps them, so the draw is unchanged.
+    pub const RIM: f32 = 0.5;
+    pub const FINE_SCALE: f32 = 2.6;
+    pub const FILAMENT_WIDTH: f32 = 7.0;
+    /// The warm tint the filament seams used to take (`dense * vec3(1.3, 1.0, 0.7)`).
+    pub const FILAMENT_WARM: Vec3 = Vec3::new(1.3, 1.0, 0.7);
 }
 
 /// PROVISIONAL: how far the cloud's breath may scale the ellipsoid the volume marches (the retail shell's own range is not measured).
@@ -80,7 +89,7 @@ pub struct Rule {
     pub matching: super::kit::Names,
     /// Strength of the gas; above 1 the cores bloom.
     pub density: f32,
-    /// Ray steps through the cloud (4..=24).
+    /// Ray steps through the cloud (4..=64).
     pub steps: f32,
     /// Noise patches across the cloud.
     pub scale: f32,
@@ -122,6 +131,20 @@ pub struct Rule {
     /// at the centre, fading to nothing at the rim; 0 = the noise alone, which leaves the same hole in every cloud). The dust keeps
     /// out of that heart too.
     pub fill: f32,
+    /// Not retail: where the gas starts to thin, as a share of the radius (lower is a longer, softer fade).
+    pub rim: f32,
+    /// Not retail: how much the noise eats that rim into streamers. It only removes gas, so the drawn extent stays the ellipsoid.
+    pub wisps: f32,
+    /// Not retail: how much a finer octave of the same noise is added to the density, grain in the billows.
+    pub detail: f32,
+    /// Not retail: how much finer that octave is than `scale`. The filaments read the same sample.
+    pub fine_scale: f32,
+    /// Not retail: filament colour. Absent keeps the warm tint of the dense gas.
+    pub filament_color: Option<Vec3>,
+    /// Not retail: how thin the filament seams are (higher is thinner).
+    pub filament_width: f32,
+    /// Not retail: how much the seams pulse in brightness, each patch on its own phase.
+    pub filament_flicker: f32,
 }
 
 pub fn parse(v: &Value) -> Option<Nebulae> {
@@ -158,6 +181,13 @@ pub fn parse(v: &Value) -> Option<Nebulae> {
                             filaments: num(&r["filaments"], 0.0).clamp(0.0, 8.0),
                             flicker: num(&r["flicker"], 0.0).clamp(0.0, 8.0),
                             fill: num(&r["fill"], 0.0).clamp(0.0, 0.5),
+                            rim: num(&r["rim"], default::RIM).clamp(0.05, 0.95),
+                            wisps: num(&r["wisps"], 0.0).clamp(0.0, 1.0),
+                            detail: num(&r["detail"], 0.0).clamp(0.0, 1.0),
+                            fine_scale: num(&r["fine_scale"], default::FINE_SCALE).clamp(1.0, 8.0),
+                            filament_color: rgb(&r["filament_color"]).map(|c| c.max(Vec3::ZERO)),
+                            filament_width: num(&r["filament_width"], default::FILAMENT_WIDTH).clamp(2.0, 24.0),
+                            filament_flicker: num(&r["filament_flicker"], 0.0).clamp(0.0, 1.0),
                         })
                     })
                     .collect()
@@ -258,6 +288,13 @@ pub struct VolumeUniform {
     pub storm: Vec4,
     /// rgb: the second hue; w: HDR core glow
     pub alt: Vec4,
+    /// Not retail: x rim, y wisps, z detail, w fine scale. Defaults 0.5, 0, 0, 2.6 are the constants the shader used to hardcode.
+    pub edge: Vec4,
+    /// Not retail: x filament width, y filament flicker, z 1 when `filament` replaces the warm tint of the dense gas, w 1 when the
+    /// seam uses these knobs instead of the old width and scale literals.
+    pub seam: Vec4,
+    /// Not retail: rgb the filament colour when `seam.z` is set. Added on the seam core only. The gas stays `low`, `high` and `alt`.
+    pub filament: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, TypePath, Clone, Default)]
@@ -322,6 +359,9 @@ impl Rule {
         let radius = cloud.radius();
         let colour = sun.color / sun.color.max_element().max(1e-3);
         let reach = self.flash_reach * radius;
+        // Not retail: a width or a fine scale other than the old literals, so the shader stops using those literals.
+        let tuned = (self.filament_width - default::FILAMENT_WIDTH).abs() > 1.0e-4 || (self.fine_scale - default::FINE_SCALE).abs() > 1.0e-4;
+        let filament = self.filament_color.unwrap_or(self.color_high * default::FILAMENT_WARM);
         VolumeUniform {
             centre: centre.extend(radius),
             axes: (AXES * cloud.breath().clamp(BREATH_RANGE.0, BREATH_RANGE.1)).extend(self.steps),
@@ -336,6 +376,9 @@ impl Rule {
             params: Vec4::new(noise_place(cloud.origin()), reach, self.flash, cloud.fade()),
             storm: Vec4::new(self.swirl, self.filaments, self.flicker, self.variation),
             alt: self.color_alt.extend(self.core_glow),
+            edge: Vec4::new(self.rim, self.wisps, self.detail, self.fine_scale),
+            seam: Vec4::new(self.filament_width, self.filament_flicker, if self.filament_color.is_some() { 1.0 } else { 0.0 }, if tuned { 1.0 } else { 0.0 }),
+            filament: filament.extend(0.0),
         }
     }
 }
