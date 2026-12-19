@@ -203,6 +203,25 @@ impl Fx {
     pub fn particle_count(&self) -> usize {
         self.prims.iter().map(|p| p.parts.len()).sum()
     }
+    /// An effect with no particles, emitting or not, for tests of drawing that reads `emitting`.
+    #[cfg(test)]
+    pub(crate) fn stub(emitting: bool) -> Self {
+        Fx {
+            eff: 0,
+            age: 0.0,
+            tick_acc: 0.0,
+            move_acc: 0.0,
+            previous_world: Transform::default(),
+            prims: vec![],
+            rate_scale: 1.0,
+            size_scale: 1.0,
+            vel_scale: 1.0,
+            emitting,
+            vertices: vec![],
+            meshes: vec![],
+            mesh_keys: vec![],
+        }
+    }
 }
 
 pub fn plugin(app: &mut App) {

@@ -19,7 +19,7 @@ struct Plume {
     core: vec4<f32>,
     // rgb: the flame colour, w: 1 for the inner core layer
     edge: vec4<f32>,
-    // x: brightness, y: thrust (0..1, smoothed), z: unused (the clock is frame.clock), w: seed
+    // x: brightness, y: thrust (0..1, smoothed), z: the cone's world length (noise and diamonds), w: seed
     params: vec4<f32>,
 }
 
@@ -34,18 +34,20 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let v = in.uv.y;
     let u = in.uv.x;
 
-    // Turbulence streaming astern, faster with thrust.
+    // Turbulence streaming astern, faster with thrust. params.z is the cone's world length (0 when an older look left it unused):
+    // the noise is spaced in the world, so a short cone does not pack it into dark dots and rings.
     let flow = clock * (2.5 + 5.0 * thrust);
-    let n = 0.55 * noise_wrap(vec2<f32>(u * 8.0, v * 5.0 - flow + seed), 8.0) + 0.3 * noise_wrap(vec2<f32>(u * 16.0, v * 11.0 - flow * 1.6 + seed * 3.0), 16.0)
-        + 0.15 * noise_wrap(vec2<f32>(u * 32.0, v * 23.0 - flow * 2.3 + seed * 7.0), 32.0);
+    let span = select(19.2, plume.params.z, plume.params.z > 0.01);
+    let n = 0.55 * noise_wrap(vec2<f32>(u * 8.0, v * span * 0.26 - flow + seed), 8.0) + 0.3 * noise_wrap(vec2<f32>(u * 16.0, v * span * 0.57 - flow * 1.6 + seed * 3.0), 16.0)
+        + 0.15 * noise_wrap(vec2<f32>(u * 32.0, v * span * 1.2 - flow * 2.3 + seed * 7.0), 32.0);
 
     // Dense through the middle; the outline breaks into tongues of flame that lick further toward the tail.
     let to_cam = normalize(view.world_position.xyz - in.world_position.xyz);
     let facing = abs(dot(normalize(in.world_normal), to_cam));
     let body = smoothstep(0.05, 0.85, pow(facing, 1.3) + (0.25 + 0.35 * v) * (n - 0.5));
 
-    // Shock diamonds: bright bands in the first half at high thrust.
-    let diamonds = 1.0 + 0.5 * thrust * pow(max(sin(v * 34.0 - clock * 1.5), 0.0), 6.0) * (1.0 - smoothstep(0.05, 0.5, v));
+    // Shock diamonds: bright bands in the first half at high thrust, spaced in the world.
+    let diamonds = 1.0 + 0.5 * thrust * pow(max(sin(v * span * 1.8 - clock * 1.5), 0.0), 6.0) * (1.0 - smoothstep(0.05, 0.5, v));
     // Bright at the nozzle, gone by the tail; the tail frays with the turbulence.
     let along = smoothstep(0.0, 0.02, v) * pow(1.0 - v, 1.5) * smoothstep(0.0, 0.3, 1.0 - v + 0.3 * (n - 0.5));
     let nozzle = 2.0 * exp(-v * 16.0) * pow(facing, 2.0);

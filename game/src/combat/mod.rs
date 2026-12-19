@@ -155,6 +155,16 @@ impl Engine {
     pub fn effect(&self) -> &str {
         &self.effect
     }
+    /// A jet exhaust at a given thrust, for tests of the render profile's plumes.
+    #[cfg(test)]
+    pub(crate) fn jet(effect: &str, thrust: f32) -> Self {
+        Self { effect: effect.into(), mult: thrust, ..default() }
+    }
+    /// Sets the thrust a plume reads, for tests.
+    #[cfg(test)]
+    pub(crate) fn set_thrust(&mut self, thrust: f32) {
+        self.mult = thrust;
+    }
 }
 
 /// Multiplies the emitter rate of the exhausts whose effect name contains `matching`: scale 1 = classic; a look that draws

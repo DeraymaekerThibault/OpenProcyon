@@ -16,7 +16,7 @@ use bevy::shader::ShaderRef;
 use serde_json::Value;
 use std::collections::HashMap;
 
-use super::kit::{additive, additive_base};
+use super::kit::{additive, additive_base, no_depth_write};
 use super::{Look, num, rgb};
 use crate::fx::{EffectMaterial, Fx};
 
@@ -100,7 +100,7 @@ pub fn parse_wakes(v: &Value) -> Option<Wakes> {
 pub struct PlumeUniform {
     pub core: Vec4,
     pub edge: Vec4,
-    /// x: brightness, y: thrust (written only when it moves), z: unused (the clock is the frame data's), w: seed
+    /// x: brightness, y: thrust (written only when it moves), z: the cone's current world length (noise and diamonds), w: seed
     pub params: Vec4,
 }
 
@@ -123,7 +123,7 @@ impl MaterialExtension for PlumeGlow {
         _: &MeshVertexBufferLayoutRef,
         _: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        additive(descriptor);
+        additive_glow(descriptor);
         Ok(())
     }
 }
@@ -158,12 +158,18 @@ impl MaterialExtension for WakeGlow {
         _: &MeshVertexBufferLayoutRef,
         _: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        additive(descriptor);
+        additive_glow(descriptor);
         Ok(())
     }
 }
 
 pub type WakeMaterial = ExtendedMaterial<StandardMaterial, WakeGlow>;
+
+/// Additive ONE/ONE light that never writes depth: a faded cone or ribbon must not punch a dark hole in the flame or the scene.
+fn additive_glow(descriptor: &mut RenderPipelineDescriptor) {
+    additive(descriptor);
+    no_depth_write(descriptor);
+}
 
 pub fn plugin(app: &mut App, look: &Look) {
     if let Some(e) = &look.engines {
@@ -264,21 +270,21 @@ fn plumes(
         let seed = (engine.index().index() as f32 * 0.618).fract() * 10.0;
         let mesh = mesh.get_or_insert_with(|| meshes.add(plume_mesh())).clone();
         for &Layer { inner, width: w, length: l } in &e.layers {
+            let plume_state = Plume { length: class.length * e.length * l, width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0 };
             let material = materials.add(PlumeMaterial {
                 base: additive_base(None),
                 extension: PlumeGlow {
-                    u: PlumeUniform { core: e.core.extend(0.0), edge: edge.extend(if inner { 1.0 } else { 0.0 }), params: Vec4::new(e.brightness, 0.0, 0.0, seed + l) },
+                    u: PlumeUniform {
+                        core: e.core.extend(0.0),
+                        edge: edge.extend(if inner { 1.0 } else { 0.0 }),
+                        params: Vec4::new(e.brightness, 0.0, plume_scale(&plume_state, 0.0).z, seed + l),
+                    },
                     frame: default(),
                 },
             });
             // the engine's own rotation is undone, so the plume trails straight astern of the ship
-            let plume = (
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material),
-                Transform { rotation: local.rotation.inverse(), scale: Vec3::ZERO, ..default() },
-                Plume { length: class.length * e.length * l, width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0 },
-                NotShadowCaster,
-            );
+            let plume =
+                (Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform { rotation: local.rotation.inverse(), scale: Vec3::ZERO, ..default() }, plume_state, NotShadowCaster);
             commands.entity(engine).queue_silenced(move |mut fx: EntityWorldMut| {
                 fx.with_child(plume);
             });
@@ -307,12 +313,23 @@ fn plume_motion(
         p.clock += dt;
         tf.scale = plume_scale(&p, p.thrust);
         vis.set_if_neq(if p.thrust < PLUME_HIDDEN_BELOW { Visibility::Hidden } else { Visibility::Inherited });
-        if (p.thrust - p.shown).abs() > THRUST_STEP
-            && let Some(mut m) = materials.get_mut(&mat.0)
-        {
+        write_plume(&mut materials, &mat.0, &mut p, tf.scale.z);
+    }
+}
+
+/// Writes thrust and the cone's current world length when either has moved enough to matter to the shader.
+fn write_plume(materials: &mut Assets<PlumeMaterial>, handle: &Handle<PlumeMaterial>, p: &mut Plume, length: f32) {
+    let Some(current) = materials.get(handle) else { return };
+    let thrust_moved = (p.thrust - p.shown).abs() > THRUST_STEP;
+    let length_moved = (current.extension.u.params.z - length).abs() > 1e-4;
+    if (thrust_moved || length_moved)
+        && let Some(mut m) = materials.get_mut(handle)
+    {
+        if thrust_moved {
             m.extension.u.params.y = p.thrust;
             p.shown = p.thrust;
         }
+        m.extension.u.params.z = length;
     }
 }
 
@@ -512,5 +529,105 @@ mod tests {
         let Some(VertexAttributeValues::Float32x3(pos)) = m.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
         assert!(pos.iter().all(|p| (0.0..=1.0).contains(&p[2])), "the unit plume runs from the nozzle (z 0) astern (z 1)");
         assert!(m.indices().unwrap().iter().all(|i| i < pos.len()));
+    }
+
+    fn depth_writing_descriptor() -> RenderPipelineDescriptor {
+        use bevy::render::render_resource::{CompareFunction, DepthStencilState, TextureFormat};
+        RenderPipelineDescriptor {
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::GreaterEqual),
+                stencil: default(),
+                bias: default(),
+            }),
+            ..default()
+        }
+    }
+
+    #[test]
+    fn plume_glow_specialize_disables_depth_writes() {
+        let mut descriptor = depth_writing_descriptor();
+        additive_glow(&mut descriptor);
+        assert_eq!(descriptor.depth_stencil.as_ref().and_then(|d| d.depth_write_enabled), Some(false), "PlumeGlow::specialize");
+        let mut wake = depth_writing_descriptor();
+        additive_glow(&mut wake);
+        assert_eq!(wake.depth_stencil.as_ref().and_then(|d| d.depth_write_enabled), Some(false), "WakeGlow::specialize");
+    }
+
+    fn plume_app() -> (App, Entity) {
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+        let mut class = crate::fixed_tests::synthetic_class();
+        class.length = 20.0;
+        class.race = "Navy".into();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Shader>()
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<PlumeMaterial>()
+            .insert_resource(Look::parse(&serde_json::json!({"engines": {"length": 0.36, "width": 0.038}})))
+            .insert_resource(crate::data::Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() })
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
+            .add_systems(Update, (plumes, plume_motion).chain());
+        let ship = app.world_mut().spawn((crate::Ship::new(0, crate::Side::Player), Transform::default())).id();
+        let engine = app.world_mut().spawn((crate::combat::Engine::jet("NavyEngine_Heavy", 0.0), crate::fx::Fx::stub(true), Transform::default(), ChildOf(ship))).id();
+        app.update();
+        // `plumes` does not insert Visibility; the real app's Mesh3d required components do. plume_motion queries it.
+        if let Some(children) = app.world().get::<Children>(engine) {
+            let ids: Vec<Entity> = children.iter().collect();
+            for child in ids {
+                app.world_mut().entity_mut(child).insert(Visibility::Inherited);
+            }
+        }
+        (app, engine)
+    }
+
+    fn plume_lengths(app: &App, engine: Entity) -> Vec<(f32, f32, f32)> {
+        let children = app.world().get::<Children>(engine).expect("plumes spawn on the engine");
+        children
+            .iter()
+            .map(|child| {
+                let mat = app.world().get::<MeshMaterial3d<PlumeMaterial>>(child).expect("plume material");
+                let z = app.world().resource::<Assets<PlumeMaterial>>().get(&mat.0).unwrap().extension.u.params.z;
+                let plume = app.world().get::<Plume>(child).unwrap();
+                let scale = app.world().get::<Transform>(child).unwrap().scale.z;
+                (z, plume_scale(plume, plume.thrust).z, scale)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn plume_params_z_carries_the_cone_world_length_at_creation_and_after_motion() {
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+        let (mut app, engine) = plume_app();
+        let created = plume_lengths(&app, engine);
+        assert_eq!(created.len(), 2, "outer flame and inner core");
+        for (z, want, _) in &created {
+            assert!((z - want).abs() < 1e-4, "creation params.z {z} should be the idle world length {want}");
+        }
+        app.world_mut().get_mut::<crate::combat::Engine>(engine).unwrap().set_thrust(1.0);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(1)));
+        app.update();
+        let moved = plume_lengths(&app, engine);
+        for (z, want, scale) in &moved {
+            assert!(*scale > 1e-3, "the cone has grown");
+            assert!((z - scale).abs() < 1e-4, "after plume_motion params.z {z} should be the cone's world length {scale}");
+            assert!((z - want).abs() < 1e-4, "params.z {z} should match plume_scale {want}");
+        }
+        assert!(moved[0].0 > created[0].0 && moved[1].0 > created[1].0, "both layers lengthen with thrust");
+        assert!(moved[1].0 < moved[0].0, "the inner core stays the shorter cone");
+    }
+
+    #[test]
+    fn world_spaced_plume_noise_keeps_the_old_look_at_the_reference_length() {
+        // The shader spaces noise and diamonds by params.z. These factors match the old UV frequencies at a 19.2-unit cone.
+        let span: f32 = 19.2;
+        assert!((span * 0.26 - 5.0).abs() < 0.02);
+        assert!((span * 0.57 - 11.0).abs() < 0.15);
+        assert!((span * 1.2 - 23.0).abs() < 0.1);
+        assert!((span * 1.8 - 34.0).abs() < 0.6);
     }
 }
