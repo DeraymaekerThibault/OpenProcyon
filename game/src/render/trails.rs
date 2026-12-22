@@ -1,7 +1,9 @@
 //! Not retail: engine plumes and wakes of the render profile (part of render/mod.rs's look). Each jet engine (an exhaust
 //! whose effect name contains `engines.effects`) gets one cone per `engines.layers` entry trailing astern, drawn additively
 //! with the mod's `shaders/plume.wesl`; their length and brightness follow the exhaust's thrust, and the retail flame sprites can be
-//! thinned (`combat::ExhaustParticles`). Wakes keep their retail motion (wake.rs): the retail ribbon is no longer drawn but
+//! thinned (`combat::ExhaustParticles`). A hull whose jets share one FX size keeps the look's length and width; mixed jets
+//! (Light beside Medium, Heavy beside ExtraHeavy) scale each plume by that FX's particle size over the hull's largest.
+//! Wakes keep their retail motion (wake.rs): the retail ribbon is no longer drawn but
 //! rebuilt each frame as one ribbon per `wakes.planes` tilt along the same path, drawn with the mod's `shaders/wake.wesl`.
 //! The shaders' uniforms are `PlumeUniform` and `WakeUniform`.
 
@@ -18,7 +20,7 @@ use std::collections::HashMap;
 
 use super::kit::{additive, additive_base};
 use super::{Look, num, rgb};
-use crate::fx::{EffectMaterial, Fx};
+use crate::fx::{EffectMaterial, Fx, FxLib};
 
 /// The shaders' asset paths; the mod ships them.
 pub const PLUME_SHADER: &str = "shaders/plume.wesl";
@@ -243,10 +245,35 @@ fn plume_mesh() -> Mesh {
     m
 }
 
+/// How large this jet's FX is, for scaling its plume against the hull's other jets. Particle size is what Classic draws;
+/// when no jet on the hull has a size curve, the exhaust's throw (`velocity_length`) is used instead. 0 when both are missing.
+fn engine_fx_extent(lib: &FxLib, name: &str, by_size: bool) -> f32 {
+    if by_size { lib.particle_size(name) } else { lib.velocity_length(name) }
+}
+
+/// Whether the hull's jets are compared by particle size (any jet has one) or by throw.
+fn hull_compares_by_size<'a>(lib: &FxLib, engines: impl IntoIterator<Item = &'a str>) -> bool {
+    engines.into_iter().any(|name| lib.particle_size(name) > 0.0)
+}
+
+/// The largest FX extent among the hull's jets. 0 when none of them has a size or a throw.
+fn hull_primary_extent<'a>(lib: &FxLib, engines: impl IntoIterator<Item = &'a str> + Clone) -> f32 {
+    let by_size = hull_compares_by_size(lib, engines.clone());
+    engines.into_iter().map(|name| engine_fx_extent(lib, name, by_size)).fold(0.0, f32::max)
+}
+
+/// Share of the look's plume size this jet draws. 1 when every jet on the hull has the same FX extent, so a uniform hull
+/// keeps today's length and width. A smaller jet scales by its extent over the hull's largest. Missing or zero extent
+/// falls back to 1, so a hull whose effects have no size still draws as before.
+fn plume_fx_scale(extent: f32, primary: f32) -> f32 {
+    if extent > 0.0 && primary > 0.0 { extent / primary } else { 1.0 }
+}
+
 fn plumes(
     mut commands: Commands,
     look: Res<Look>,
     lib: Option<Res<crate::combat::Library>>,
+    fx_lib: Option<Res<FxLib>>,
     new: Query<(Entity, &crate::combat::Engine, &ChildOf, &Transform), Added<crate::combat::Engine>>,
     ships: Query<&crate::Ship>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -260,6 +287,12 @@ fn plumes(
             continue;
         }
         let class = &lib.classes[ship.class];
+        let jets = class.engines.iter().map(|(_, _, fx, _)| fx.as_str()).filter(|fx| fx.contains(e.effects.as_str()));
+        let scale = fx_lib.as_ref().map_or(1.0, |fx| {
+            let primary = hull_primary_extent(fx, jets.clone());
+            let by_size = hull_compares_by_size(fx, jets);
+            plume_fx_scale(engine_fx_extent(fx, exhaust.effect(), by_size), primary)
+        });
         let edge = e.colors.get(&class.race).copied().unwrap_or(e.default);
         let seed = (engine.index().index() as f32 * 0.618).fract() * 10.0;
         let mesh = mesh.get_or_insert_with(|| meshes.add(plume_mesh())).clone();
@@ -272,11 +305,12 @@ fn plumes(
                 },
             });
             // the engine's own rotation is undone, so the plume trails straight astern of the ship
+            // Node scale is not applied: Class keeps only translation and yaw, and spawn_engines writes scale 1.
             let plume = (
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material),
                 Transform { rotation: local.rotation.inverse(), scale: Vec3::ZERO, ..default() },
-                Plume { length: class.length * e.length * l, width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0 },
+                Plume { length: class.length * e.length * l * scale, width: class.length * e.width * w * scale, thrust: 0.0, clock: 0.0, seed, shown: 0.0 },
                 NotShadowCaster,
             );
             commands.entity(engine).queue_silenced(move |mut fx: EntityWorldMut| {
@@ -512,5 +546,88 @@ mod tests {
         let Some(VertexAttributeValues::Float32x3(pos)) = m.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
         assert!(pos.iter().all(|p| (0.0..=1.0).contains(&p[2])), "the unit plume runs from the nozzle (z 0) astern (z 1)");
         assert!(m.indices().unwrap().iter().all(|i| i < pos.len()));
+    }
+
+    fn sized_engine(size: f32) -> serde_json::Value {
+        serde_json::json!({"CommonPropertiesChunk": {"SizeChunk": {"SizeInterpolatorChunk": {"curve": [[0.0, size]]}}}})
+    }
+
+    fn thrown_engine(length: f32) -> serde_json::Value {
+        serde_json::json!({"VelocityEmitter": {"LengthInterpolator": {"curve": [[0.0, length]]}}})
+    }
+
+    fn engine_lib(effects: &[(&str, serde_json::Value)]) -> FxLib {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("procyon-plume-scale-{}-{}-{n}", effects[0].0, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let names: Vec<&str> = effects.iter().map(|(n, _)| *n).collect();
+        std::fs::write(dir.join("index.json"), serde_json::to_string(&names).unwrap()).unwrap();
+        for (name, primitive) in effects {
+            std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string(&serde_json::json!({"Primitive": [primitive]})).unwrap()).unwrap();
+        }
+        let lib = FxLib::from_dir(&dir, None);
+        std::fs::remove_dir_all(dir).unwrap();
+        lib
+    }
+
+    fn scale_on(lib: &FxLib, jets: &[&str], this: &str) -> f32 {
+        let primary = hull_primary_extent(lib, jets.iter().copied());
+        let by_size = hull_compares_by_size(lib, jets.iter().copied());
+        plume_fx_scale(engine_fx_extent(lib, this, by_size), primary)
+    }
+
+    #[test]
+    fn a_uniform_engine_hull_keeps_the_look_plume_size() {
+        let lib = engine_lib(&[("NavyEngine_Medium", sized_engine(0.4)), ("NavyEngine_Heavy", sized_engine(0.8))]);
+        assert_eq!(scale_on(&lib, &["NavyEngine_Medium", "NavyEngine_Medium"], "NavyEngine_Medium"), 1.0);
+        assert_eq!(scale_on(&lib, &["NavyEngine_Heavy"], "NavyEngine_Heavy"), 1.0);
+        let (ship, length, width) = (40.0, 0.36, 0.038);
+        assert_eq!(ship * length * scale_on(&lib, &["NavyEngine_Heavy", "NavyEngine_Heavy"], "NavyEngine_Heavy"), ship * length);
+        assert_eq!(ship * width * scale_on(&lib, &["NavyEngine_Medium"], "NavyEngine_Medium"), ship * width);
+    }
+
+    #[test]
+    fn mixed_engine_hulls_scale_each_plume_by_its_fx_size() {
+        // Light is half Medium, Heavy is half ExtraHeavy, as Classic's NavyEngine_* sizes.
+        let lib = engine_lib(&[
+            ("NavyEngine_Light", sized_engine(0.2)),
+            ("NavyEngine_Medium", sized_engine(0.4)),
+            ("NavyEngine_Heavy", sized_engine(0.8)),
+            ("NavyEngine_ExtraHeavy", sized_engine(1.6)),
+        ]);
+        let tug = ["NavyEngine_Medium", "NavyEngine_Light"];
+        assert_eq!(scale_on(&lib, &tug, "NavyEngine_Medium"), 1.0, "the tug's Medium stays the look size");
+        assert_eq!(scale_on(&lib, &tug, "NavyEngine_Light"), 0.5, "the tug's Light is half Medium");
+        let frigate = ["NavyEngine_ExtraHeavy", "NavyEngine_Heavy"];
+        assert_eq!(scale_on(&lib, &frigate, "NavyEngine_ExtraHeavy"), 1.0, "the frigate's ExtraHeavy stays the look size");
+        assert_eq!(scale_on(&lib, &frigate, "NavyEngine_Heavy"), 0.5, "the frigate's Heavy is half ExtraHeavy");
+        let (ship, length, width) = (31.0, 0.36, 0.038);
+        let light = scale_on(&lib, &tug, "NavyEngine_Light");
+        assert_eq!((ship * length * light, ship * width * light), (ship * length * 0.5, ship * width * 0.5));
+    }
+
+    #[test]
+    fn a_missing_or_zero_fx_size_falls_back_to_the_look_plume_size() {
+        assert_eq!(plume_fx_scale(0.0, 0.4), 1.0);
+        assert_eq!(plume_fx_scale(0.4, 0.0), 1.0);
+        assert_eq!(plume_fx_scale(0.0, 0.0), 1.0);
+        let missing = engine_lib(&[("NavyEngine_Light", serde_json::json!({})), ("NavyEngine_Medium", serde_json::json!({}))]);
+        assert_eq!(scale_on(&missing, &["NavyEngine_Light", "NavyEngine_Medium"], "NavyEngine_Light"), 1.0);
+        assert_eq!(scale_on(&missing, &["NavyEngine_Medium"], "NavyEngine_Medium"), 1.0);
+        let zero = engine_lib(&[("NavyEngine_Light", sized_engine(0.0)), ("NavyEngine_Medium", sized_engine(0.4))]);
+        assert_eq!(scale_on(&zero, &["NavyEngine_Light", "NavyEngine_Medium"], "NavyEngine_Light"), 1.0, "a zero size falls back to 1");
+        assert_eq!(scale_on(&zero, &["NavyEngine_Light", "NavyEngine_Medium"], "NavyEngine_Medium"), 1.0);
+        let unknown = FxLib::with_names(&["NavyEngine_Light"]);
+        assert_eq!(scale_on(&unknown, &["NavyEngine_Light"], "NavyEngine_Light"), 1.0);
+    }
+
+    #[test]
+    fn when_no_jet_has_a_size_curve_throw_still_scales_mixed_plumes() {
+        let lib = engine_lib(&[("NavyEngine_Light", thrown_engine(2.0)), ("NavyEngine_Medium", thrown_engine(4.0))]);
+        assert!(!hull_compares_by_size(&lib, ["NavyEngine_Light", "NavyEngine_Medium"]));
+        assert_eq!(scale_on(&lib, &["NavyEngine_Light", "NavyEngine_Medium"], "NavyEngine_Medium"), 1.0);
+        assert_eq!(scale_on(&lib, &["NavyEngine_Light", "NavyEngine_Medium"], "NavyEngine_Light"), 0.5);
     }
 }
