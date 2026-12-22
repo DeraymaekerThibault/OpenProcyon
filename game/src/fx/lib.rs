@@ -92,6 +92,10 @@ impl Curve {
             }
         }
     }
+    /// The highest value on the curve. Engine exhaust size and throw often rise from 0, so the key at time 0 is not enough.
+    pub(super) fn peak(&self) -> f32 {
+        self.0.iter().fold(0.0, |m, (_, v)| m.max(*v))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -188,6 +192,26 @@ impl FxLib {
     /// Every loaded effect: its file name and the index `Fx::effect` reports.
     pub fn names(&self) -> impl Iterator<Item = (&str, usize)> {
         self.effects.iter().map(|(n, &i)| (n.as_str(), i))
+    }
+
+    /// The greatest particle size key on the effect (`SizeChunk`), over every primitive. Classic draws each engine flame at
+    /// this size. 0 when the effect is unknown or no primitive has a size curve.
+    pub fn particle_size(&self, name: &str) -> f32 {
+        let Some(i) = self.effect_index(name) else { return 0.0 };
+        self.list.get(i).map(|e| e.prims.iter().map(|p| p.size.peak()).fold(0.0, f32::max)).unwrap_or(0.0)
+    }
+
+    /// How far the effect throws a particle, in world units per second, before the ship's speed scales it. The greatest
+    /// length key on its sphere velocity emitter or its angle velocity emitter, over every primitive. A curve's value at
+    /// time 0 is not enough: engine exhausts rise from 0. 0 when the effect is unknown or neither emitter has a length.
+    pub fn velocity_length(&self, name: &str) -> f32 {
+        let Some(i) = self.effect_index(name) else { return 0.0 };
+        self.list.get(i).map(|e| e.prims.iter().map(|p| p.vel_l.peak().max(p.vel_ang_len.peak())).fold(0.0, f32::max)).unwrap_or(0.0)
+    }
+
+    /// The effect's index. The ship data's name, or the same letters in another case (the index keeps the file's spelling).
+    fn effect_index(&self, name: &str) -> Option<usize> {
+        self.effects.get(name).copied().or_else(|| self.effects.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, &i)| i))
     }
 
     /// The file name of a particle texture (`ParticleGroup::texture`), as the effect names it (`ThickSmoke.tga`).
@@ -513,6 +537,87 @@ mod tests {
         assert!(source.fallback_life.is_infinite(), "start-only source particles remain available");
         let engine = &lib.list[lib.effects["NavyEngine_Light"]].prims[0];
         assert_eq!(engine.life.as_ref().unwrap().at(0.0, 0.0), 1.0, "explicit expiration is unchanged");
+    }
+
+    /// `fx/<name>.json` as the exporter writes it: one primitive.
+    fn library_with(name: &str, primitive: Value) -> FxLib {
+        library_with_many(&[(name, primitive)])
+    }
+
+    fn library_with_many(effects: &[(&str, Value)]) -> FxLib {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("procyon-fx-size-{}-{}-{n}", effects[0].0, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let names: Vec<&str> = effects.iter().map(|(n, _)| *n).collect();
+        std::fs::write(dir.join("index.json"), serde_json::to_string(&names).unwrap()).unwrap();
+        for (name, primitive) in effects {
+            std::fs::write(dir.join(format!("{name}.json")), serde_json::to_string(&serde_json::json!({"Primitive": [primitive]})).unwrap()).unwrap();
+        }
+        let lib = FxLib::from_dir(&dir, None);
+        std::fs::remove_dir_all(dir).unwrap();
+        lib
+    }
+
+    fn sized(size: f32) -> Value {
+        serde_json::json!({"CommonPropertiesChunk": {"SizeChunk": {"SizeInterpolatorChunk": {"curve": [[0.0, size]]}}}})
+    }
+
+    #[test]
+    fn an_engine_particle_size_is_the_highest_size_key() {
+        let rising = library_with("NavyEngine_Medium", serde_json::json!({"CommonPropertiesChunk": {"SizeChunk": {"SizeInterpolatorChunk": {"curve": [[0.0, 0.0], [1.0, 0.4]]}}}}));
+        assert_eq!(rising.particle_size("NavyEngine_Medium"), 0.4);
+        assert_eq!(rising.particle_size("navyengine_medium"), 0.4, "the ship data's spelling still finds the file");
+        assert_eq!(rising.particle_size("no such effect"), 0.0);
+        let spawned = library_with(
+            "NavyEngine_Light",
+            serde_json::json!({
+                "CommonPropertiesChunk": {},
+                "SpawnedEachTimePropertiesChunk": {"SizeChunk": {"SizeInterpolatorChunk": {"curve": [[0.0, 0.2]]}}}
+            }),
+        );
+        assert_eq!(spawned.particle_size("NavyEngine_Light"), 0.2);
+        assert_eq!(library_with("Empty", serde_json::json!({})).particle_size("Empty"), 0.0);
+        let mixed = library_with_many(&[("NavyEngine_Light", sized(0.2)), ("NavyEngine_Medium", sized(0.4))]);
+        assert_eq!((mixed.particle_size("NavyEngine_Light"), mixed.particle_size("NavyEngine_Medium")), (0.2, 0.4));
+    }
+
+    #[test]
+    fn an_exhaust_length_is_the_highest_key_not_the_value_at_time_zero() {
+        let rising = library_with(
+            "NavyEngine_ExtraHeavy",
+            serde_json::json!({
+                "VelocityEmitter": {"LengthInterpolator": {"curve": [[0.0, 0.0], [1.0, 16.0]]}}
+            }),
+        );
+        assert_eq!(rising.velocity_length("NavyEngine_ExtraHeavy"), 16.0);
+        assert_eq!(rising.velocity_length("navyengine_extraheavy"), 16.0, "the ship data's spelling still finds the file");
+        assert_eq!(rising.velocity_length("no such effect"), 0.0);
+        let listed = library_with("NavyEngine_Heavy", serde_json::json!({"VelocityEmitter": {"LengthInterpolator": {"curve": [[0.0, 8.0]]}}}));
+        assert_eq!(listed.velocity_length("NavyEngine_Heavy"), 8.0);
+        let angled = library_with(
+            "NavyEngine_Medium",
+            serde_json::json!({
+                "CHUNKDATA_VELOCITY_ANGLE_EMITTER": {"CHUNK_ANGLEEMITTER_LENGTHINTERPOLATOR": {"curve": [[0.0, 4.0]]}}
+            }),
+        );
+        assert_eq!(angled.velocity_length("NavyEngine_Medium"), 4.0);
+        let constant = library_with("NavyEngine_Light", serde_json::json!({"VelocityEmitter": {"LengthInterpolator": {"curve": [[0.0, 2.0]]}}}));
+        assert_eq!(constant.velocity_length("NavyEngine_Light"), 2.0);
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn shipped_navy_engine_files_have_a_particle_size_and_velocity_length() {
+        let lib = FxLib::from_world(&mut World::new());
+        let size = |n: &str| lib.particle_size(n);
+        let len = |n: &str| lib.velocity_length(n);
+        let names = ["NavyEngine_Light", "NavyEngine_Medium", "NavyEngine_Heavy", "NavyEngine_ExtraHeavy"];
+        let sizes: Vec<f32> = names.iter().map(|n| size(n)).collect();
+        let lengths: Vec<f32> = names.iter().map(|n| len(n)).collect();
+        assert!(sizes.windows(2).all(|w| w[0] > 0.0 && w[1] > w[0]), "sizes {sizes:?}");
+        assert!(lengths.windows(2).all(|w| w[0] > 0.0 && w[1] > w[0]), "lengths {lengths:?}");
     }
 
     #[test]
