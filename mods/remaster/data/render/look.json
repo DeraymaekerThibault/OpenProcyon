@@ -1386,5 +1386,53 @@
         0.12
       ]
     }
+  },
+  "rigs": {
+    "sway": 1.0,
+    "speed": 1.0,
+    "react": 40,
+    "ships": {
+      "Ship_Pirate_Galleon": [
+        {"id": "arm", "axis": [0, 1, 0], "layer": "PirateGalleonShip_Layer6", "mirror": "PirateGalleonShip_Layer7", "pick": [[2.5, -1.6, -1.6], [15, 0, 3.6]], "pivot": [3.2, -0.7, 1.0], "swing": 4, "period": 6, "reach": 8},
+        {"id": "forearm", "axis": [0, 1, 0], "parent": "arm", "cut": [[7.15, -2, -2], [16, 1, 4]], "pivot": [7.1, -0.7, 3.1], "swing": 7, "period": 4.5, "phase": 1.1, "reach": -12},
+        {"id": "claw", "axis": [0, 1, 0], "parent": "forearm", "cut": [[10.25, -2, -2], [16, 1, 4]], "pivot": [10.2, -0.7, -0.9], "kind": "claw", "swing": 18, "period": 2.2}
+      ],
+      "Ship_Pirate_Barque": [
+        {"id": "arm", "axis": [0, 1, 0], "layer": "PirateBarqueShip_Layer3", "mirror": "PirateBarqueShip_Layer3", "pick": [[2.3, -3.4, -0.3], [6.3, -2.3, 2.8]], "pivot": [2.35, -2.85, 0.35], "swing": 3, "period": 5, "reach": 6},
+        {"id": "forearm", "axis": [0, 1, 0], "parent": "arm", "cut": [[[3.5, -4, 2.25], [7, -2, 3]], [[5.7, -4, 1.6], [7, -2, 3]], [[4.35, -4, 0.8], [7, -2, 1.65]]], "pivot": [3.75, -2.85, 2.5], "swing": 6, "period": 3.8, "phase": 0.9, "reach": -10},
+        {"id": "claw", "axis": [0, 1, 0], "parent": "forearm", "cut": [[4.35, -4, 0.8], [6.05, -2, 1.65]], "pivot": [5.95, -2.85, 1.7], "kind": "claw", "swing": 20, "period": 1.8}
+      ],
+      "Ship_Pirate_Assault_Cutter": [
+        {"id": "arm", "axis": [0, 1, 0], "layer": "PirateAssaultCutterShip_Layer3", "mirror": "PirateAssaultCutterShip_Layer4", "pick": [[3.55, 3.3, 0.8], [7.9, 4.4, 3.5]], "pivot": [3.65, 3.85, 1.3], "swing": 3, "period": 5.2, "reach": 6},
+        {"id": "forearm", "axis": [0, 1, 0], "parent": "arm", "cut": [[[5.2, 3, 2.75], [8, 5, 3.5]], [[7.3, 3, 1.95], [8, 5, 3.5]], [[5.9, 3, 1.2], [8, 5, 1.95]]], "pivot": [5.45, 3.85, 3.2], "swing": 6, "period": 3.6, "phase": 1.0, "reach": -10},
+        {"id": "claw", "axis": [0, 1, 0], "parent": "forearm", "cut": [[5.9, 3, 1.2], [7.9, 5, 1.95]], "pivot": [7.7, 3.85, 1.95], "kind": "claw", "swing": 20, "period": 1.7}
+      ],
+      "Ship_Pirate_Gunboat": [
+        {"id": "arm", "axis": [0, 1, 0], "layer": "PirateGunboatShip_Layer4", "mirror": "PirateGunboatShip_Layer3", "pick": [[2.6, -2.65, -0.3], [4.75, -2.05, 1.2]], "pivot": [2.95, -2.35, 0.0], "swing": 3, "period": 4.6, "reach": 6},
+        {"id": "forearm", "axis": [0, 1, 0], "parent": "arm", "cut": [[[3.2, -3, 0.85], [5, -2, 1.2]], [[4.4, -3, 0.5], [5, -2, 1.2]], [[3.85, -3, 0.15], [5, -2, 0.6]]], "pivot": [3.45, -2.35, 1.0], "swing": 6, "period": 3.4, "phase": 1.0, "reach": -10},
+        {"id": "claw", "axis": [0, 1, 0], "parent": "forearm", "whole": true, "cut": [[3.85, -2.6, 0.15], [4.75, -2.1, 0.75]], "pivot": [4.6, -2.35, 0.6], "kind": "claw", "swing": 20, "period": 1.6}
+      ],
+      "Ship_Pirate_Carrack": [
+        {"id": "arm", "axis": [0, 1, 0], "layer": "PirateCarrackShip_Layer1", "mirror": "PirateCarrackShip_Layer2", "pick": [[3.1, -1.6, -1.0], [10.9, -0.5, 2.0]], "pivot": [3.35, -1.0, 1.55], "swing": 3, "period": 5.5, "reach": 6},
+        {"id": "forearm", "axis": [0, 1, 0], "parent": "arm", "cut": [[5.85, -2, -1.2], [11, 0, 2]], "pivot": [5.8, -1.0, -0.75], "swing": 6, "period": 4, "phase": 1.2, "reach": -10},
+        {"id": "saw", "axis": [0.201, 0.98, 0], "parent": "forearm", "whole": true, "cut": [[8.6, -1.6, -1.0], [10.95, -0.5, 1.35]], "pivot": [9.774, -1.145, 0.214], "kind": "saw", "spin": 1.2, "boost": 2.5}
+      ],
+      "Ship_Pirate_Schooner": [
+        {"id": "arm", "axis": [0, 1, 0], "layer": "PirateSchoonerShip_Layer2", "mirror": "PirateSchoonerShip_Layer1", "pick": [[1.35, -2.25, -0.7], [7.8, -1.5, 0.9]], "pivot": [1.95, -1.85, 0.15], "swing": 3, "period": 5, "reach": 6},
+        {"id": "forearm", "axis": [0, 1, 0], "parent": "arm", "cut": [[3.95, -2.3, -1], [8, -1.4, 1]], "pivot": [3.9, -1.85, -0.45], "swing": 6, "period": 3.8, "phase": 1.2, "reach": -10},
+        {"id": "saw", "axis": [-0.155, 0.988, 0], "parent": "forearm", "whole": true, "cut": [[6.0, -2.2, -0.8], [7.85, -1.5, 0.9]], "pivot": [6.918, -1.826, 0.123], "kind": "saw", "spin": 1.4, "boost": 2.5}
+      ],
+      "Ship_Pirate_FastAttack": [
+        {"id": "arm_low", "axis": [0, 1, 0], "layer": "PirateFastAttackShip_Layer3", "mirror": "PirateFastAttackShip_Layer3", "pick": [[1.0, -2.45, 0.1], [6.7, -1.65, 2.0]], "pivot": [1.1, -2.05, 0.55], "swing": 3, "period": 5, "reach": 6},
+        {"id": "forearm_low", "axis": [0, 1, 0], "parent": "arm_low", "cut": [[2.8, -2.5, 0], [7, -1.6, 2.1]], "pivot": [2.8, -2.05, 0.25], "swing": 6, "period": 3.6, "phase": 1.0, "reach": -10},
+        {"id": "claw_low", "axis": [0, 1, 0], "parent": "forearm_low", "whole": true, "cut": [[4.7, -2.3, 0.5], [6.45, -1.8, 1.2]], "pivot": [6.4, -2.05, 1.15], "kind": "claw", "swing": 20, "period": 1.7},
+        {"id": "arm_high", "axis": [0, 1, 0], "layer": "PirateFastAttackShip_Layer3", "mirror": "PirateFastAttackShip_Layer3", "pick": [[1.2, -3.2, 0.75], [5.3, -2.4, 2.85]], "pivot": [1.3, -2.8, 1.0], "swing": 3, "period": 5.6, "phase": 2.0, "reach": 6},
+        {"id": "forearm_high", "axis": [0, 1, 0], "parent": "arm_high", "cut": [[2.65, -3.3, 0.7], [5.4, -2.3, 3]], "pivot": [2.95, -2.8, 1.05], "swing": 6, "period": 3.4, "phase": 2.0, "reach": -10},
+        {"id": "claw_high", "axis": [0, 1, 0], "parent": "forearm_high", "whole": true, "cut": [[3.7, -3.0, 1.4], [5.15, -2.6, 2.05]], "pivot": [5.05, -2.8, 2.1], "kind": "claw", "swing": 20, "period": 1.5},
+        {"id": "saw_arm", "axis": [0, 1, 0], "layer": "PirateFastAttackShip_Layer3", "mirror": "PirateFastAttackShip_Layer3", "pick": [[0.9, -3.9, -1.5], [5.95, -3.1, 0.9]], "pivot": [1.0, -3.45, 0.6], "swing": 3, "period": 5.4, "phase": 4.0, "reach": 6},
+        {"id": "saw_forearm", "axis": [0, 1, 0], "parent": "saw_arm", "cut": [[3.0, -4, -1.6], [6, -3, 0.5]], "pivot": [2.95, -3.5, -0.95], "swing": 5, "period": 4, "phase": 1.5, "reach": -8},
+        {"id": "saw", "axis": [0.131, 0.991, 0], "parent": "saw_forearm", "whole": true, "cut": [[3.6, -3.75, -1.55], [5.95, -3.3, 0.25]], "pivot": [4.805, -3.543, -0.649], "kind": "saw", "spin": 1.5, "boost": 2.5}
+      ]
+    }
   }
 }
