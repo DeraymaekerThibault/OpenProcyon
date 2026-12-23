@@ -316,7 +316,7 @@ fn historical_map_commands_the_ship_its_rules_mark_primary() {
 #[ignore = "needs imported assets"]
 fn historical_map_keeps_preplaced_fleets_and_fixed_fleet_types() {
     let slots = new_slots(&crate::data::MapDoc::from_value(&map("ambush")));
-    assert_eq!(slots.iter().map(|s| (s.race, s.team)).collect::<Vec<_>>(), [(Race::Navy, 0), (Race::Pirate, 1), (Race::Pirate, 1), (Race::Pirate, 1)]);
+    assert_eq!(slots.iter().map(|s| (s.race, s.team, s.flag)).collect::<Vec<_>>(), [(Race::Navy, 0, 0), (Race::Pirate, 1, 1), (Race::Pirate, 1, 2), (Race::Pirate, 1, 3)]);
     assert!(slots.iter().all(|s| !s.fleet.is_empty() && s.kind != Kind::Closed));
     assert_eq!(slots[0].kind, Kind::Human);
     // Taking a pirate slot makes the other pirates allies and the Navy hostile.
@@ -332,6 +332,77 @@ fn historical_map_keeps_preplaced_fleets_and_fixed_fleet_types() {
     let table = crate::scenario::battle_alliances(&plan, &[], None);
     let with_us: Vec<bool> = plan.iter().map(|g| table.with_human(g.side)).collect();
     assert_eq!(with_us, [false, true, true, true], "each slot is its own side; the lobby team is allied at launch");
+}
+
+/// A historical map can launch with `Race::Unchosen` (`launch_error` asks for a fleet type only on open maps). `plan` then
+/// takes the fleet type from the row's name; the flag icon uses that same resolved race.
+#[test]
+fn a_historical_unchosen_row_uses_the_resolved_race_for_its_flag_icon() {
+    let map_doc = crate::data::MapDoc::from_value(&serde_json::json!({
+        "assemble": false,
+        "players": [
+            {"name": "Navy", "playable": true, "race": 0, "team": 0},
+            {"name": "Pirates", "playable": true, "race": 4, "team": -1},
+            {"name": "Procyon", "playable": true, "race": 4, "team": -1}
+        ],
+        "ships": [
+            {"id": 1, "type": "Ship_Navy_Cutter", "player": 0, "pos": [0, 0, 0]},
+            {"id": 2, "type": "Ship_Pirate_Sloop", "player": 1, "pos": [10, 0, 0]},
+            {"id": 3, "type": "Ship_Procyon_Frigate", "player": 2, "pos": [20, 0, 0]}
+        ]
+    }));
+    let slot = |player, name: &str, kind, race| Slot { player, name: name.into(), kind, race, team: -1, flag: 0, fleet: vec![], weapons: vec![], names: vec![], crew: vec![] };
+    let sk = Skirmish {
+        historical: true,
+        map_doc,
+        slots: vec![slot(0, "Navy", Kind::Human, Race::Navy), slot(1, "Pirates", Kind::Computer, Race::Unchosen), slot(2, "Procyon", Kind::Computer, Race::Unchosen)],
+        ..bare_skirmish(false, 0)
+    };
+    assert_eq!(sk.launch_error(), None, "a historical map launches without a chosen fleet type");
+    let lib = crate::combat::Library {
+        classes: vec![crate::data::Class::bare("Ship_Navy_Cutter"), crate::data::Class::bare("Ship_Pirate_Sloop"), crate::data::Class::bare("Ship_Procyon_Frigate")],
+        guns: default(),
+        bullets: default(),
+        names: default(),
+        clips: default(),
+    };
+    let plan = sk.plan(&lib);
+    assert_eq!(plan.iter().map(|g| (g.race, g.row.as_ref().map(|r| r.1))).collect::<Vec<_>>(), [(Race::Navy, Some(0)), (Race::Pirate, Some(10)), (Race::Procyon, Some(20))]);
+}
+
+/// Ambush-like historical rows: three Pirate fleets on one team. Opening flags follow the row index, so the plan carries
+/// three different non-zero pirate icons. `--map` uses the same `new_slots` through `placed_fleets`.
+#[test]
+fn a_historical_map_gives_same_race_fleets_different_opening_flags() {
+    let map_doc = crate::data::MapDoc::from_value(&serde_json::json!({
+        "assemble": false,
+        "players": [
+            {"name": "Navy", "playable": true, "race": 0, "team": 0},
+            {"name": "Pirate 1", "playable": true, "race": 2, "team": 1},
+            {"name": "Pirate 2", "playable": true, "race": 2, "team": 1},
+            {"name": "Pirate 3", "playable": true, "race": 2, "team": 1}
+        ],
+        "ships": [
+            {"id": 1, "type": "Ship_Navy_Cutter", "player": 0, "pos": [0, 0, 0]},
+            {"id": 2, "type": "Ship_Pirate_Sloop", "player": 1, "pos": [10, 0, 0]},
+            {"id": 3, "type": "Ship_Pirate_Sloop", "player": 2, "pos": [20, 0, 0]},
+            {"id": 4, "type": "Ship_Pirate_Sloop", "player": 3, "pos": [30, 0, 0]}
+        ]
+    }));
+    let slots = new_slots(&map_doc);
+    assert_eq!(slots.iter().map(|s| (s.race, s.flag)).collect::<Vec<_>>(), [(Race::Navy, 0), (Race::Pirate, 1), (Race::Pirate, 2), (Race::Pirate, 3)]);
+    let lib = crate::combat::Library {
+        classes: vec![crate::data::Class::bare("Ship_Navy_Cutter"), crate::data::Class::bare("Ship_Pirate_Sloop")],
+        guns: default(),
+        bullets: default(),
+        names: default(),
+        clips: default(),
+    };
+    let plan = placed_fleets(&map_doc, &lib).unwrap();
+    let flags: Vec<_> = plan.iter().map(|g| g.row.as_ref().map(|r| r.1)).collect();
+    assert_eq!(flags, [Some(0), Some(11), Some(12), Some(13)]);
+    assert_eq!(flags[1..].iter().copied().collect::<std::collections::BTreeSet<_>>().len(), 3, "three pirate fleets, three flags");
+    assert!(flags[1..].iter().all(|f| f.is_some_and(|n| n != 10)), "none of the pirate fleets flies the base pirate flag");
 }
 #[test]
 #[ignore = "needs imported assets"]
