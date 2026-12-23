@@ -67,13 +67,7 @@ fn spawn(
         let class = &lib.classes[ship.class];
         let Some((top, bottom)) = class.flag else { continue };
         // shortcut: first flag of the faction, not the per-ship or per-mission flag choice.
-        let tex = if class.name.contains("Pirate") {
-            "flag_pirate00"
-        } else if class.name.contains("Procyon") {
-            "flag_procyon_00"
-        } else {
-            "flag_navy00"
-        };
+        let tex = cloth_of(class);
         let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
         m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; (SEG + 1) * (ROWS + 1)]);
         m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[1.0f32, 0.0, 0.0]; (SEG + 1) * (ROWS + 1)]);
@@ -93,6 +87,29 @@ fn spawn(
             cloth_bounds(top, bottom),
             ChildOf(e),
         ));
+    }
+}
+
+/// First cloth of the hull's faction. Playable races (`Navy`, `Pirate`, `Procyon`) follow `class.race`, the same field sails
+/// and trails use, so a mod ship whose class name lacks the faction word still flies its faction's flag. Civilian, empty and
+/// other races keep the name-based choice those hulls fly today.
+fn cloth_of(class: &crate::data::Class) -> &'static str {
+    match crate::scenario::Race::from_class(&class.race) {
+        Some(crate::scenario::Race::Pirate) => "flag_pirate00",
+        Some(crate::scenario::Race::Procyon) => "flag_procyon_00",
+        Some(crate::scenario::Race::Navy) => "flag_navy00",
+        Some(crate::scenario::Race::Unchosen) | None => cloth_by_name(&class.name),
+    }
+}
+
+/// Today's name-based cloth: Pirate if the class name contains `Pirate`, else Procyon if it contains `Procyon`, else Navy.
+fn cloth_by_name(name: &str) -> &'static str {
+    if name.contains("Pirate") {
+        "flag_pirate00"
+    } else if name.contains("Procyon") {
+        "flag_procyon_00"
+    } else {
+        "flag_navy00"
     }
 }
 
@@ -324,6 +341,29 @@ fn recloth(
 mod tests {
     use super::*;
     use bevy::camera::visibility::SetViewVisibility;
+
+    fn cloth(name: &str, race: &str) -> &'static str {
+        cloth_of(&crate::data::Class { race: race.into(), ..crate::data::Class::bare(name) })
+    }
+
+    /// A mod ship whose class name lacks the faction word still flies the cloth of its `race`. Retail names keep the cloth
+    /// they fly today. Civilian, empty and other races keep the name-based choice.
+    #[test]
+    fn a_ships_cloth_follows_its_race_whatever_the_class_name() {
+        assert_eq!(cloth("Ship_Raider", "Pirate"), "flag_pirate00", "Pirate race, name without Pirate");
+        assert_eq!(cloth("Ship_Scout", "Procyon"), "flag_procyon_00", "Procyon race, name without Procyon");
+        assert_eq!(cloth("Ship_Escort", "Navy"), "flag_navy00", "Navy race, name without Navy");
+        assert_eq!(cloth("Ship_Navy_Cutter", "Navy"), "flag_navy00");
+        assert_eq!(cloth("Ship_Pirate_Schooner", "Pirate"), "flag_pirate00");
+        assert_eq!(cloth("Ship_Procyon_Frigate", "Procyon"), "flag_procyon_00");
+        assert_eq!(cloth("Ship_Civilian_Merchant", "Civilian"), "flag_navy00", "Civilian keeps today's Navy cloth");
+        assert_eq!(cloth("Ship_Civilian_Lifeboat", "Civilian"), "flag_navy00");
+        assert_eq!(cloth("Ship_Pirate_Silver", ""), "flag_pirate00", "empty race keeps today's name-based cloth");
+        assert_eq!(cloth("Ship_Procyon_RefuelingStation", ""), "flag_procyon_00", "empty race keeps today's name-based cloth");
+        assert_eq!(cloth("Ship_Debris", ""), "flag_navy00");
+        assert_eq!(cloth("Ship_Navy_Cutter", "Pirate"), "flag_pirate00", "race wins over a Navy name");
+        assert_eq!(cloth("Ship_Pirate_Raider", "Navy"), "flag_navy00", "race wins over a Pirate name");
+    }
 
     #[test]
     fn a_flag_that_misses_its_staff_is_hung_on_the_nearest_one() {
