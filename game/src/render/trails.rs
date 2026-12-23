@@ -1,7 +1,8 @@
 //! Not retail: engine plumes and wakes of the render profile (part of render/mod.rs's look). Each jet engine (an exhaust
 //! whose effect name contains `engines.effects`) gets one cone per `engines.layers` entry trailing astern, drawn additively
 //! with the mod's `shaders/plume.wesl`; their length and brightness follow the exhaust's thrust, and the retail flame sprites can be
-//! thinned (`combat::ExhaustParticles`). Wakes keep their retail motion (wake.rs): the retail ribbon is no longer drawn but
+//! thinned (`combat::ExhaustParticles`). A look may set `engines.turn_differential` so laterally offset jets lengthen on the outside
+//! of a turn (`Not retail:`, 0 = off). Wakes keep their retail motion (wake.rs): the retail ribbon is no longer drawn but
 //! rebuilt each frame as one ribbon per `wakes.planes` tilt along the same path, drawn with the mod's `shaders/wake.wesl`.
 //! The shaders' uniforms are `PlumeUniform` and `WakeUniform`.
 
@@ -42,6 +43,9 @@ pub struct Engines {
     pub brightness: f32,
     /// Share of the retail flame sprites kept.
     pub particles: f32,
+    /// Not retail: how strongly a turn varies plume thrust across laterally offset jets (0 = off, every look that omits it).
+    /// Turning to port (`Ship::ang_vel` > 0) boosts starboard jets (ship-local +x) and trims port ones; starboard turns do the reverse.
+    pub turn_differential: f32,
 }
 
 /// The wake ribbons' look.
@@ -80,6 +84,7 @@ pub fn parse_engines(v: &Value) -> Option<Engines> {
         },
         brightness: num(&v["brightness"], 3.0),
         particles: num(&v["particles"], 1.0),
+        turn_differential: num(&v["turn_differential"], 0.0),
     })
 }
 
@@ -187,6 +192,8 @@ struct Plume {
     /// The thrust its material was last given: the shader's clock is the frame data's, so the material is only written when the
     /// thrust has moved by more than `THRUST_STEP` (never at a steady speed).
     shown: f32,
+    /// Starboard share of this jet: +1 the hull's farthest starboard engine, -1 port, 0 on the centre line.
+    lateral: f32,
 }
 
 /// How far a plume's thrust moves before its material is written again (smaller than a glow change anyone could see).
@@ -206,6 +213,39 @@ const PLUME_FLICKER: f32 = 0.06;
 const PLUME_THRUST_RATE: f32 = 2.5;
 /// A plume whose thrust is below this is hidden. Engine choice, not the original's.
 const PLUME_HIDDEN_BELOW: f32 = 0.02;
+/// Not retail: engines closer than this to the centre line (world units, ship-local x) count as centre-line jets.
+const LATERAL_DEADZONE: f32 = 0.2;
+
+/// Farthest jet of this hull from the centre line, ship-local |x| (Bevy +x = starboard). Funnels that are not jets are left out.
+fn hull_max_lateral(class: &crate::data::Class, effects: &str) -> f32 {
+    class.engines.iter().filter(|e| e.2.contains(effects)).map(|e| e.0.x.abs()).fold(0.0, f32::max)
+}
+
+/// Engine offset as a share of the hull's farthest jet: +1 starboard, -1 port, 0 on the centre line or a single-engine hull.
+fn lateral_share(x: f32, max_lat: f32) -> f32 {
+    if max_lat < LATERAL_DEADZONE || x.abs() < LATERAL_DEADZONE { 0.0 } else { (x / max_lat).clamp(-1.0, 1.0) }
+}
+
+/// Steady full-rudder yaw rate of a hull, rad/s: quadratic rotational drag balances `TURN_SCALE * max_ang_acc`.
+fn full_rudder_rate(phys: &crate::data::Physics) -> f32 {
+    (crate::ship::TURN_SCALE * phys.max_ang_acc / phys.rot_friction.max(1e-4)).sqrt()
+}
+
+/// Yaw rate as a share of that full-rudder rate, clamped to [-1, 1]. Positive is a port turn (`Ship::heading` grows).
+fn turn_share(ang_vel: f32, max_rate: f32) -> f32 {
+    if max_rate <= 1e-4 { 0.0 } else { (ang_vel / max_rate).clamp(-1.0, 1.0) }
+}
+
+/// Not retail: plume thrust after the look's steering differential. `differential` 0, a centre-line jet, or a zero turn leaves `base`.
+/// Positive `turn` is a port turn; positive `lateral` is a starboard engine, so a port turn boosts starboard and trims port.
+fn steered_thrust(base: f32, lateral: f32, turn: f32, differential: f32) -> f32 {
+    if differential == 0.0 || lateral == 0.0 || turn == 0.0 {
+        return base;
+    }
+    let factor = 1.0 + differential * turn.clamp(-1.0, 1.0) * lateral.clamp(-1.0, 1.0);
+    let ceiling = (1.0 + differential.abs()).max(base);
+    (base * factor).clamp(0.0, ceiling)
+}
 
 const RINGS: usize = 16;
 const AROUND: usize = 20;
@@ -262,6 +302,7 @@ fn plumes(
         let class = &lib.classes[ship.class];
         let edge = e.colors.get(&class.race).copied().unwrap_or(e.default);
         let seed = (engine.index().index() as f32 * 0.618).fract() * 10.0;
+        let lateral = lateral_share(local.translation.x, hull_max_lateral(class, &e.effects));
         let mesh = mesh.get_or_insert_with(|| meshes.add(plume_mesh())).clone();
         for &Layer { inner, width: w, length: l } in &e.layers {
             let material = materials.add(PlumeMaterial {
@@ -276,7 +317,7 @@ fn plumes(
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material),
                 Transform { rotation: local.rotation.inverse(), scale: Vec3::ZERO, ..default() },
-                Plume { length: class.length * e.length * l, width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0 },
+                Plume { length: class.length * e.length * l, width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0, lateral },
                 NotShadowCaster,
             );
             commands.entity(engine).queue_silenced(move |mut fx: EntityWorldMut| {
@@ -296,13 +337,28 @@ fn plume_scale(p: &Plume, thrust: f32) -> Vec3 {
 
 fn plume_motion(
     time: Res<Time>,
-    engines: Query<(&crate::combat::Engine, &Fx)>,
+    look: Res<Look>,
+    lib: Option<Res<crate::combat::Library>>,
+    engines: Query<(&crate::combat::Engine, &Fx, &ChildOf)>,
+    ships: Query<&crate::Ship>,
     mut plumes: Query<(&mut Plume, &ChildOf, &mut Transform, &mut Visibility, &MeshMaterial3d<PlumeMaterial>)>,
     mut materials: ResMut<Assets<PlumeMaterial>>,
 ) {
     let dt = time.delta_secs();
+    let differential = look.engines.as_ref().map_or(0.0, |e| e.turn_differential);
     for (mut p, parent, mut tf, mut vis, mat) in &mut plumes {
-        let target = engines.get(parent.parent()).map_or(0.0, |(e, fx)| if fx.emitting { e.thrust() } else { 0.0 });
+        let mut target = 0.0;
+        if let Ok((engine, fx, ship_of)) = engines.get(parent.parent())
+            && fx.emitting
+        {
+            target = engine.thrust();
+            if differential != 0.0
+                && let (Ok(ship), Some(lib)) = (ships.get(ship_of.parent()), lib.as_ref())
+            {
+                let turn = turn_share(ship.ang_vel, full_rudder_rate(&lib.classes[ship.class].phys));
+                target = steered_thrust(target, p.lateral, turn, differential);
+            }
+        }
         p.thrust += (target - p.thrust) * (dt * PLUME_THRUST_RATE).min(1.0);
         p.clock += dt;
         tf.scale = plume_scale(&p, p.thrust);
@@ -456,11 +512,74 @@ mod tests {
         let e = parse_engines(&serde_json::json!({"colors": {"Navy": [0.3, 0.6, 1.0]}, "particles": 0.3})).unwrap();
         assert_eq!(e.colors.get("Navy"), Some(&Vec3::new(0.3, 0.6, 1.0)));
         assert_eq!((e.particles, e.length, e.layers.len()), (0.3, 0.45, 2));
+        assert_eq!(e.turn_differential, 0.0, "omitted: the steering differential stays off");
         let one = parse_engines(&serde_json::json!({"layers": [{"width": 0.5}]})).unwrap();
         assert_eq!(one.layers, [Layer { inner: false, width: 0.5, length: 1.0 }]);
+        assert_eq!(parse_engines(&serde_json::json!({"turn_differential": 0.5})).map(|e| e.turn_differential), Some(0.5));
         assert!(parse_engines(&Value::Null).is_none() && parse_wakes(&Value::Null).is_none());
         assert_eq!(parse_wakes(&serde_json::json!({"core": 2})).map(|w| (w.core, w.height)), Some((2.0, 0.58)));
         assert_eq!(e.effects, "Engine", "jets by default; funnel smoke gets no plume");
+    }
+
+    #[test]
+    fn a_zero_turn_differential_leaves_every_plume_at_the_base_thrust() {
+        for (lateral, turn) in [(-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (0.0, 0.8), (0.6, 0.0)] {
+            assert_eq!(steered_thrust(0.7, lateral, turn, 0.0), 0.7);
+        }
+    }
+
+    #[test]
+    fn flying_straight_keeps_port_and_starboard_plumes_equal() {
+        let (port, starboard) = (-1.0, 1.0);
+        assert_eq!(steered_thrust(0.8, port, 0.0, 0.5), 0.8);
+        assert_eq!(steered_thrust(0.8, starboard, 0.0, 0.5), 0.8);
+        assert_eq!(lateral_share(-2.0, 2.0), -1.0);
+        assert_eq!(lateral_share(2.0, 2.0), 1.0);
+    }
+
+    #[test]
+    fn a_port_turn_boosts_starboard_engines_and_trims_port_engines() {
+        // Positive yaw rate is a port turn: movement tests set `goal = heading + 3` as hard to port, and `heading` grows with `ang_vel`.
+        let turn = turn_share(0.2, 0.2);
+        assert!(turn > 0.0);
+        let base = 0.8;
+        let port = steered_thrust(base, -1.0, turn, 0.5);
+        let starboard = steered_thrust(base, 1.0, turn, 0.5);
+        assert!(starboard > base && port < base, "port {port} starboard {starboard}");
+        assert!(starboard > port);
+        assert!(port >= 0.0 && starboard <= 1.5);
+    }
+
+    #[test]
+    fn a_starboard_turn_boosts_port_engines_and_trims_starboard_engines() {
+        let turn = turn_share(-0.2, 0.2);
+        assert!(turn < 0.0);
+        let base = 0.8;
+        let port = steered_thrust(base, -1.0, turn, 0.5);
+        let starboard = steered_thrust(base, 1.0, turn, 0.5);
+        assert!(port > base && starboard < base, "port {port} starboard {starboard}");
+        assert!(port > starboard);
+        assert!(starboard >= 0.0 && port <= 1.5);
+    }
+
+    #[test]
+    fn centre_line_and_single_engine_ships_keep_their_thrust_in_a_turn() {
+        assert_eq!(lateral_share(0.0, 2.0), 0.0, "a centre-line jet");
+        assert_eq!(lateral_share(0.05, 2.0), 0.0, "inside the deadzone");
+        assert_eq!(lateral_share(1.5, 0.1), 0.0, "the hull's farthest jet is still on the centre line");
+        assert_eq!(steered_thrust(0.8, 0.0, 1.0, 0.5), 0.8);
+        assert_eq!(steered_thrust(0.8, 0.0, -1.0, 0.5), 0.8);
+        assert_eq!(steered_thrust(0.35, lateral_share(0.0, 0.0), 1.0, 0.5), 0.35, "single engine, low throttle");
+    }
+
+    #[test]
+    fn steered_thrust_stays_in_range_at_low_and_full_throttle() {
+        assert_eq!(steered_thrust(0.0, 1.0, 1.0, 0.5), 0.0);
+        let low = steered_thrust(0.2, -1.0, 1.0, 0.5);
+        assert!(low > 0.0 && low < 0.2, "trimmed at low throttle: {low}");
+        let full = steered_thrust(1.0, 1.0, 1.0, 0.5);
+        assert!((full - 1.5).abs() < 1e-6, "boosted at full throttle: {full}");
+        assert_eq!(steered_thrust(1.0, -1.0, 1.0, 2.0), 0.0, "never negative");
     }
 
     #[test]
@@ -505,7 +624,7 @@ mod tests {
 
     #[test]
     fn a_plume_grows_with_thrust_and_trails_astern() {
-        let p = Plume { length: 10.0, width: 1.0, thrust: 0.0, clock: 0.0, seed: 0.0, shown: 0.0 };
+        let p = Plume { length: 10.0, width: 1.0, thrust: 0.0, clock: 0.0, seed: 0.0, shown: 0.0, lateral: 0.0 };
         assert!(plume_scale(&p, 0.0).z < plume_scale(&p, 1.0).z);
         assert_eq!(plume_scale(&p, 1.0), Vec3::new(1.0, 1.0, 10.0), "no flicker at clock 0 and seed 0");
         let m = plume_mesh();
