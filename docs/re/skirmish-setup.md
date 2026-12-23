@@ -152,6 +152,12 @@ skill can read N/A). Dragging one onto a post spends its cost (a 9-point captain
   column k / 2, row k % 2, counting from 0), all drawn alike; a pick sets
   the flag and closes it, a click outside does nothing (measured). Computers' flags cannot be changed. The remake draws the same
   (`Skirmish::flag_picker`, `Slot::flag`); the frame art is the generic dialog frame stretched (PROVISIONAL).
+  Historical maps (`new_slots`): the map JSON has no flag field. On Ambush the pirate fleets each fly a flag different from the
+  pirates' base flag, observed in the original, so the groups read as different pirate fleets. The remake opens each historical
+  row on the flag with that row's own number among its type's ten (Ambush: Navy 0, Pirate 1, 2, 3), the same rule already
+  documented for a computer row. The exact number per row is inferred from that rule and not yet checked on the original. A
+  player who takes a row keeps that flag until picking another. `--map` on a historical map uses the same opening rows
+  (`placed_fleets`). Open maps still open every row on flag 0.
 - Lobby pull-downs stay open only while the button is held on the original: press the cell, drag to an entry, release. The remake
   also takes that (release over an entry other than the first picks it) next to the click, click path.
 - Computers build their fleets with the same routine as Auto Assign (`auto_build`, armed hulls only, same victory limit, weapon swaps and named crew:

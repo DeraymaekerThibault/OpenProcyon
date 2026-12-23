@@ -61,13 +61,18 @@ fn spawn(
     mut mats: ResMut<Assets<StandardMaterial>>,
     ships: Query<(Entity, &Ship), Without<Flagged>>,
     cloth: Res<Cloth>,
+    roster: Option<Res<crate::alliance::Roster>>,
 ) {
     for (e, ship) in &ships {
         commands.entity(e).insert(Flagged);
         let class = &lib.classes[ship.class];
         let Some((top, bottom)) = class.flag else { continue };
-        // shortcut: first flag of the faction, not the per-ship or per-mission flag choice.
-        let tex = cloth_of(class);
+        // The fleet's lobby flag when the roster has a row for this side; otherwise the hull's race, then the name rule.
+        let tex = roster
+            .as_deref()
+            .and_then(|r| r.rows.iter().find(|row| row.side == ship.side))
+            .and_then(|row| cloth_from_icon(row.flag))
+            .unwrap_or_else(|| cloth_of(class).to_string());
         let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
         m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; (SEG + 1) * (ROWS + 1)]);
         m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[1.0f32, 0.0, 0.0]; (SEG + 1) * (ROWS + 1)]);
@@ -100,6 +105,17 @@ fn cloth_of(class: &crate::data::Class) -> &'static str {
         Some(crate::scenario::Race::Navy) => "flag_navy00",
         Some(crate::scenario::Race::Unchosen) | None => cloth_by_name(&class.name),
     }
+}
+
+/// Cloth of lobby flag icon `icon` (`FrontEnd_Flag_*Icon_NN`, 0..=29): Navy 0-9, Pirate 10-19, Procyon 20-29. None outside that.
+fn cloth_from_icon(icon: usize) -> Option<String> {
+    let n = icon % 10;
+    Some(match icon {
+        0..=9 => format!("flag_navy{n:02}"),
+        10..=19 => format!("flag_pirate{n:02}"),
+        20..=29 => format!("flag_procyon_{n:02}"),
+        _ => return None,
+    })
 }
 
 /// Today's name-based cloth: Pirate if the class name contains `Pirate`, else Procyon if it contains `Procyon`, else Navy.
@@ -363,6 +379,107 @@ mod tests {
         assert_eq!(cloth("Ship_Debris", ""), "flag_navy00");
         assert_eq!(cloth("Ship_Navy_Cutter", "Pirate"), "flag_pirate00", "race wins over a Navy name");
         assert_eq!(cloth("Ship_Pirate_Raider", "Navy"), "flag_navy00", "race wins over a Pirate name");
+    }
+
+    #[test]
+    fn lobby_flag_icons_map_to_the_thirty_cloths_and_nothing_else() {
+        for i in 0..10 {
+            assert_eq!(cloth_from_icon(i).as_deref(), Some(format!("flag_navy{i:02}").as_str()));
+            assert_eq!(cloth_from_icon(10 + i).as_deref(), Some(format!("flag_pirate{i:02}").as_str()));
+            assert_eq!(cloth_from_icon(20 + i).as_deref(), Some(format!("flag_procyon_{i:02}").as_str()));
+        }
+        assert_eq!(cloth_from_icon(30), None);
+        assert_eq!(cloth_from_icon(99), None);
+    }
+
+    fn flagged_class(name: &str, race: &str) -> crate::data::Class {
+        crate::data::Class { race: race.into(), flag: Some((Vec3::Y, Vec3::ZERO)), ..crate::data::Class::bare(name) }
+    }
+
+    fn spawn_world(classes: Vec<crate::data::Class>) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .init_resource::<Cloth>()
+            .insert_resource(Library { classes, guns: default(), bullets: default(), names: default(), clips: default() })
+            .add_systems(Update, spawn);
+        app
+    }
+
+    fn spawned_cloth(app: &App, ship: Entity) -> Option<Handle<Image>> {
+        let flag = app.world().iter_entities().find(|e| e.get::<ChildOf>().is_some_and(|c| c.parent() == ship) && e.contains::<Flag>())?;
+        let mat = flag.get::<MeshMaterial3d<StandardMaterial>>()?.0.clone();
+        app.world().resource::<Assets<StandardMaterial>>().get(&mat)?.base_color_texture.clone()
+    }
+
+    fn load_flag(app: &App, name: &str) -> Handle<Image> {
+        app.world().resource::<AssetServer>().load(format!("flags/{name}.png"))
+    }
+
+    /// A lobby flag, two computers of one faction, and allies on different sides keep the cloth of their own roster row.
+    #[test]
+    fn spawn_flies_the_lobby_flag_of_the_ships_own_side() {
+        let mut app = spawn_world(vec![flagged_class("Ship_Navy_Cutter", "Navy"), flagged_class("Ship_Pirate_Sloop", "Pirate")]);
+        let mut roster = crate::alliance::Roster::default();
+        roster.rows.push(crate::alliance::Row::new(Some("p0".into()), 6, Color::WHITE, crate::Side::Player));
+        roster.rows.push(crate::alliance::Row::new(None, 11, Color::WHITE, crate::Side::Enemy));
+        roster.rows.push(crate::alliance::Row::new(None, 14, Color::WHITE, crate::Side(2)));
+        roster.rows.push(crate::alliance::Row::new(None, 3, Color::WHITE, crate::Side(3)));
+        app.insert_resource(roster);
+        let player = app.world_mut().spawn((Ship::new(0, crate::Side::Player), MissionShip::default())).id();
+        let pirate_a = app.world_mut().spawn((Ship::new(1, crate::Side::Enemy), MissionShip::default())).id();
+        let pirate_b = app.world_mut().spawn((Ship::new(1, crate::Side(2)), MissionShip::default())).id();
+        let ally = app.world_mut().spawn((Ship::new(0, crate::Side(3)), MissionShip::default())).id();
+        app.update();
+        assert_eq!(spawned_cloth(&app, player), Some(load_flag(&app, "flag_navy06")), "the player's non-zero flag");
+        assert_eq!(spawned_cloth(&app, pirate_a), Some(load_flag(&app, "flag_pirate01")));
+        assert_eq!(spawned_cloth(&app, pirate_b), Some(load_flag(&app, "flag_pirate04")), "two computers of one faction keep different flags");
+        assert_eq!(spawned_cloth(&app, ally), Some(load_flag(&app, "flag_navy03")), "an ally keeps its own flag");
+        assert!(app.world().get::<MissionShip>(player).unwrap().flag.is_empty(), "lobby flags are not written to MissionShip.flag");
+    }
+
+    #[test]
+    fn spawn_falls_back_to_race_then_name_without_a_matching_roster_row() {
+        let mut app = spawn_world(vec![flagged_class("Ship_Raider", "Pirate"), flagged_class("Ship_Pirate_Sloop", ""), flagged_class("Ship_Navy_Cutter", "Navy")]);
+        let pirate = app.world_mut().spawn((Ship::new(0, crate::Side::Player), MissionShip::default())).id();
+        let named = app.world_mut().spawn((Ship::new(1, crate::Side::Enemy), MissionShip::default())).id();
+        app.update();
+        assert_eq!(spawned_cloth(&app, pirate), Some(load_flag(&app, "flag_pirate00")), "no Roster: race");
+        assert_eq!(spawned_cloth(&app, named), Some(load_flag(&app, "flag_pirate00")), "no Roster: name rule");
+
+        let mut roster = crate::alliance::Roster::default();
+        roster.rows.push(crate::alliance::Row::new(None, 6, Color::WHITE, crate::Side(9)));
+        app.insert_resource(roster);
+        let navy = app.world_mut().spawn((Ship::new(2, crate::Side::Player), MissionShip::default())).id();
+        app.update();
+        assert_eq!(spawned_cloth(&app, navy), Some(load_flag(&app, "flag_navy00")), "no row for this side: race");
+    }
+
+    /// Spawn with a lobby flag, then a capture copies that cloth, and a later mission texture still overrides.
+    #[test]
+    fn a_lobby_flag_is_copied_on_capture_and_a_mission_texture_still_overrides() {
+        use crate::boarding::Captured;
+
+        let mut app = spawn_world(vec![flagged_class("Ship_Navy_Cutter", "Navy"), flagged_class("Ship_Pirate_Sloop", "Pirate")]);
+        app.add_message::<Captured>().add_systems(Update, (retexture, recloth).chain());
+        let mut roster = crate::alliance::Roster::default();
+        roster.rows.push(crate::alliance::Row::new(Some("p0".into()), 3, Color::WHITE, crate::Side::Player));
+        roster.rows.push(crate::alliance::Row::new(None, 10, Color::WHITE, crate::Side::Enemy));
+        app.insert_resource(roster);
+        let boarder = app.world_mut().spawn((Ship::new(0, crate::Side::Player), MissionShip::default())).id();
+        let target = app.world_mut().spawn((Ship::new(1, crate::Side::Enemy), MissionShip::default())).id();
+        app.update();
+        assert_eq!(spawned_cloth(&app, boarder), Some(load_flag(&app, "flag_navy03")));
+        app.world_mut().write_message(Captured { by: "player0".into(), victim: "player1".into(), unit: target, boarder });
+        app.world_mut().get_mut::<Ship>(target).unwrap().side = crate::Side::Player;
+        app.update();
+        assert_eq!(spawned_cloth(&app, target), Some(load_flag(&app, "flag_navy03")), "capture copies the boarder's lobby flag");
+        app.world_mut().get_mut::<MissionShip>(target).unwrap().flag = "Flag_Navy02.tga".into();
+        app.update();
+        assert_eq!(spawned_cloth(&app, target), Some(load_flag(&app, "flag_navy02")), "a mission texture still overrides");
+        assert_eq!(app.world().get::<MissionShip>(boarder).unwrap().flag, "", "the boarder's rule-visible string stays empty");
     }
 
     #[test]
