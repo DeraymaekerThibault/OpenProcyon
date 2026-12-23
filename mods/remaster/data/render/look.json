@@ -308,7 +308,7 @@
       0.85
     ],
     "particles": 0.0,
-    "turn_differential": 0.5,
+    "turn_differential": 0.4,
     "default": [
       1.0,
       0.65,
