@@ -702,6 +702,15 @@ pub(super) fn new_slots(map: &MapDoc) -> Vec<Slot> {
     if let Some(h) = slots.first_mut() {
         h.kind = Kind::Human;
     }
+    if !open {
+        // Historical rows open on the flag with the row's own number among its type's ten, the same index `choose` gives a
+        // computer. On Ambush the pirate fleets each fly a flag different from the pirates' base flag (observed in the
+        // original); the exact number per row is inferred from that computer-row rule and not yet checked on the original.
+        // A player who takes a row keeps that flag until picking another. Open maps still open every row on flag 0.
+        for (row, s) in slots.iter_mut().enumerate() {
+            s.flag = (row % 10) as u8;
+        }
+    }
     if open {
         // Retail: you alone, every other slot Open until a pull-down turns it into a Computer. Free-for-all maps start you as Navy, Team 1.
         for s in slots.iter_mut().skip(1) {
@@ -1005,14 +1014,15 @@ impl Skirmish {
                     None if open => (s.weapons.clone(), s.crew.clone()),
                     None => (vec![], vec![]),
                 };
+                let race = if s.race == Race::Unchosen { crate::scenario::faction(&s.name).unwrap_or(Race::Unchosen) } else { s.race };
                 crate::Group {
                     player: s.player,
                     slot: u8::try_from(slot).ok(),
                     side,
                     human: s.kind == Kind::Human,
-                    race: if s.race == Race::Unchosen { crate::scenario::faction(&s.name).unwrap_or(Race::Unchosen) } else { s.race },
+                    race,
                     team: s.team,
-                    row: Some((matches!(s.kind, Kind::Human).then(|| s.name.clone()), flag_icon(s.race, s.flag))),
+                    row: Some((matches!(s.kind, Kind::Human).then(|| s.name.clone()), flag_icon(race, s.flag))),
                     ids,
                     ships,
                     weapons,
