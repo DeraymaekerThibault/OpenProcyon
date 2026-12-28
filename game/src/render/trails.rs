@@ -100,7 +100,7 @@ pub fn parse_wakes(v: &Value) -> Option<Wakes> {
 pub struct PlumeUniform {
     pub core: Vec4,
     pub edge: Vec4,
-    /// x: brightness, y: thrust (written only when it moves), z: the cone's current world length (noise and diamonds), w: seed
+    /// x: brightness, y: thrust (written only when it moves), z: the cone's world length at that thrust, without the flicker (noise and diamonds), w: seed
     pub params: Vec4,
 }
 
@@ -277,7 +277,7 @@ fn plumes(
                     u: PlumeUniform {
                         core: e.core.extend(0.0),
                         edge: edge.extend(if inner { 1.0 } else { 0.0 }),
-                        params: Vec4::new(e.brightness, 0.0, plume_scale(&plume_state, 0.0).z, seed + l),
+                        params: Vec4::new(e.brightness, 0.0, plume_length(&plume_state, 0.0), seed + l),
                     },
                     frame: default(),
                 },
@@ -292,12 +292,17 @@ fn plumes(
     }
 }
 
+/// The plume's world length at a thrust, without the flicker: the shader spaces its noise by it, and it only changes with the thrust.
+fn plume_length(p: &Plume, thrust: f32) -> f32 {
+    p.length * (PLUME_LENGTH_IDLE + PLUME_LENGTH_THRUST * thrust)
+}
+
 /// The plume's scale at a thrust: longer and a little wider the harder the engine pushes, its length flickering a little.
 fn plume_scale(p: &Plume, thrust: f32) -> Vec3 {
     let w = p.width * (PLUME_WIDTH_IDLE + PLUME_WIDTH_THRUST * thrust);
     let t = p.clock;
     let flicker = 1.0 + PLUME_FLICKER * ops::sin(23.0 * t + p.seed) * ops::sin(13.7 * t + 2.0 * p.seed);
-    Vec3::new(w, w, p.length * (PLUME_LENGTH_IDLE + PLUME_LENGTH_THRUST * thrust) * flicker)
+    Vec3::new(w, w, plume_length(p, thrust) * flicker)
 }
 
 fn plume_motion(
@@ -313,23 +318,13 @@ fn plume_motion(
         p.clock += dt;
         tf.scale = plume_scale(&p, p.thrust);
         vis.set_if_neq(if p.thrust < PLUME_HIDDEN_BELOW { Visibility::Hidden } else { Visibility::Inherited });
-        write_plume(&mut materials, &mat.0, &mut p, tf.scale.z);
-    }
-}
-
-/// Writes thrust and the cone's current world length when either has moved enough to matter to the shader.
-fn write_plume(materials: &mut Assets<PlumeMaterial>, handle: &Handle<PlumeMaterial>, p: &mut Plume, length: f32) {
-    let Some(current) = materials.get(handle) else { return };
-    let thrust_moved = (p.thrust - p.shown).abs() > THRUST_STEP;
-    let length_moved = (current.extension.u.params.z - length).abs() > 1e-4;
-    if (thrust_moved || length_moved)
-        && let Some(mut m) = materials.get_mut(handle)
-    {
-        if thrust_moved {
+        if (p.thrust - p.shown).abs() > THRUST_STEP
+            && let Some(mut m) = materials.get_mut(&mat.0)
+        {
             m.extension.u.params.y = p.thrust;
+            m.extension.u.params.z = plume_length(&p, p.thrust);
             p.shown = p.thrust;
         }
-        m.extension.u.params.z = length;
     }
 }
 
@@ -593,7 +588,7 @@ mod tests {
                 let z = app.world().resource::<Assets<PlumeMaterial>>().get(&mat.0).unwrap().extension.u.params.z;
                 let plume = app.world().get::<Plume>(child).unwrap();
                 let scale = app.world().get::<Transform>(child).unwrap().scale.z;
-                (z, plume_scale(plume, plume.thrust).z, scale)
+                (z, plume_length(plume, plume.thrust), scale)
             })
             .collect()
     }
@@ -614,11 +609,22 @@ mod tests {
         let moved = plume_lengths(&app, engine);
         for (z, want, scale) in &moved {
             assert!(*scale > 1e-3, "the cone has grown");
-            assert!((z - scale).abs() < 1e-4, "after plume_motion params.z {z} should be the cone's world length {scale}");
-            assert!((z - want).abs() < 1e-4, "params.z {z} should match plume_scale {want}");
+            assert!((z - want).abs() < 1e-4, "after plume_motion params.z {z} should be the cone's world length {want}");
         }
         assert!(moved[0].0 > created[0].0 && moved[1].0 > created[1].0, "both layers lengthen with thrust");
         assert!(moved[1].0 < moved[0].0, "the inner core stays the shorter cone");
+        // at a steady thrust the cone flickers on, but the material is left alone (a write uploads it again)
+        for _ in 0..40 {
+            app.update();
+        }
+        let moved = plume_lengths(&app, engine);
+        app.world_mut().resource_mut::<Messages<AssetEvent<PlumeMaterial>>>().clear();
+        app.update();
+        app.update();
+        let steady = plume_lengths(&app, engine);
+        assert!(steady.iter().zip(&moved).all(|(a, b)| a.0 == b.0 && a.2 != b.2), "the scale flickers, params.z does not");
+        let mut events = app.world_mut().resource_mut::<Messages<AssetEvent<PlumeMaterial>>>();
+        assert!(!events.drain().any(|e| matches!(e, AssetEvent::Modified { .. })), "no material is written at a steady thrust");
     }
 
     #[test]
