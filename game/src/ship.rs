@@ -1143,11 +1143,6 @@ pub fn reconcile_fleets(world: &mut World) {
         for e in pilots {
             world.get_mut::<TargetSlot>(e).unwrap().0 = None;
         }
-        if let Some(actor) = fleets.primary()
-            && world.get::<TargetSlot>(actor).and_then(TargetSlot::ordered).is_some_and(|(t, _)| !captain_target_valid(world, actor, t))
-        {
-            world.get_mut::<TargetSlot>(actor).unwrap().0 = None;
-        }
         let stale_focus = world.resource::<Orbit>().focus.is_some_and(|e| world.get_entity(e).is_err() || world.get::<Health>(e).is_some_and(|h| h.destroyed));
         if stale_focus {
             world.resource_mut::<Orbit>().focus = None;
@@ -1275,7 +1270,9 @@ pub fn aggressive(world: &mut World, e: Entity) {
 
 pub fn fleet_help(world: &mut World, owner: Side, attack: bool) {
     let Some(fleet) = world.resource::<Fleets>().groups.get(&owner).cloned() else { return };
-    let target = if fleet.members.first().copied() == world.resource::<Fleets>().primary() {
+    // A human's command ship passes on only a target its player ordered. `Commander`, not the local player's ship (`Fleets::primary`):
+    // every machine of a match must answer alike (lock-step).
+    let target = if fleet.members.first().is_some_and(|e| world.get::<Commander>(*e).is_some()) {
         fleet.members.first().and_then(|e| world.get::<TargetSlot>(*e)).and_then(TargetSlot::ordered).map(|o| o.0)
     } else {
         fleet.members.first().and_then(|e| world.get::<TargetSlot>(*e).and_then(TargetSlot::target))
