@@ -64,7 +64,8 @@
 //! - [`shown_ship_name`]: the name the menus show for a ship class; [`RETAIL_STRING_PREFIX`] / [`mod_string_id`]: string ids for a
 //!   mod's own texts that no retail id has.
 //! - [`swap_candidates`]: the guns the Arms screen offers in place of a stock gun.
-//! - [`skies`] / [`map_sky`] / [`scene_models`]: the skies and models a map can name, and the sky a map's `sky` draws.
+//! - [`skies`] / [`map_sky`] / [`scene_models`]: the skies and models a map can name, and the sky a map's `sky` draws;
+//!   [`scenery_models`]: the models that can become a new scenery type of their own name.
 //! - [`next_dock_label`] / [`dock_number`]: a new dock point's label and the number a label gives; [`game_rot`]: the inverse of
 //!   [`game_rotation`], a rotation as the nine numbers of `rot`.
 //! - [`ref_ids`]: the ids a field marked `x-ref` may name in a root, for a picker.
@@ -116,7 +117,7 @@ pub use check_mod::{CHECK_MOD_VERSION, check_mod, check_mod_in, unknown_key_find
 pub use classes::{ClassRole, class_geometry, class_kind, class_role};
 pub use collision::scenery_collision;
 pub use json::to_json_string;
-pub use lists::{dock_number, game_rot, map_sky, next_dock_label, ref_ids, scene_models, skies, swap_candidates};
+pub use lists::{dock_number, game_rot, map_sky, next_dock_label, ref_ids, scene_models, scenery_models, skies, swap_candidates};
 pub use rule_report::{RULE_REPORT_VERSION, RuleReport, RuleReportEntry, RuleReportOutcome};
 pub use sound::sound_duration;
 pub use templates::{Expansion, Parameter, Template, expand_template, templates};

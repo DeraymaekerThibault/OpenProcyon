@@ -41,8 +41,6 @@ const SHAKE_FALLOFF_DISTANCE: f32 = 150.0;
 const ABERRATION_JOLT_MAX: f32 = 2.0;
 /// Smoke from a flame source starts this fraction of the flame's height above its anchor. Engine choice, not the original's.
 const SMOKE_FLAME_LIFT: f32 = 0.8;
-/// Ether dust: modulus of the cheap per-mote hash (a prime, so motes do not line up). Engine choice, not the original's.
-const MOTE_HASH_MODULUS: u32 = 10007;
 /// Ether dust: radius of the fade-out around the lens, as a fraction of the box's half size. Engine choice, not the original's.
 const MOTE_NEAR_FRACTION: f32 = 0.08;
 // Tuning that is the engine's own, not read from the original. All PROVISIONAL.
@@ -659,7 +657,8 @@ fn motes(b: &mut QuadBatch, m: &Part, eye: Vec3, now: f32, cam: &GlobalTransform
     let span = 2.0 * half;
     let (right, up, back) = (cam.right().as_vec3(), cam.up().as_vec3(), cam.back().as_vec3());
     for i in 0..m.count {
-        let h = |k: u32| ((i.wrapping_mul(2654435761).wrapping_add(k.wrapping_mul(40503))) % MOTE_HASH_MODULUS) as f32 / MOTE_HASH_MODULUS as f32;
+        // one mix per channel. Adding the channel put x, y, z, size and phase on one diagonal.
+        let h = |k: u32| super::beams::hash(i, k);
         let home = Vec3::new(h(1), h(2), h(3)) * span;
         let drift = Vec3::new(h(4) - 0.5, (h(5) - 0.5) * 0.3, h(6) - 0.5) * 2.0 * now;
         let rel = (home + drift - eye).rem_euclid(Vec3::splat(span)) - Vec3::splat(half);
