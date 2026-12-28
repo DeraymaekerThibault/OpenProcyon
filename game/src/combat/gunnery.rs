@@ -426,9 +426,10 @@ pub(super) fn fire(
         .collect();
     // 'NIS Toggle NIS mode Gun Accuracy': scripted broadsides fly true.
     let nis_aim = campaign.as_deref().is_some_and(|m| m.script.nis_accuracy);
-    // Script visibility stays separate from observer-dependent detection.
-    let contacts: Vec<Contact> = others
-        .iter()
+    // Script visibility stays separate from observer-dependent detection. In spawn order: a captain without a target takes the first
+    // human command ship below, and the query's order differs between the machines of a match (each marks its own `PlayerShip`).
+    let contacts: Vec<Contact> = crate::scenario::in_spawn_order(&spawn_order, others.iter(), |o| o.0)
+        .into_iter()
         .map(|(entity, transform, ship, health, is_player, mission_ship, ..)| Contact {
             entity,
             party: Party::ship(ship, &lib),

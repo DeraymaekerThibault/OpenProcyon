@@ -2736,6 +2736,41 @@ fn run_for(app: &mut App, secs: f32) {
     }
 }
 
+/// A captain without a target fires at the first human command ship in reach: the same one on every machine of a match, whichever of
+/// them is the local player's (`PlayerShip`, a mark that differs between the machines and with it the order queries give ships in).
+#[test]
+fn a_captain_without_a_target_fires_at_the_same_command_ship_on_every_machine() {
+    use crate::commands::{Commander, Player, PlayerId, Players};
+    let first_shot = |local: u8| {
+        let (mut app, me, first) = cloak_fire_world(beam_gun(false), None, None);
+        let human = |side| Player { side, human: true };
+        let list = [(PlayerId(0), human(Side::Player)), (PlayerId(1), human(Side(2)))].into();
+        app.insert_resource(Players { list, local: PlayerId(local), ..default() });
+        let class = crate::fixed_tests::synthetic_class();
+        let second = app.world_mut().spawn((Transform::from_xyz(20.0, 0.0, -50.0), Ship { heading: 0.0, ..Ship::new(0, Side(2)) }, Health::new(&class), Fires::default())).id();
+        // Armed as the first is: two players' ships of one class differ in their marks only.
+        let assets = app.world().resource::<AssetServer>().clone();
+        app.world_mut().resource_scope(|w, lib: Mut<Library>| {
+            let states = spawn_guns(&mut w.commands(), &assets, &lib, second, 0);
+            w.entity_mut(second).insert(states);
+        });
+        app.world_mut().flush();
+        for (i, e) in [first, second, me].into_iter().enumerate() {
+            app.world_mut().entity_mut(e).insert(crate::scenario::SpawnIndex(i as u32));
+        }
+        for (i, e) in [first, second].into_iter().enumerate() {
+            app.world_mut().entity_mut(e).insert(Commander(PlayerId(i as u8)));
+        }
+        app.world_mut().flush();
+        assert!(app.world().get::<crate::PlayerShip>([first, second][usize::from(local)]).is_some());
+        app.world_mut().get_mut::<crate::ship::TargetSlot>(me).unwrap().0 = None;
+        run_for(&mut app, 0.5);
+        let shot = app.world().resource::<FiredAt>().0.iter().find(|f| f.0 == me).and_then(|f| f.1);
+        shot.map(|t| t == first)
+    };
+    assert_eq!([first_shot(0), first_shot(1)], [Some(true); 2]);
+}
+
 /// #953: a fully cloaked ship is a gun target only for a side in its list: a known viewer's gun picks it, an unknown viewer's does
 /// not. (A mine never homes on one whatever is known: that rule is the mines'.) Asset-free.
 #[test]
