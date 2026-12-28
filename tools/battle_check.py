@@ -591,7 +591,7 @@ def main():
         "--replay",
         action="store_true",
         help="play each scenario on the normal clock with `--script commands` recording a command log (PROCYON_COMMANDS), "
-        "replay the log (`--replay`; a lobby scenario from the log alone), and fail when the two reports differ (the battle's "
+        "replay the log (`--replay`; a lobby scenario from the log alone, a network one from the host's), and fail when the two reports differ (the battle's "
         "rules are not judged in this mode)",
     )
     args = ap.parse_args()
@@ -623,10 +623,10 @@ def main():
         start = time.monotonic()
         log = out / f"{name}.log"
         if "network" in expect:
-            if args.twice or args.replay:
+            if args.twice or (args.replay and "menus" in expect):
                 return (
                     True,
-                    f"skip {name:<16} (a network match; not with --twice or --replay)",
+                    f"skip {name:<16} (a network match; not with --twice, from the menus not with --replay)",
                 )
             if "menus" in expect:
                 report = "report" in expect
@@ -651,6 +651,11 @@ def main():
             passed, summary = match_outcome(
                 texts[:2], texts[2] if "leave" in expect else None
             )
+            if passed and args.replay:
+                # The host's recording alone: it has to hold the match's seed, which no argument gave (#1064).
+                passed, summary = replay(
+                    name, game_args, seconds, texts[0], out / f"{name}.host.log"
+                )
             line = f"{'ok  ' if passed else 'FAIL'} {name:<16} {time.monotonic() - start:3.0f}s {summary}"
             if not passed:
                 line += f"\n    rerun: python3 -m tools.battle_check {name}   (logs: {out / name}.host.log, .join.log)"
@@ -749,7 +754,8 @@ def main():
         # With a leaver, the host is not given a seed either: it picks a new one for the match, as from the menus, and sends it with
         # the Launch (#750), so that path is played too. The machines are compared with each other, so any seed will do; the host's
         # log names it ("launches the match (seed N)").
-        host = unseeded if leave else base
+        # So is a match that is replayed: its recording alone has to give the seed.
+        host = unseeded if leave or args.replay else base
         roles = [
             ("host", game_args, [*host, "--host", str(port), "--as-player", "0"]),
             (
@@ -769,11 +775,11 @@ def main():
         if relay:
             roles[0][2].extend(["--relay", relay])
 
-        def submit(pool, role, args, extra):
+        def submit(pool, role, role_args, extra):
             return pool.submit(
                 play,
                 name,
-                args,
+                role_args,
                 seconds // 3 if role == "leave" else seconds,
                 out / f"{name}.{role}.log",
                 extra,
@@ -784,6 +790,8 @@ def main():
                     "PROCYON_RNG_TRACE": str(out / f"{name}.{role}.rng.txt"),
                 }
                 if os.environ.get("BATTLE_CHECK_TRACE")
+                else {"PROCYON_COMMANDS": str(out / f"{name}.{role}.commands.jsonl")}
+                if args.replay
                 else {},
             )
 
@@ -797,12 +805,12 @@ def main():
             code = wait_for_code(host_log, hosting)
             if code is None:
                 return [hosting.result(), "the host's log names no relay game code"]
-            role, args, extra = roles[1]
+            role, role_args, extra = roles[1]
             extra = [
                 a for a in extra if not a.startswith("127.0.0.1:") and a != "--join"
             ]
             joining = submit(
-                pool, role, args, [*extra, "--join-code", code, "--relay", relay]
+                pool, role, role_args, [*extra, "--join-code", code, "--relay", relay]
             )
             return [hosting.result(), joining.result()]
 
