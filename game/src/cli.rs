@@ -20,13 +20,16 @@ const fn flag(name: &'static str, value: bool, scripted: bool, recorded: bool) -
     Flag { name, value, scripted, recorded }
 }
 /// The flags the game knows by kind. Flags that only need their text in `HELP` and are read where they are used are not listed.
-pub const FLAGS: [Flag; 34] = [
+pub const FLAGS: [Flag; 37] = [
     flag("--script", true, true, false),
     flag("--replay", true, false, false),
     flag("--as-player", true, false, false),
     flag("--lockstep", true, false, false),
     flag("--host", true, false, false),
     flag("--join", true, false, false),
+    flag("--join-code", true, false, false),
+    flag("--relay", true, false, false),
+    flag("--name", true, false, false),
     flag("--invite", true, false, false),
     flag("--find-games", false, true, false),
     flag("--speed", true, false, false),

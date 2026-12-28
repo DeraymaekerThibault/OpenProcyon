@@ -585,6 +585,27 @@ fn a_damaged_recording_cannot_ask_for_unbounded_frames() {
     assert!(Replay::read(text.as_bytes()).unwrap_err().contains("frames"));
 }
 
+/// #1064: the recorder starts with the run, a network match's seed comes with the host's Launch: the header has the battle's own.
+#[test]
+fn the_header_holds_the_seed_the_battle_plays_with() {
+    let path = std::env::temp_dir().join(format!("openprocyon-commands-seed-{}.jsonl", std::process::id()));
+    // How the machine reached the match is not the battle's, nor for a file meant for bug reports.
+    let args: Vec<String> = ["game", "--map", "m", "--relay", "host:1", "--join-code", "K7QXM", "--name", "Bob"].map(Into::into).into();
+    let mut app = battle();
+    let file = std::fs::File::create(&path).unwrap();
+    app.insert_resource(Recorder { out: std::io::BufWriter::new(file), pending: Some(args.clone()), frames: vec![], warned: false });
+    app.insert_resource(crate::combat::SimRng::new(1064));
+    loaded(&mut app);
+    frame(&mut app, 16);
+    drop(app);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let header: Header = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(header.seed, 1064);
+    assert_eq!(header.args, ["--map", "m"]);
+    assert_eq!(mismatch(&header, &args, header.seed, &header.mods), None);
+}
+
 #[test]
 fn frames_held_back_are_written_when_the_recorder_goes() {
     let path = std::env::temp_dir().join(format!("openprocyon-commands-drop-{}.jsonl", std::process::id()));

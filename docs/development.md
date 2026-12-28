@@ -51,7 +51,7 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    so two runs compare row by row. Every battle logs `battle seed N`; `--seed N` or `PROCYON_SEED=N` replays it (`combat::SimRng`,
    docs/re/tick.md).
    `PROCYON_COMMANDS=<file.jsonl>` records the player's orders (`commands.rs`, so far engine orders, target picks, move, plotted-course and cancel orders, the right-click menu's Stop, Hold, Cloak, Dock, Tow, Board and Grapple, a left-click dock, Backspace's dock and grapple cancels, the Fleet Commands formations, attack and cease fire, P, panic fire, indirect shots, a gun-bank click's single volley, a click on an enemy with auto fire off and auto fire on/off), and
-   `--replay <file.jsonl>` plays them back with the same scenario arguments, seed and mods (the game names any that differ), also
+   `--replay <file.jsonl>` plays them back with the same scenario arguments and mods (the game names any that differ) and, unless the run is given one, the recording's seed, also
    from a normal play session: the log keeps each frame's game-time advance and tick count, the replay feeds those to the clock, so
    frame-driven rules and ticks line up as recorded. JSON lines, format 2 (PROVISIONAL; format 1 still reads): a header (format,
    version, seed, scenario arguments, mod folders and, for a battle launched from the skirmish lobby, the lobby's whole setup:
@@ -65,7 +65,7 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    and the header leaves it out of the arguments). `--lobby` also takes a whole setup as JSON (a spec starting with `{`). Only the
    first battle of a run is recorded; a campaign mission started from the menus is marked `from_menu` and refused (neither the
    arguments nor a setup hold it). Arguments that take a path (`--mod <dir>`, ...) are left out of the header. `battle_check
-   --replay` (in `check.sh --full` for `red_rover` and the lobby scenarios `border_dispute_full` and `two_humans`) records a run of `--script
+   --replay` (in `check.sh --full` for `red_rover`, the lobby scenarios `border_dispute_full` and `two_humans`, and the network match `net_leave`, replayed from the host's log) records a run of `--script
    commands` and fails when its replay's battle report differs; a lobby scenario replays from the log alone. It plays the normal
    clock, a different battle every run, so it judges only the replay (and that the run did not crash or go insane), not the battle's
    rules: those are the default mode's. The `two_humans`
