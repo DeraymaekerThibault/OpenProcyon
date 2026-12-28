@@ -348,7 +348,7 @@ fn arc_seed(cloud: Entity, n: u32) -> u32 {
 }
 
 /// Not retail: adds interior arcs for each solar storm, into the same list the storm bolts use. Never writes `StormFlash`.
-fn arcs(look: Res<Look>, time: Res<Time<Real>>, clouds: Query<(Entity, &Cloud, &GlobalTransform)>, mut live: ResMut<Live>) {
+fn arcs(look: Res<Look>, time: Res<Time<Real>>, clouds: Query<(Entity, &Cloud)>, mut live: ResMut<Live>) {
     let Some(b) = &look.bolts else { return };
     let Some(arcs) = &b.arcs else { return };
     if arcs.rate <= 0.0 || arcs.max == 0 {
@@ -357,12 +357,11 @@ fn arcs(look: Res<Look>, time: Res<Time<Real>>, clouds: Query<(Entity, &Cloud, &
     let dt = time.delta_secs();
     live.pending.retain(|e, _| clouds.contains(*e));
     let mut alive = live.bolts.iter().filter(|bolt| bolt.cloud.is_some()).count();
-    for (e, cloud, tf) in &clouds {
+    for (e, cloud) in &clouds {
         if cloud.effect() != "SolarStorm" || cloud.radius() <= 1e-3 {
             continue;
         }
-        // Points are stored in the cloud's own frame (`tf`) and transformed when drawn, so a storm that moves keeps its arcs.
-        let _follows = tf.translation();
+        // Points are stored in the cloud's own frame and transformed when drawn, so a storm that moves keeps its arcs.
         let (mut due, mut n) = live.pending.get(&e).copied().unwrap_or((0.0, 0));
         due += arcs.rate * dt;
         while due >= 1.0 && alive < arcs.max {
