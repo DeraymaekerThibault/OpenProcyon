@@ -271,6 +271,16 @@ pub struct Skirmish {
     pub seat: Option<usize>,
 }
 
+/// See [`Skirmish::place`].
+pub(super) struct Place {
+    /// `ship_pick`, `fleet_pick`, `scroll`, `slot_scroll`.
+    picks: (usize, usize, usize, usize),
+    /// `ship_chosen`, `view_slot`, `arms_open`.
+    shown: (bool, bool, bool),
+    seat_names: Vec<String>,
+    seat: Option<usize>,
+}
+
 /// Victory points a fleet costs: its hulls, the weapon swaps per hull and the named crew (what the lobby shows as spent).
 pub fn fleet_points(lib: &Library, fleet: &[String], weapons: &[std::collections::BTreeMap<usize, String>], crew: &[[Vec<String>; 8]]) -> i64 {
     fleet
@@ -751,6 +761,20 @@ impl Skirmish {
         self.arms_open = false;
         self.seat_names.clear();
         self.seat = None;
+    }
+    /// Where this machine's player is in the lobby and fleet screens: what `opening_rows` resets and a lobby update must not.
+    pub(super) fn place(&self) -> Place {
+        Place {
+            picks: (self.ship_pick, self.fleet_pick, self.scroll, self.slot_scroll),
+            shown: (self.ship_chosen, self.view_slot, self.arms_open),
+            seat_names: self.seat_names.clone(),
+            seat: self.seat,
+        }
+    }
+    pub(super) fn put_place(&mut self, place: Place) {
+        (self.ship_pick, self.fleet_pick, self.scroll, self.slot_scroll) = place.picks;
+        (self.ship_chosen, self.view_slot, self.arms_open) = place.shown;
+        (self.seat_names, self.seat) = (place.seat_names, place.seat);
     }
     /// The hull the Ship Information panel and the preview show: the picked fleet slot after clicking it (or adding a ship), else the
     /// clicked type, else nothing. Retail: the fleet screen opens blank.

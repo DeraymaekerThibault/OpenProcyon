@@ -597,3 +597,58 @@ fn auto_assign_is_off_on_the_campaign_screen_only() {
     let campaign = campaign_screen_model(&CampaignPoints::default(), &lib, &fleet, &mut Choice::default());
     assert!(!campaign.fit.expect("one surviving ship").auto_assign, "a campaign map's screen has Auto Assign off");
 }
+
+/// A joined machine's Crew & Arms screens show and edit its own fleet. The first human row, which they took before, is the host's:
+/// the guest was shown the host's ships, and its edits went to a row the host's next lobby put back.
+#[test]
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn a_guest_in_a_network_lobby_outfits_its_own_fleet_not_the_hosts() {
+    use crate::menu::{Kind, Screen, Skirmish, Slot};
+    let (hull, guest_hull) = ("Ship_Navy_Frigate", "Ship_Procyon_Cruiser");
+    let lib =
+        Library { classes: vec![crate::data::Class::bare(hull), crate::data::Class::bare(guest_hull)], guns: default(), bullets: default(), names: default(), clips: default() };
+    let row = |player, fleet: &[&str]| {
+        let mut s = Slot {
+            player,
+            name: format!("p{player}"),
+            kind: Kind::Human,
+            race: crate::scenario::Race::Unchosen,
+            team: player as i32,
+            flag: 0,
+            fleet: vec![],
+            weapons: vec![],
+            names: vec![],
+            crew: vec![],
+        };
+        for ship in fleet {
+            s.push_ship(ship);
+            let ship = s.fleet.len() - 1;
+            s.crew_mut(ship)[1] = vec![format!("captain_{player}")];
+        }
+        s
+    };
+    let sk = Skirmish { slots: vec![row(0, &[hull; 5]), row(1, &[guest_hull])], seat: Some(1), arms_open: true, victory_limit: 1000, fleet_size: 10, ..default() };
+    let hosts = sk.slots[0].clone();
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
+        .insert_state(Screen::Fleet)
+        .insert_resource(sk)
+        .insert_resource(lib)
+        .init_resource::<ScreenModel>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<crate::menu::ScrollTo>()
+        .add_message::<bevy::input::mouse::MouseWheel>()
+        .add_systems(Update, skirmish_screen);
+    app.update();
+    let shown = |app: &App| app.world().resource::<ScreenModel>().fit.as_ref().expect("the fleet has a ship").fleet.clone();
+    assert_eq!(shown(&app), [1], "the guest's own ship, not the host's");
+
+    // Right-click on the captain's face sends them back to the roster.
+    app.world_mut().spawn((Action::PostFace(1, 0), Interaction::Hovered));
+    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Right);
+    app.update();
+    let sk = app.world().resource::<Skirmish>();
+    assert!(sk.slots[1].crew[0][1].is_empty(), "the edit lands on the guest's ship");
+    assert_eq!(sk.slots[0], hosts, "the host's fleet is untouched");
+}

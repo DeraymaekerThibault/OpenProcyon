@@ -170,9 +170,14 @@ impl SkirmishSetup {
         if !(FLEET_SIZE.min as usize..=FLEET_SIZE.max as usize).contains(&self.limit) {
             return Err(format!("lobby setup limit {}: {}-{}", self.limit, FLEET_SIZE.min, FLEET_SIZE.max));
         }
+        // The same map again (a network lobby's rows, sent anew on every player's edit): the player's place in the screens stays.
+        let place = (sk.selected == at && sk.slots.len() == self.slots.len()).then(|| sk.place());
         sk.historical = !sk.maps[at].2;
         sk.selected = at;
         sk.load_map();
+        if let Some(place) = place {
+            sk.put_place(place);
+        }
         sk.victory_limit = self.points;
         sk.fleet_size = self.limit;
         sk.draw = self.draw;
@@ -220,6 +225,11 @@ impl SkirmishSetup {
                 }
             }
         }
+        // The player's own fleet may be shorter now, or gone (the host changed its fleet type): nothing stays picked past its end.
+        let ships = sk.human().map_or(0, |h| h.fleet.len());
+        sk.fleet_pick = sk.fleet_pick.min(ships.saturating_sub(1));
+        sk.view_slot &= ships > 0;
+        sk.arms_open &= ships > 0;
         sk.map = None;
         Ok(())
     }
