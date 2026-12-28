@@ -534,7 +534,8 @@ fn skirmish_screen(
         crate::menu::auto_assign(&mut sk, &lib);
     }
     let points = sk.points_left(&lib);
-    let Some(slot) = sk.slots.iter_mut().find(|s| s.kind == crate::menu::Kind::Human) else { return };
+    // This machine's own row: in a network lobby the first human row is the host's.
+    let Some(slot) = sk.human_mut() else { return };
     session.choice.ship = session.choice.ship.min(slot.fleet.len().saturating_sub(1));
     let mut sk_slots = None;
     if let Some(action) = action {
@@ -548,7 +549,7 @@ fn skirmish_screen(
         session.origin = None;
     }
     let points = sk.points_left(&lib); // the budget after this frame's changes
-    let Some(slot) = sk.slots.iter().find(|s| s.kind == crate::menu::Kind::Human) else { return };
+    let Some(slot) = sk.human() else { return };
     let Session { choice, carry, sort, sort_open, .. } = &mut *session;
     let next = skirmish_screen_model(&sk, slot, &lib, choice, carry, *sort, *sort_open, points);
     sk.fleet_pick = choice.ship;
