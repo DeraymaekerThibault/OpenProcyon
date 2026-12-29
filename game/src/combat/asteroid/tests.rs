@@ -16,7 +16,13 @@ fn asteroid_tumble_obeys_group_ranges_without_drift() {
     let a = app.world_mut().spawn((a, Transform::from_xyz(20.0, 0.0, 0.0))).id();
     let b = app.world_mut().spawn((b, Transform::default())).id();
     for (entity, upper) in [(a, 0.9), (b, 0.75)] {
-        app.world_mut().write_message(AsteroidSetup { units: vec![entity], speed: [0.0, 0.0], tumble: [0.5, upper], path: vec![], closest: false, mode: PathMode::ToEnd });
+        app.world_mut().write_message(AsteroidSetup {
+            units: vec![entity],
+            draw: Some(BeltDraw { speed: [0.0, 0.0], tumble: [0.5, upper] }),
+            path: vec![],
+            closest: false,
+            mode: PathMode::ToEnd,
+        });
     }
     app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.1));
     app.update();
@@ -236,7 +242,13 @@ fn belt_setup_draws_speed_tumble_direction_axis_per_rock_in_group_order() {
     let a = app.world_mut().spawn((rock(100.0), Transform::default(), crate::scenario::SpawnIndex(1))).id();
     let b = app.world_mut().spawn((rock(100.0), Transform::from_xyz(5.0, 0.0, 0.0), crate::scenario::SpawnIndex(0))).id();
     let mut want = SimRng::new(1);
-    app.world_mut().write_message(AsteroidSetup { units: vec![a, b], speed: [2.0, 20.0], tumble: [0.5, 0.9], path: vec![], closest: false, mode: PathMode::ToEnd });
+    app.world_mut().write_message(AsteroidSetup {
+        units: vec![a, b],
+        draw: Some(BeltDraw { speed: [2.0, 20.0], tumble: [0.5, 0.9] }),
+        path: vec![],
+        closest: false,
+        mode: PathMode::ToEnd,
+    });
     app.update();
     // Rock b was created first, so it draws first.
     for e in [b, a] {
@@ -258,7 +270,13 @@ fn belt_setup_gives_each_rock_its_own_path_and_the_start_point() {
     let (at_a, at_b) = (Vec3::new(130.0, 2.0, 5.0), Vec3::new(10.0, 0.0, -5.0));
     let a = app.world_mut().spawn((rock(100.0), Transform::from_translation(at_a))).id();
     let b = app.world_mut().spawn((rock(100.0), Transform::from_translation(at_b))).id();
-    app.world_mut().write_message(AsteroidSetup { units: vec![a, b], speed: [0.0, 0.0], tumble: [0.0, 0.0], path: path.clone(), closest: true, mode: PathMode::Teleport });
+    app.world_mut().write_message(AsteroidSetup {
+        units: vec![a, b],
+        draw: Some(BeltDraw { speed: [0.0, 0.0], tumble: [0.0, 0.0] }),
+        path: path.clone(),
+        closest: true,
+        mode: PathMode::Teleport,
+    });
     app.update();
     for (e, at) in [(a, at_a), (b, at_b)] {
         let f = &app.world().get::<Asteroid>(e).unwrap().follow;
@@ -269,6 +287,22 @@ fn belt_setup_gives_each_rock_its_own_path_and_the_start_point() {
     // Each rock starts at the nearest point ahead of it toward the end: a (130 along) at point 2, b (10 along) at point 1.
     assert_eq!(app.world().get::<Asteroid>(a).unwrap().follow.next, 2);
     assert_eq!(app.world().get::<Asteroid>(b).unwrap().follow.next, 1);
+}
+
+/// #951: `Group to follow path` reaches rocks on their own path controller, with its follow mode, and draws nothing: the rocks keep
+/// their speed, tumble and velocity.
+#[test]
+fn follow_path_gives_rocks_the_path_alone() {
+    let mut app = belt_app();
+    let mut r = rock(100.0);
+    (r.speed, r.tumble, r.velocity) = (7.0, 0.3, Vec3::X * 7.0);
+    let e = app.world_mut().spawn((r, Transform::default())).id();
+    let path = vec![Vec3::ZERO, Vec3::X * 100.0];
+    app.world_mut().write_message(AsteroidSetup { units: vec![e], draw: None, path: path.clone(), closest: false, mode: PathMode::Loop });
+    app.update();
+    let r = app.world().get::<Asteroid>(e).unwrap();
+    assert_eq!((r.follow.path.as_slice(), r.follow.mode), (path.as_slice(), PathMode::Loop));
+    assert_eq!((r.speed, r.tumble, r.velocity), (7.0, 0.3, Vec3::X * 7.0));
 }
 
 #[test]
@@ -305,7 +339,13 @@ fn asteroid_setup_replaces_contact_drift_without_erasing_it_each_tick() {
     app.world_mut().get_mut::<crate::collision::Drift>(e).unwrap().0 = Vec3::X * 6.0;
     app.update();
     assert_eq!(app.world().get::<crate::collision::Drift>(e).unwrap().0, Vec3::X * 6.0);
-    app.world_mut().write_message(AsteroidSetup { units: vec![e], speed: [0.0, 0.0], tumble: [0.0, 0.0], path: vec![], closest: false, mode: PathMode::ToEnd });
+    app.world_mut().write_message(AsteroidSetup {
+        units: vec![e],
+        draw: Some(BeltDraw { speed: [0.0, 0.0], tumble: [0.0, 0.0] }),
+        path: vec![],
+        closest: false,
+        mode: PathMode::ToEnd,
+    });
     app.update();
     assert_eq!(app.world().get::<crate::collision::Drift>(e).unwrap().0, Vec3::ZERO);
 }

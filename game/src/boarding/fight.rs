@@ -139,14 +139,15 @@ pub(super) fn handle_messages(
     let me = local.single().ok();
     for m in msgs.read() {
         match *m {
-            BoardMsg::Board { boarder: b, target } => {
+            BoardMsg::Board { boarder: b, target } | BoardMsg::Engage { boarder: b, target } => {
                 if !boarders.can_board(b, target) {
                     continue;
                 }
                 let (Ok((_, bt)), Ok((_, tt))) = (boarders.bodies.get(b), boarders.bodies.get(target)) else { continue };
                 let tick = interval(&bt.strength, &tt.strength, rng.f());
                 info!("boarding: {b} boards {target} (attack {} against defend {}, a casualty every {tick:.2}s)", bt.strength.attack, tt.strength.defend);
-                commands.entity(b).insert(Boarding { target, interval: tick, since: 0.0, live: false, fx: vec![] });
+                let ordered = matches!(*m, BoardMsg::Board { .. });
+                commands.entity(b).insert(Boarding { target, ordered, interval: tick, since: 0.0, live: false, fx: vec![] });
             }
             BoardMsg::Unboard { boarder: b } => {
                 if let Some((_, f)) = boarders.fighters.iter().find(|(e, _)| *e == b) {
@@ -292,7 +293,7 @@ pub(super) fn settled(
     mut voice: Local<crate::combat::Rng>,
     mut sfx: MessageWriter<Sfx>,
     mut captured: MessageWriter<Captured>,
-    mut things: Query<(Option<&mut Ship>, Option<&mut MissionShip>, Option<&mut MissionBase>, &mut Boardable)>,
+    mut things: Query<(Option<&mut Ship>, Option<(&mut MissionShip, &mut crate::helm::Order)>, Option<&mut MissionBase>, &mut Boardable)>,
     (members, spawn_order, players, table): (
         Query<&crate::ship::FleetMember>,
         Query<&crate::scenario::SpawnIndex>,
@@ -319,22 +320,24 @@ pub(super) fn settled(
                 let (by, victim) = (name(by_side), name(victim_side));
                 info!("boarding: {} captured {}", by, victim);
                 captured.write(Captured { by: by.clone(), victim: victim.to_string(), unit: s.target, boarder: s.boarder });
-                if let Some(mut m) = tms {
+                // A ship that joins the captor's fleet gets a new `FleetPilot` (below): its move order ends with the old one.
+                let joins = members.contains(s.boarder) && is_ship;
+                if let Some((mut m, mut o)) = tms {
                     m.ordered = None;
-                    m.attack.clear();
+                    o.end_if(|o| matches!(o, crate::helm::Order::Attack { .. }) || (joins && matches!(o, crate::helm::Order::Move(_))));
                 }
                 // The captor's owner becomes the target's, in its one place: a base fights for it at once, guns included, and shows its
                 // flag; a ship joins its fleet (below) and flies its flag (`flag::recloth`, the banner `panels::sync_banner_colour`).
                 if let (Some(mut b), Some(side)) = (tbase, by_side) {
                     b.side = side;
                 }
-                if members.contains(s.boarder) && is_ship {
+                if joins {
                     // Behind the fleet's own ships in roster order, captured ships among themselves in creation order.
                     let member = crate::ship::FleetMember((1 << 32) + crate::scenario::SpawnIndex::of(&spawn_order, s.target).0 as usize);
                     commands.entity(s.target).insert((member, crate::ship::FleetPilot::default()));
                 }
                 if let Some(mut sh) = tship {
-                    sh.halt();
+                    crate::helm::halt(&mut sh);
                     if let Some(side) = by_side.filter(|_| bship.is_some()) {
                         sh.side = side;
                     }

@@ -1,7 +1,7 @@
 """Boarding data: assets/data/boarding.json = {entity: {points: [[x, y, z]], crew: [8 counts]}}.
 `points` are the MSB nodes of kind 'BoardingEffectPoint' (object-local game frame) of every Ship_/Base_/Island_ that has them: where the
-boarding fight effect plays and, for bases, what the boarder must be near. A base's or island's point is the node's own position moved
-with its mesh layer (`with_layer_offset`, the dock rule); a ship's comes from `hardpoints`. `crew` (ships only) are the WOT 'Max number of ...' crew counts
+boarding fight effect plays and, for bases, what the boarder must be near. Each point is the node's place in the model frame
+(`mdb_to_glb.scene_poses`, under its parents); a ship's frame includes its scene root's offset (`hardpoints`), as its model does. `crew` (ships only) are the WOT 'Max number of ...' crew counts
 in the original's role order Gunners, Captains, First Mates, Navigators, Engineers, Riggers, Fighters, Lookouts (docs/re/boarding.md).
 usage: python -m tools.export_boarding <game_root> <assets_dir>"""
 
@@ -10,7 +10,7 @@ from pathlib import Path
 from tools import cli, importlog
 from tools.export_combat import flat, load, placed_objects, scene_name
 from tools.jsonio import write
-from tools.mdb_to_glb import hardpoints, layer_offsets, with_layer_offset
+from tools.mdb_to_glb import hardpoints, place, scene_poses
 from tools.msb import parse_scene_file
 
 ROLES = (
@@ -27,13 +27,9 @@ ROLES = (
 
 def scenery_points(root, scene):
     """Boarding points of a base or island, in the frame its placed meshes and docks share."""
-    msb = {n.id: n for n in parse_scene_file(root, scene)}
-    offsets = layer_offsets(root, scene)
-    return [
-        with_layer_offset(offsets, msb, n)
-        for n in msb.values()
-        if n.kind == "BoardingEffectPoint"
-    ]
+    nodes = parse_scene_file(root, scene)
+    poses = scene_poses(nodes)
+    return [place(poses, n) for n in nodes if n.kind == "BoardingEffectPoint"]
 
 
 def export(root, out):
@@ -49,7 +45,9 @@ def export(root, out):
                     if name.startswith(("Base_", "Island_"))
                     else [
                         p
-                        for n, p in hardpoints(root, scene)
+                        for n, p in hardpoints(
+                            root, scene, with_root=name.startswith("Ship_")
+                        )
                         if n.kind == "BoardingEffectPoint"
                     ]
                 )

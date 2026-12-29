@@ -46,7 +46,7 @@ fn drift_is_uniform_in_the_exe_ranges_and_deterministic() {
         assert_eq!((o, t), drift(&mut b));
     }
     assert_eq!([class_for("Navy"), class_for("Procyon"), class_for("Weird")], ["Ship_Navy_Lifeboat", "Ship_Procyon_Lifeboat", "Ship_Civilian_Lifeboat"]);
-    assert!(surface_distance((Vec3::ZERO, 2.0), (Vec3::X * 3.0, 1.0)) <= 0.0 && surface_distance((Vec3::ZERO, 2.0), (Vec3::X * 3.1, 1.0)) > 0.0);
+    assert!(crate::geom::surface_distance((Vec3::ZERO, 2.0), (Vec3::X * 3.0, 1.0)) <= 0.0 && crate::geom::surface_distance((Vec3::ZERO, 2.0), (Vec3::X * 3.1, 1.0)) > 0.0);
 }
 
 #[test]

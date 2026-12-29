@@ -9,6 +9,7 @@
 //! current objective point obeys `Set Current Objective Point Visible On Starmap`. Open/close play `HUD_Map_Open/Close`, a
 //! `HUD_Map_BackgroundLoop` runs while open and `HUD_Map_MouseOver` plays when the cursor enters the radar.
 //! This module owns opening/closing, the sounds and what the map shows (`StarmapContents`); the HUD layout's `screens.map` draws it (`layout/map.rs`; the retail map is in `content/data/hud/retail.json`).
+//! A line that starts at the floating talking head at the top left (speech `head` 0) closes the map (#913).
 //! PROVISIONAL: the window layout (centred square, flipped quadrants of the world-line corner texture), close controls
 //! (click, Esc, M), label colour and icon orientation sign are unknown; the original's pause-when-open gate is a tutorial rule
 //! (`Pause when starmap opens`) the remake does not model, so the battle keeps running behind the map.
@@ -90,6 +91,14 @@ pub fn block_world(open: Query<(), With<Starmap>>, mut ui: ResMut<UiClick>) {
     ui.0 |= !open.is_empty();
 }
 
+/// Whether a line starts at the floating talking head at the top left this frame (`line`: its text, kept in `last`); one that
+/// starts closes the map.
+fn top_line_starts(line: Option<String>, last: &mut Option<String>) -> bool {
+    let starts = line.is_some() && line != *last;
+    *last = line;
+    starts
+}
+
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn toggle(
     mut commands: Commands,
@@ -105,6 +114,7 @@ fn toggle(
     mut sfx: MessageWriter<Sfx>,
     mut auto: Local<Option<bool>>,
     mut chat: ResMut<crate::panels::ChatLog>,
+    (screen, mut top): (Option<Res<crate::rules::MissionScreen>>, Local<Option<String>>),
 ) {
     let hovered = radar.iter().any(crate::pointer::over);
     if hovered && !*over {
@@ -115,8 +125,9 @@ fn toggle(
     let first = auto.is_none_or(|a| !a) && crate::cli::has("--starmap");
     *auto = Some(true);
     let click = mouse.just_pressed(MouseButton::Left);
+    let new_top_line = top_line_starts(screen.and_then(|s| s.top.clone()), &mut top);
     if let Ok(root) = open.single() {
-        if click || keys.just_pressed(KeyCode::Escape) || binds.just_pressed(&keys, crate::bindings::Act::StarMap) {
+        if click || keys.just_pressed(KeyCode::Escape) || binds.just_pressed(&keys, crate::bindings::Act::StarMap) || new_top_line {
             keys.clear_just_pressed(KeyCode::Escape); // this Esc closed the map; it must not also open the in-game menu
             commands.entity(root).despawn();
             sfx.write(Sfx::ui("HUD_Map_Close"));
@@ -205,6 +216,17 @@ fn describe(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_line_starting_at_the_top_left_head_closes_the_map_once() {
+        let mut last = None;
+        assert!(!super::top_line_starts(None, &mut last), "nobody speaks");
+        assert!(super::top_line_starts(Some("Ahoy".into()), &mut last), "a line starts");
+        assert!(!super::top_line_starts(Some("Ahoy".into()), &mut last), "the same line goes on: the player may reopen the map");
+        assert!(super::top_line_starts(Some("Avast".into()), &mut last), "the next line");
+        assert!(!super::top_line_starts(None, &mut last));
+        assert!(super::top_line_starts(Some("Avast".into()), &mut last), "the same text spoken again");
+    }
+
     #[test]
     fn parts_fade_in_over_their_share_of_the_one_second_open() {
         let map = super::Starmap { opened: 10.0, half: 1.0, backdrop: None };

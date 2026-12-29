@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use serde_json::Value;
 use std::collections::HashMap;
 fn unit(name: &str, owner: &str, pos: Vec3) -> Unit {
-    Unit { name: name.into(), owner: owner.into(), primary: name == "RLS Comet", ..Unit::new(Entity::PLACEHOLDER, -1, pos) }
+    Unit { name: name.into(), owner: owner.into(), primary: name == "RLS Comet", speed: Some(0.0), ..Unit::new(Entity::PLACEHOLDER, -1, pos) }
 }
 fn script() -> Script {
     let m = crate::rules::BattleScript::load_id("mission01");
@@ -166,8 +166,8 @@ fn human_captain_actions_hand_over_the_primary_ship() {
         candidate.e = Entity::from_raw_u32(30).unwrap();
         let mut out = vec![];
         s.act(action, &[candidate.clone()], &mut out, rule);
-        assert!(matches!(&out[0], Fx::Captain(ids, true) if ids == &[candidate.e]), "{rule}");
-        assert!(matches!(&out[1], Fx::Primary(ids) if ids == &[candidate.e]), "{rule}");
+        // Captain_Human alone hands the ship over (the apply step promotes it, `Fx::Captain`).
+        assert!(matches!(&out[..], [Fx::Captain(ids, true)] if ids == &[candidate.e]), "{rule}");
         let mut ai_action = action.clone();
         ai_action["AI Stance"] = serde_json::json!("Captain_AI");
         out.clear();
@@ -315,9 +315,9 @@ fn convoy_raid_scores_team_points_once_per_event() {
     // convoy 1: SS Labrador 127 .. SS Nova Scotia 130
     let mut w: Vec<Unit> = (127..=130).map(|id| ship(&mut world, id, "convoy ship")).collect();
     s.tag(&mut w);
-    let pts = |s: &Script, t: &str| s.team_points.get(t).copied().unwrap_or(0);
+    let pts = |s: &Script, t: &str| s.team_score(t);
     s.step(&w, 0.1, false);
-    assert_eq!((pts(&s, navy), pts(&s, pirates)), (0, 0));
+    assert_eq!((pts(&s, navy), pts(&s, pirates)), (0.0, 0.0));
     // two convoy ships reach safety: +100 each, one per rule firing, never again for the same ship
     for u in &mut w[..2] {
         u.pos = Vec3::new(safety.x, 0.0, -safety.y);
@@ -325,7 +325,7 @@ fn convoy_raid_scores_team_points_once_per_event() {
     for _ in 0..4 {
         s.step(&w, 0.1, false);
     }
-    assert_eq!(pts(&s, navy), 200);
+    assert_eq!(pts(&s, navy), 200.0);
     // a pirate sinks one (+50 to the pirates); the Navy sinking another is a screw-up (+70 to the pirates)
     w[2].alive = false;
     s.record_destroyed("pirate1", w[2].e);
@@ -334,7 +334,7 @@ fn convoy_raid_scores_team_points_once_per_event() {
     for _ in 0..3 {
         s.step(&w, 0.1, false);
     }
-    assert_eq!((pts(&s, navy), pts(&s, pirates)), (200, 120));
+    assert_eq!((pts(&s, navy), pts(&s, pirates)), (200.0, 120.0));
     assert!(s.cond(&serde_json::json!({"Type": "Team has X points", "Team Name": pirates, "Points": 120}), &w, false));
     assert!(!s.cond(&serde_json::json!({"Type": "Team has X points", "Team Name": pirates, "Points": 400}), &w, false));
 }
@@ -470,7 +470,7 @@ fn whales_receive_paths_visibility_and_reprimand_after_attack() {
     sc.init_done = true;
     sc.flags.insert("All Ships @ Nebula".into(), true);
     let (effects, _) = sc.step(&units, 0.1, false);
-    assert!(effects.iter().any(|f| matches!(f, Fx::Path { units: u, path, looping: true, .. } if u.contains(&units[1].e) && path == "Space Whale Path")));
+    assert!(effects.iter().any(|f| matches!(f, Fx::Path { units: u, path, mode: crate::combat::PathMode::Loop, .. } if u.contains(&units[1].e) && path == "Space Whale Path")));
     assert!(effects.iter().any(|f| matches!(f, Fx::Velocity(u, v) if u.contains(&units[1].e) && *v == 12.0)));
     assert!(effects.iter().any(|f| matches!(f, Fx::Visible(u, true) if u.contains(&units[1].e))));
     assert!(sc.hostile(PLAYER, "Whales"));
@@ -718,8 +718,11 @@ fn destroyed_exit_and_stopped_timer_rules() {
     let mut dead = unit("Ravage", "Pirates", Vec3::ZERO);
     dead.alive = false;
     let c = serde_json::json!({"Type": "Group Destroyed", "Group Name": "Pirates"});
-    assert!(s.cond(&c, &[dead], false));
-    assert!(!s.cond(&c, &[unit("Ravage", "Pirates", Vec3::ZERO)], false));
+    assert!(!s.cond(&c, &[unit("Ravage", "Pirates", Vec3::ZERO)], false), "the first evaluation latches");
+    assert!(!s.cond(&c, &[dead.clone()], false), "a sinking ship is still in its group");
+    dead.removed = true;
+    assert!(s.cond(&c, &[dead.clone()], false), "removed: the group is empty");
+    assert!(!s.cond(&c, &[dead], false), "once");
     let mut out = vec![];
     s.act(&serde_json::json!({"Type": "Start Timer", "Timer Name": "T"}), &[], &mut out, "t");
     s.act(&serde_json::json!({"Type": "Stop Timer", "Timer Name": "T"}), &[], &mut out, "t");
@@ -741,8 +744,9 @@ fn volumes_timers_and_speech_conditions() {
         .expect("a point inside the volume");
     let w = vec![unit("RLS Comet", PLAYER, inner)];
     let c = serde_json::json!({"Type": "Enter Volume", "Group Name": "Player0 Group,HUMAN CONTROLLED COMMAND SHIP", "Volume Name": "Meet @ Clarke"});
-    assert!(s.cond(&c, &w, false));
+    assert!(!s.cond(&c, &w, false), "inside at the first evaluation is no entry");
     assert!(!s.cond(&c, &[unit("RLS Comet", PLAYER, Vec3::splat(9999.0))], false));
+    assert!(s.cond(&c, &w, false), "back inside");
     let t = serde_json::json!({"Type": "Timer Condition", "Timer Name": "T", "Equivalence": "Greater Than", "Time in seconds": 2});
     assert!(!s.cond(&t, &w, false));
     s.timers.insert("T".into(), 3.0);
@@ -893,9 +897,6 @@ fn polygons_skip_malformed_vertices_and_unknown_volumes_contain_nothing() {
     assert!(Region::from_json(&Value::Null).centroid().is_none());
     let sc = bare_script(serde_json::json!({"Zone": [[0, 0], [10, 0], [10, 10], [0, 10], [null, 3]]}), Value::Null);
     assert!(sc.volume("No Such Volume").is_empty());
-    assert!(leash(&sc, "No Such Volume", None, Vec3::new(1e6, 0.0, 0.0)).is_none());
-    assert!(leash(&sc, "Zone", None, Vec3::new(5.0, 2.0, -5.0)).is_none(), "inside its zone");
-    assert_eq!(leash(&sc, "Zone", None, Vec3::new(50.0, 2.0, -5.0)), Some(Vec3::new(5.0, 2.0, -5.0)), "outside: back to the centre");
 }
 #[test]
 #[ignore = "needs imported assets"]
@@ -1107,10 +1108,12 @@ fn a_team_member_in_the_volume_fires_for_that_team_only() {
     let outside = [unit("a", "pirate", Vec3::new(500.0, 0.0, 500.0)), unit("b", "procyon", Vec3::ZERO)];
     assert!(!sc.cond(&cond, &outside, false), "only a Procyon ship is inside");
     let inside = [unit("a", "pirate", Vec3::ZERO)];
-    assert!(sc.cond(&cond, &inside, false));
+    assert!(sc.cond(&cond, &inside, false), "the pass a pirate ship comes in");
     let mut dead = unit("a", "pirate", Vec3::ZERO);
     dead.alive = false;
-    assert!(!sc.cond(&cond, &[dead], false), "a sunk ship does not count");
+    assert!(!sc.cond(&cond, &[dead.clone()], false), "an edge: still inside (a sinking ship is still in the world) is no entry");
+    assert!(!sc.cond(&cond, &[], false));
+    assert!(sc.cond(&cond, &[dead], false), "no alive or visibility test");
 }
 
 /// Skirmish star map: a team's objective is its point's position and its task's text; 'NO OBJECTIVE POINT' has no position.
@@ -1123,6 +1126,7 @@ fn team_objectives_resolve_to_a_point_and_a_task_text() {
     });
     let mut sc = Script::new(&data, Value::Null);
     sc.set_teams(vec![("NAVY".into(), vec!["navy".into()]), ("PIRATES".into(), vec!["pirate".into()])]);
+    sc.set_humans(vec!["navy".into(), "pirate".into()]);
     let mut out = vec![];
     let w: Vec<Unit> = vec![];
     for (team, point, task) in [("NAVY", "navy target", "navy obj"), ("PIRATES", "NO OBJECTIVE POINT", "pirate obj")] {

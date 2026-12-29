@@ -92,7 +92,7 @@ pub fn scale_of(image: Option<(u32, u32)>, meta: &Meta) -> f32 {
 }
 
 /// Width and height of a PNG from its header, without decoding it.
-fn png_size(path: &Path) -> Option<(u32, u32)> {
+pub(crate) fn png_size(path: &Path) -> Option<(u32, u32)> {
     use std::io::Read;
     let mut head = [0u8; 24];
     std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;

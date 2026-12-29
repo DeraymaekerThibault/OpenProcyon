@@ -52,12 +52,13 @@ explicitly listed below; unsupported ones are logged once (`unsupported ...`) an
   that kind; the core is left out). Greater/Less Than are strict, Equal To is exact. The condition turns true as soon as every ship or
   base counted so far passes, so in practice it follows the first one; other members (rocks, animals) are not counted, and a ship or
   base with no section of the kind never passes. Every shipped use is `vitalToMission` Equal To 1 on a base: all its mission sections destroyed.
-- **Conditions** (all of a rule's conditions must hold): flags, named timers (`Start Timer` resets to 0 and runs, also when already running; timers count game time, so they hold while paused; a stopped or never-started timer makes every comparison false; Greater/Less Than are strict and Equal To holds once the elapsed time has reached the number; `Reset Timer` changes nothing in the original),
-  speech played / not yet played, Is Group In Volume / Enter Volume (polygon test), Is Group A attacking Group B, hit counts (by anyone or by a
-  player), group member counts, damage fraction, mission-essential ships, unit flag texture (original group membership), group distance, docked.
+- **Conditions** (all of a rule's conditions must hold, tested in order up to the first false one): flags, named timers (`Start Timer` resets to 0 and runs, also when already running; timers count game time, so they hold while paused; a stopped or never-started timer makes every comparison false; Greater/Less Than are strict and Equal To holds once the elapsed time has reached the number; `Reset Timer` changes nothing in the original),
+  speech played / not yet played, Is Group In Volume / Enter / Exit Volume (polygon test, "Rule conditions" below), Is Group A attacking Group B,
+  hit counts (by anyone or by a player), group member counts, damage fraction, mission-essential ships, unit flag texture (original group
+  membership), group distance, docked.
 - **Actions**: paths (with Find Closest Point, per-ship 35-unit lateral offsets as a stand-in for formations), max throttle (`Ship.cap`), AI stance,
-  owner changes, visibility (hidden ships cannot be targeted or hit), vulnerability (`Invulnerable Percent` is a hull floor: full damage, but hits and fires leave the core and every section at least that share of their hit points, so sails, helm and guns survive;
-  1.0 blocks all damage and fires. PROVISIONAL, inferred from the values the campaign uses, e.g. mission 4's towed RLS Bachanalia at 0.1
+  owner changes, visibility (hidden ships cannot be targeted or hit), vulnerability (`Invulnerable Percent` is a hull floor: a hit (a shell, a ram or a fire's burn) that would take the core or a section below that share of its hit points is dropped whole, so no section reaches 0 and sails, helm and guns survive; a fire whose burn is dropped burns on and doubles, and lands whole once the floor is lifted, or lowered far enough for the burn to fit above it (#982, read, not yet checked in play);
+  1.0 blocks all damage and new fires (one already burning burns on). PROVISIONAL, inferred from the values the campaign uses, e.g. mission 4's towed RLS Bachanalia at 0.1
   after an 80% damage action, the player at 0.1 through scripted chases and 0.45 through mission 3's storm),
   flag texture and banner tint, attack orders, Clear all AI commands, Damage by percent, hold position/fire, reset hit counts, alliances (a
   hostility set between players; default: only the pirate schooner is hostile), towing (Providence trails Warrior) / Break Tow (either group may be the tower: missions 4 and 11 name the towed ship first), objective points and
@@ -77,8 +78,71 @@ Rule list (unchecked against play): conditions run in file order and the first f
 need not be unique**: the executable carries the texts "Rule Run 10 Times in a Row" and "Duplicate Rule Name not Allowed", but nothing reads them; a rule's run counter (up on a firing pass,
 down to a floor of 0 otherwise) is never compared, and the loader appends rules without looking at names. The remake does the same (test `repeating_rules_have_no_run_limit_and_rule_names_need_not_be_unique`).
 
-PROVISIONAL in the interpreter: condition combination (AND only; no OR seen in this mission), Enter Volume is level-triggered for run-once rules
-(edge only for repeating ones), 'attacking' = attack order or fired at the group in the last 6 s, damage fraction = max(core loss, mean section loss),
+### Rule conditions (#960)
+
+- **Rule order**: a rule's conditions are tested in file order and stop at the first false one; a condition after it is not evaluated that
+  pass. A condition's first evaluation is the first pass the rule actually reaches it, not the start of the mission. PROVISIONAL: the
+  conditions that collect state as they are evaluated ('All Units from Group have entered trigger volume Once', 'Unit from Group enters
+  trigger volume ( Once per Unit )', the mission 9 mortar test) therefore collect only on the passes they are reached; whether the
+  original collects them elsewhere is not read.
+- **Group membership**: a destroyed ship stays in its groups through its break-up; it leaves every group when the world removes it (the
+  break-up starts 0.14 s after the kill, lasts the ship's explosion animation, then the removal is carried out at the start of the next
+  tick). Ships removed other ways (leaving the map, a scripted removal) and ships taken out of a group (capture, transfer) leave it too.
+  The remake removes a sunk ship the same way; its explosion length is its own break-apart clip, and a ship or island without one
+  goes on the first tick after the 0.14 s step (#964; docs/re/effects.md "Ship sinking and final destruction").
+- **Volume conditions**: Enter Volume, Exit Volume and Team Member Enters Volume each keep a latch per condition instance. The first
+  evaluation only copies the current inside/outside answer into it (no result, so a group already inside never fires Enter). After that
+  Enter is true on the pass the answer turns from outside to inside, Exit on the pass it turns from inside to outside, and the latch follows
+  the answer every pass. Inside = a ship of the group has its x, y position in the volume polygon (z ignored); non-ship members are dropped;
+  hidden and sinking ships count. Team Member Enters Volume uses the same edge over every ship of every player of the team, with no
+  visibility or alive test. An unknown volume reads as outside (Enter logs an error). Is Group In Volume is level-true: at least one member
+  inside, or with Entire Group TRUE every member inside (an emptied group counts as all inside); it counts every member, ships or not
+  (PROVISIONAL: the issue does not say that non-ships are dropped here).
+- **Player has hit Group/Unit at least X times**: true when one ship member alone has at least X hits by the player (not summed; X of 0
+  or less holds for any ship member); an unknown player or an empty group is false. PROVISIONAL: a hit is counted once per damaging hit
+  event (a shell or a blast; the remake's rams, fires and lightning record none), not confirmed against the original's unit. The remake
+  also keeps non-ship members (dragons, which are animals here) for this test and for Group Under Attack (PROVISIONAL), since mission 7
+  scores hits on dragons.
+- **Player World Object Kill Count**: the player's kill total for one object type (the battle statistics' kills by kind) compared with X
+  (Greater Than / Less Than / Equal To; any other operator, an unknown player or object type is false). No shipped mission uses it, so
+  its field names and type spellings are this engine's (PROVISIONAL).
+- **Group Destroyed**: the first evaluation latches whether the group has any member; while latched it is true on the pass the group
+  becomes empty and unlatches, so it fires once ever, and never for a group empty at its first evaluation. It reads only the member list,
+  never ship health, so it fires about 0.14 s + the explosion + one tick after the last member's kill.
+- **Group Under Attack**: true when a ship member has at least one damaging hit recorded (any attacker, any kind) and its last gunfire hit
+  (a bullet or shell impact; not a ram, fire, mortar blast or lightning) is under 2.5 s old on the game clock. That clock starts at the
+  ship's creation, so a ship hit only by other kinds counts as attacked during its first 2.5 s.
+- **Group/Unit has X damage**: per ship, damage = 1 - current/maximum, both the sum of its damage sections' hit points plus its core hit
+  points, each total truncated to a whole number. Greater Than / Less Than strict, Equal To exact, any other operator fails. The answer turns
+  true once every ship tested so far passed (ships in group order, non-ships skipped), so it is the first ship's result; an empty group is
+  false. The remake's group order is the map's listed ids of a named group, then world object id (PROVISIONAL for an owner's fleet).
+
+### Rule actions (#960)
+
+- **Set Current Objective Point On Ship**: if the group has a ship, a new objective point is appended at the group's first ship's
+  x, y, z at that moment, under one fixed name, and the current objective becomes the FIRST point of that name. It is a snapshot: the
+  marker does not follow the ship, and a second run keeps pointing at the first run's position (the new points pile up unused). It does
+  not touch the star-map visibility. Mission 9's "Dark Matter Ignited" is the only shipped use. The remake's fixed name is its own
+  (`SHIP_POINT`); the first ship is the group's first listed id (as the damage test).
+- **Team points**: each player has a score, read only by the rules (no end screen or display shows it). Grant Team X Points adds
+  points / (number of players of the team) to each of the team's players (not rounded); Team has X points is true when the sum of its
+  players' scores is at least X. Team With Most Points Wins walks all players with the best score so far starting at 0: a higher score
+  restarts the entry list with that player's team, an equal one adds that player's team again, a lower or negative one is ignored. With
+  exactly one entry that team wins; otherwise the winner is left unchanged (two players of one team on top give two entries; with
+  everyone at 0 every player ties). Only Convoy Raid uses team points; no shipped map uses the most-points action. The remake's team
+  players are the map's players of that team index (`map_teams`).
+- **Set Ships Slowdown Factor** looks the group up and does nothing; **Set Group Formation** does nothing (the editor lists it as
+  "Obsolete Action"). No shipped map uses either; the remake accepts both without a warning. Their Type spellings and the field names of
+  these two and the most-points action are this engine's (PROVISIONAL: not seen in any shipped file).
+- **Set Group/Unit AI Captain**, per ship member: with `Captain_Human` the owning player's control becomes human, the fleet's captains
+  are re-assigned and the ship becomes the fleet's primary and is selected in the HUD and camera; any other stance only stores the captain
+  type on the ship. In the remake a human plays one fleet, so the hand-over moves each ship into the human's fleet as its primary
+  (`ship::promote`); in every shipped use a rule has given the ship to the human's player just before, or it is already in the human's group.
+- **Setup Team Objective** acts only for the human players of the named team (the remake keeps it per team for the battle's humans, so
+  each machine shows its own human's): the named point becomes the team's current objective point, `NO OBJECTIVE POINT` clears it, any
+  other missing name leaves it; the named task becomes active. Other teams' players are not touched (docs/re/hud.md).
+
+PROVISIONAL in the interpreter: 'attacking' = attack order or fired at the group in the last 6 s,
 camera smoothing/path speeds, music volume scale (0.5 x script volume), speech without audio shows its text for max(2 s, chars/14), and `Set Max Throttle Percent` multiplies the ordered speed.
 
 ## Clarke and space whales
@@ -311,16 +375,15 @@ attacking Group B" from "Player0 Group") is fired by that command ship. PROVISIO
 read from mission 5's rules, which only complete this way. A mission with no primary ship (9, 13)
 gets the player group's first ship, else a stand-in cutter. Hulls without a class (`*_Wrecked`) are skipped.
 
-Primary-ship handoffs use both `Set Fleet Primary Ship` and `Set Group/Unit AI Captain` with `Captain_Human`.
-The latter previously only set the human-control flag, leaving mission 3 on the torpedo boat instead of RLS Endurance.
-Both now use the shared fleet promotion path (selection, HUD/control identity, camera and fleet leader).
+Primary-ship handoffs use both `Set Fleet Primary Ship` and `Set Group/Unit AI Captain` with `Captain_Human` ("Rule actions" above).
+Both use the shared fleet promotion path (selection, HUD/control identity, camera and fleet leader).
 Regression coverage uses the actual captain actions from missions 3, 5 and 9 (longboat and return to RLS St Roch);
 `--mission 3 --script fleet-primary` isolates mission 3's real setup rule and asserts exactly one primary, RLS Endurance.
 This scripted ECS smoke passes; later normal-timeline handoffs still need playtesting.
 
 Mission 3 storm/hunt sequencing: the invisible Exile is placed inside `Sloop Trigger Hunt`.
 Counting hidden ships in spatial conditions fired that rule at world initialization and sent the hunters out before the storm ride.
-Volume and distance conditions now ignore hidden/destroyed units, and visibility actions update the interpreter's snapshot immediately
+Volume and distance conditions now ignore hidden/destroyed units (the volume conditions no longer do since #960: their first evaluation latches), and visibility actions update the interpreter's snapshot immediately
 so later rules in the same tick see the world-init hiding. Nebula-entry conditions now use the moving storm's polygon offset,
 matching the existing storm hazard/carry code rather than testing the original stationary polygon.
 A second bug remained: revealing Exile still counted its initial placement inside the hunt volume as entry. `Enter Volume` now
@@ -359,6 +422,8 @@ Retail data now used (static review of all 13 rule lists, `rules/tests.rs` `late
 - **Speech list.** Rules name an event of the TWT `Speech Event List`; its sound file, subtitle string id and FaceTexture may differ from
   the event name (mission 3+ use names like 'Opening Monologue'; mission 1's M01AMELIA13A plays M01AMELIA13b, so it has audio after all).
   Exported per event as media `file`/`face`; the talking head uses `face`.
+- A **Dummy** stance silences a ship under a computer captain only (PROVISIONAL): mission 9 hands the derelict StarHammer, placed as a
+  Dummy, to the player with `Captain_Human`, changes no stance, and then asks for its mortar.
 - **Setup Ship** stance (137 placements are Stance_Dummy) and placement path (mission 13) are applied at world init.
 - **NIS Focus camera on Point** names a point set (its first point), not a path.
 
@@ -402,9 +467,36 @@ PROVISIONAL: bottom-right corner placement and always-visible closed housing; op
 light and voice-box positions (measured on the art), which side the real game defaults to. Not done: the floating variant, the
 `TalkingHeadLocation` option, per-line portrait expression beyond the data's `face`, moving the gameplay subtitle onto the speech-event bar.
 
+## Mission journal (#913)
+Implemented in `menu/journal.rs` (state, input, sound) and drawn by the retail layout (`content/data/hud/retail.json`, `journal.*`).
+- Content: one journal per mission, `media.json` `journal` (title, pages of text, a spoken line and a picture `Journal_Mission<N>_Shot<K>`)
+  and `mission.json` `journal_music` (mission 13 has no pages). Retail `Screens/Journal Screen.tst` is an in-game menu screen (its
+  `ImplName` is the in-game menu's) with one full-screen 800x600 button (close menu), so the journal is a page of the in-game menu overlay.
+- Opening: the bindable "Show Journal Screen" (retail input name; the retail Control Options screen does not list it, and the default
+  profile binds it to Ctrl+Shift+2). It never opens by itself at mission start. When 'Goto Next Level' won the mission, the end line's
+  10 s open it (#913; also any other human-side win: a custom mission's objectives, the console's `win`); a map without a journal shows the Game Summary as before.
+- Exit (the canvas, Esc or the key again): closes it; a journal the end of a mission opened then goes on to the next mission, or the main
+  menu without one (PROVISIONAL: as #913 plans it, not observed).
+- Layout from `hud.hdt`: the picture in `Journal_Picture_Area`, title and text in `Journal_Text_Area` (title at
+  `Journal_Title_Text_OffsetFrom_TextArea`), Prev/Next at their offsets, the glass area's black backdrop, title/text colour
+  (0.678, 0.890, 0.694) and fonts Immi14 / Univers12 (Sans stand-ins); the contents show from `Journal: Start Move Buttons` (0.7) of the
+  1.5 s opening (`Animation Speed: Journal Open/Close`). These points are in the 800x600 canvas (the shot pictures are 261x325 for a
+  260x324 area).
+PROVISIONAL: that the battle is paused under it (inferred from the screen file being an in-game menu screen; not observed); the L key;
+the whole journal fading in over the opening (the edge, glass, title-backdrop and button pieces that the "Journal Display" timings move,
+`Journal_Edge`, `Journal_Glass*`, `Journal_Title`, `Journal_Glass_BottomButtons`, have no texture in the retail install, so they are not
+drawn, nor the ball animation and handles whose place depends on them); no page-turn animation; that a page plays its spoken line when it
+shows and the battle music is held under the journal's; our button labels; the half-black window cover. Not done: the end movie
+(`PlayEndMovie`, mission 12): the engine plays no movies (`movies.md`), so the journal opens directly.
+- Book backdrop (#913 follow-up, maintainer decision 2026-12-13): the retail install's `BD_GUITextures/Journal_BG_*` tiles form an 800x640
+  open-book picture (its last 40 rows black) whose pages match `Journal_Picture_Area` and `Journal_Text_Area` exactly. The importer
+  stitches it into `menu/journal_bg.png` and the layout draws it at the canvas top left, behind the pages, in place of the black glass box.
+  PROVISIONAL: nothing in `hud.hdt` or the screen file names or places it; on it the title and text are in a dark ink of ours, since
+  `hud.hdt`'s light green on black was made for the glass. Without the picture (an older import) the journal is drawn as before.
+
 ## Island gun towers
 Bases whose WOT places guns (`Base_SmugglersCamp`, `Base_Grant`, ...), and gunless bases with a `vitalToMission` section (`Base_PirateStockade`, whose
 `Camp_wood` gate mission 6 must shoot down), export as `assets/ships/Base_*/` (`tools/export_bases.py`, no hull model; the scenery GLB is drawn) and become `combat::ArmedBase` + `Health` + guns when a rule sets them up. A campaign `Base_*` that no rule sets up (mission 5's Grant and pirate
 base, 7's Regina, 8's Mining Camp) gets the same, with no owner (so it shoots nobody) until a rule gives it one and default gunnery
-(PROVISIONAL): mission 5 is won by destroying the pirate base's `vitalToMission` building, and that base has no setup rule. `combat::base_fire` shoots the nearest visible ship the base owner is hostile to (neutral owners such as mission 2's "NO PLAYER" camp stay quiet until a rule changes the owner); shells damage the base sections, and the rules' "Vital Section damage" test works as below. A skirmish map's gunless base (Convoy Raid's stockade) stays scenery (PROVISIONAL: not observed whether skirmish fleets
+(PROVISIONAL): mission 5 is won by destroying the pirate base's `vitalToMission` building, and that base has no setup rule. `combat::islands::base_fire` shoots the nearest ship or island the base owner is hostile to within its scan range (docs/re/volcanoes.md, #955) (neutral owners such as mission 2's "NO PLAYER" camp stay quiet until a rule changes the owner); shells damage the base sections, and the rules' "Vital Section damage" test works as below. A skirmish map's gunless base (Convoy Raid's stockade) stays scenery (PROVISIONAL: not observed whether skirmish fleets
 can shoot or board it). Not done: AI stance / attack orders for bases, tower collapse visuals, fires on bases.

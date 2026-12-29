@@ -141,8 +141,8 @@ if [ "$tier" = full ]; then
     step battle-check $py -m tools.battle_check
     # Replay check: skirmishes on the normal clock with scripted orders record a command log (PROCYON_COMMANDS), and their replay
     # (--replay) must give the same battle report (game/src/commands.rs, ~2 min). border_dispute_full is launched through the lobby
-    # and replays from the log's skirmish setup alone.
-    step replay-check $py -m tools.battle_check red_rover border_dispute_full two_humans --replay
+    # and replays from the log's skirmish setup alone; net_leave is a network match, whose seed only its recording knows.
+    step replay-check $py -m tools.battle_check red_rover border_dispute_full two_humans net_leave --replay
   else
     skipped="startup smoke, battle check, replay check, "
   fi

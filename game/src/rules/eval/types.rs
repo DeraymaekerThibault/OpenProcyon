@@ -124,6 +124,9 @@ pub struct Unit {
     pub docked_at: Option<Entity>,
     /// A lifeboat: a ship for the rules' groups, but never one of a player's ships for the end conditions.
     pub lifeboat: bool,
+    /// A destroyed ship the world has removed (after its break-up): `Script::keep_sunk` puts it back for the kill counts, but it is in
+    /// no group any more (`present`).
+    pub removed: bool,
 }
 
 impl Unit {
@@ -149,11 +152,16 @@ impl Unit {
             vital: None,
             docked_at: None,
             lifeboat: false,
+            removed: false,
         }
     }
     /// One of a player's ships as the end conditions count them: a ship (it has a speed), not a lifeboat.
     pub fn is_fleet_ship(&self) -> bool {
         self.speed.is_some() && !self.lifeboat
+    }
+    /// A ship (it has a speed), lifeboats included: what the volume, hit, attack and damage tests count of a group.
+    pub fn is_ship(&self) -> bool {
+        self.speed.is_some()
     }
 }
 
@@ -193,7 +201,10 @@ pub enum Fx {
         units: Vec<Entity>,
         path: String,
         closest: bool,
-        looping: bool,
+        /// The follow mode: ships, dragons and space animals loop on `loop` only; rocks take every mode.
+        mode: crate::combat::PathMode,
+        /// `Group to follow path`: a fleet holding formation gives it to its leader (`follow_path`); a setup path or a flock's does not.
+        fleet: bool,
     },
     Asteroids {
         units: Vec<Entity>,
@@ -250,14 +261,15 @@ pub enum Fx {
     Damage(Vec<Entity>, f32),
     Hold(Vec<Entity>, bool),
     ResetHits(Vec<Entity>),
-    /// 'Set/Clear Group/Unit Border Zone': the volume the units are leashed to (None clears it).
+    /// 'Set/Clear Group/Unit Border Zone': the polygon the units' waypoints are clamped to (None: the world box again).
     Border(Vec<Entity>, Option<String>),
-    /// 'Set Group/Unit Border Zone Return Point': where a leashed unit heads when it strays outside its zone.
+    /// 'Set Group/Unit Border Zone Return Point': the waypoint a unit outside its zone is given instead of any other.
     ReturnPoint(Vec<Entity>, Vec3),
     Towable(Vec<Entity>, bool),
     Movable(Vec<Entity>, bool),
     Collidable(Vec<Entity>, bool),
-    /// 'Set Group/Unit AI Captain': human control flag; Captain_Human also emits a primary-ship handoff.
+    /// 'Set Group/Unit AI Captain': the captain flag of each ship; with Captain_Human (true) each ship in turn is also handed to the
+    /// human: it joins the human's fleet as its primary and is selected (`ship::promote`).
     Captain(Vec<Entity>, bool),
     WarningShots(Vec<Entity>, bool),
     /// 'Set Group/Unit Cloak State': (units, cloaked, AI may drop it to fire) (cloak.rs).
@@ -383,6 +395,15 @@ pub(in crate::rules) fn alive_members<'a>(w: &'a [Unit], spec: &str) -> Vec<&'a 
 /// The members of `spec` that are alive and not hidden: the ones rules can see.
 pub(in crate::rules) fn live_members<'a>(w: &'a [Unit], spec: &str) -> Vec<&'a Unit> {
     w.iter().filter(|u| u.alive && u.visible && matches(u, spec)).collect()
+}
+/// The members of `spec` the world still has (docs/re/campaign.md "Group membership"): a destroyed ship stays in its groups through its
+/// break-up and leaves them all when the world removes it.
+pub(in crate::rules) fn present<'a>(w: &'a [Unit], spec: &str) -> Vec<&'a Unit> {
+    w.iter().filter(|u| !u.removed && matches(u, spec)).collect()
+}
+/// The ships among `present` (rocks, animals, bases and mines dropped).
+pub(in crate::rules) fn present_ships<'a>(w: &'a [Unit], spec: &str) -> Vec<&'a Unit> {
+    w.iter().filter(|u| !u.removed && u.is_ship() && matches(u, spec)).collect()
 }
 pub(in crate::rules) fn ids(w: &[Unit], spec: &str) -> Vec<Entity> {
     members(w, spec).iter().map(|u| u.e).collect()
@@ -516,6 +537,8 @@ pub struct Ended {
     pub loser_message: Option<String>,
     /// The Game Summary shows once the end line has (else the next mission or the main menu follows).
     pub summary: bool,
+    /// The human players won as 'Goto Next Level' ends a mission (`EndKind::Human`: also a custom mission's objectives, the console's `win`): the end line's 10 s open the mission's journal (#913, `menu/journal.rs`).
+    pub next_level: bool,
 }
 impl Ended {
     /// Whether `player` is among the winners, and the message it sees.

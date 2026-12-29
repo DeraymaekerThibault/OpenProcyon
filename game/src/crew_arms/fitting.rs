@@ -65,7 +65,9 @@ impl Outfit {
         if self.location(id) == Some((key, role)) {
             return Err("Already assigned to this post.".into());
         }
-        if self.ships.get(key).map_or(0, |s| s.crew[role].len()) >= capacity as usize {
+        // A hire onto a post the default hand holds takes its seat.
+        let full = self.ships.get(key).map_or(0, |s| s.crew[role].iter().filter(|c| *c != DEFAULT_CREWMAN).count()) >= capacity as usize;
+        if full {
             return Err("This post is full; return a member to reserve first.".into());
         }
         for fit in self.ships.values_mut() {
@@ -73,28 +75,46 @@ impl Outfit {
                 slot.retain(|c| c != id);
             }
         }
-        self.ships.entry(key.into()).or_default().crew[role].push(id.into());
+        let post = &mut self.ships.entry(key.into()).or_default().crew[role];
+        while post.len() >= capacity as usize
+            && let Some(hand) = post.iter().position(|c| c == DEFAULT_CREWMAN)
+        {
+            post.remove(hand);
+        }
+        post.push(id.into());
         Ok(())
     }
 }
 
 /// Campaign: Jim Hawkins captains the command ship and Mister Onyx is its first mate, always (posts by `ROLES` index). Neither serves
-/// on another ship, and a ship that stops being the command ship goes back to its default captain and first mate; other posts and
-/// guns carry over between missions. From play (the retail Crew & Arms screen shows the two fixed on the command ship).
+/// on another ship; other posts and guns carry over between missions (docs/re/crew.md "The campaign command ship's fixed captain and
+/// first mate").
 pub const COMMAND_CREW: [(usize, &str); 2] = [(1, "Crew_Navy_JimHawkins"), (2, "Crew_Navy_Onyx")];
 
+/// The Navy default hand (rating 1 in every skill, worth 0 points): what a slot Jim or Onyx leave holds. Never hired, offered or paid.
+pub const DEFAULT_CREWMAN: &str = "Crew_Navy_ZeroValue";
+
 impl Outfit {
-    /// This outfit with the command crew on the ship `command` names (`ship_key`), alone at their posts, and on no other ship.
+    /// This outfit with the command crew alone at their posts on the ship `command` names (`ship_key`) and on no other ship: every
+    /// slot they leave holds the default hand, and a crewman they replace goes back to the pool unpaid (out of `hired`, his cost lost).
+    /// PROVISIONAL: the rule in docs/re/crew.md (#986), unchecked against play.
     pub fn pinned(&self, command: Option<&str>) -> Outfit {
         let mut out = self.clone();
-        for fit in out.ships.values_mut() {
-            for slot in &mut fit.crew {
-                slot.retain(|c| !is_command_crew(c));
+        for slot in out.ships.values_mut().flat_map(|f| f.crew.iter_mut()).flatten() {
+            if is_command_crew(slot) {
+                *slot = DEFAULT_CREWMAN.into();
             }
         }
+        out.hired.retain(|c| c != DEFAULT_CREWMAN); // a save from before #986 could have recruited him
         let Some(key) = command else { return out };
         for (role, id) in COMMAND_CREW {
-            out.ships.entry(key.into()).or_default().crew[role] = vec![id.into()];
+            let post = std::mem::replace(&mut out.ships.entry(key.into()).or_default().crew[role], vec![id.into()]);
+            for gone in post.iter().filter(|c| *c != DEFAULT_CREWMAN && !is_command_crew(c)) {
+                out.hired.retain(|c| c != gone);
+                for slot in out.ships.values_mut().flat_map(|f| f.crew.iter_mut()) {
+                    slot.retain(|c| c != gone);
+                }
+            }
             if !out.hired.iter().any(|c| c == id) {
                 out.hired.push(id.into());
             }
@@ -169,25 +189,26 @@ pub(super) fn family(gun: &str) -> &str {
     }
     gun
 }
-/// Mount types/race restrictions are authored; comparing bank members' types is the provisional placement rule.
-pub fn bank_compatible(lib: &Library, class: &crate::data::Class, bank: usize, gun: &str) -> bool {
-    let Some(g) = lib.guns.get(gun) else { return false };
-    if g.exclusion.as_deref() == Some(&class.race) || g.point_defense {
+/// Whether the Arms screen lets `gun` replace the stock gun `stock` of a bank on a ship of race `race` (each a name and its entry),
+/// price aside: `gun` is no point-defence gun and not excluded for the race, the stock gun is no point-defence gun, and their
+/// `Mount Type`s are the same text, the stock one not a fixed (`Non-Selectable`) mount. Mount types and race restrictions are
+/// authored; when either gun has no mount type the names must match once a `_Light`, `_Med`, `_Medium` or `_Heavy` ending is
+/// dropped (PROVISIONAL: legacy and mod guns without mount metadata).
+pub fn swaps_for((stock, s): (&str, &crate::data::GunDef), (gun, g): (&str, &crate::data::GunDef), race: &str) -> bool {
+    if g.exclusion.as_deref() == Some(race) || g.point_defense || s.point_defense {
         return false;
     }
+    match (&s.mount_type, &g.mount_type) {
+        (Some(a), Some(b)) => !crate::data::is_fixed_mount(a) && a == b,
+        _ => family(stock) == family(gun),
+    }
+}
+
+/// Whether `gun` fits every mount of `bank` ([`swaps_for`] each mount's stock gun).
+pub fn bank_compatible(lib: &Library, class: &crate::data::Class, bank: usize, gun: &str) -> bool {
+    let Some(g) = lib.guns.get(gun) else { return false };
     let mut mounts = class.mounts.iter().filter(|m| m.bank == bank).peekable();
-    mounts.peek().is_some()
-        && mounts.all(|m| {
-            let original = &lib.guns[&m.gun];
-            if original.point_defense {
-                return false;
-            }
-            match (&original.mount_type, &g.mount_type) {
-                (Some(a), Some(b)) => !crate::data::is_fixed_mount(a) && a == b,
-                // shortcut: legacy/mod guns without mount metadata keep the old family check; export mount types to remove it.
-                _ => family(&m.gun) == family(gun),
-            }
-        })
+    mounts.peek().is_some() && mounts.all(|m| swaps_for((&m.gun, &lib.guns[&m.gun]), (gun, g), &class.race))
 }
 
 pub fn bank_cost(lib: &Library, class: &crate::data::Class, bank: usize, gun: &str) -> Option<u32> {
@@ -240,9 +261,12 @@ pub(super) fn apply(
     mut commands: Commands,
     assets: Res<AssetServer>,
     lib: Res<Library>,
-    mut ships: Query<(Entity, &mut crate::Ship, &crate::combat::Health, &CrewArms, &mut crate::combat::GunStates, &mut crate::boarding::Boardable), Changed<CrewArms>>,
+    mut ships: Query<
+        (Entity, &mut crate::Ship, &crate::combat::Health, &CrewArms, &mut crate::combat::GunStates, &mut crate::boarding::Boardable, Option<&crate::scenario::try_weapon::TryGun>),
+        Changed<CrewArms>,
+    >,
 ) {
-    for (e, mut ship, health, record, mut guns, mut boarding) in &mut ships {
+    for (e, mut ship, health, record, mut guns, mut boarding, tried) in &mut ships {
         if health.destroyed {
             continue;
         }
@@ -265,7 +289,8 @@ pub(super) fn apply(
         };
         commands.entity(e).insert((crate::environment::ScanFactor(scan), posts));
         for (i, mount) in class.mounts.iter().enumerate() {
-            let gun = record.banks.get(&mount.bank).filter(|g| bank_compatible(&lib, class, mount.bank, g)).unwrap_or(&mount.gun);
+            // A try-weapon battle's gun goes on every mount, whatever its mount type (`scenario::try_weapon`).
+            let gun = tried.map(|t| &t.0).or_else(|| record.banks.get(&mount.bank).filter(|g| bank_compatible(&lib, class, mount.bank, g))).unwrap_or(&mount.gun);
             if guns.gun(i) != gun {
                 guns.replace(&mut commands, &assets, &lib, e, mount, i, gun);
             }
@@ -309,7 +334,12 @@ pub(super) fn campaign_records(
         // Up to each post's capacity, so a crewman listed past it is not taken as used and can still sit at a later post.
         let crew = std::array::from_fn(|role| {
             fit.map(|f| {
-                f.crew[role].iter().filter(|id| outfit.hired.contains(id) && member(id).is_some() && used.insert((*id).clone())).take(caps[role] as usize).cloned().collect()
+                f.crew[role]
+                    .iter()
+                    .filter(|id| member(id).is_some() && (**id == DEFAULT_CREWMAN || (outfit.hired.contains(id) && used.insert((*id).clone()))))
+                    .take(caps[role] as usize)
+                    .cloned()
+                    .collect()
             })
             .unwrap_or_default()
         });

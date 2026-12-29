@@ -13,22 +13,29 @@ mod asteroid;
 pub mod beam;
 mod damage;
 pub mod difficulty;
+pub mod fuse;
 pub mod gunnery;
 mod hit_test;
 #[cfg(test)]
 mod island_tests;
+mod islands;
 pub mod lob;
 mod minefield;
 mod shells;
 mod status;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod weapon_rules_tests;
 
 pub use asteroid::*;
 pub use damage::*;
 pub use difficulty::DamageScale;
+pub use fuse::{Fuse, FusedBanks};
 pub use gunnery::*;
 pub use hit_test::*;
+use islands::base_fire;
+pub use islands::{IslandGunnery, IslandMind, IslandStance};
 pub use lob::{Detonate, Shoot, Strike};
 pub use minefield::MapMine;
 pub use shells::*;
@@ -42,19 +49,13 @@ pub struct Health {
     pub sections: Vec<f32>,
     pub core: f32,
     pub destroyed: bool,
+    /// A hit reached it since the last destroyed check (`deaths`): the check of a ship held at core 0 by a script floor waits for
+    /// the next hit once the floor is gone (#950).
+    pub struck: bool,
 }
-/// How a mission's 'Setup Island' makes the island's guns shoot: `accuracy` is the factor on the gun's burst spread (docs/re/volcanoes.md;
-/// 0 = perfect aim), a `silent` island (the Dummy stance, or a stance the original's table does not know: no scanning, #940) never
-/// opens fire, a `neutral` one only fires at ships that target it. A volcano's aim reads only `accuracy` (`gunnery::base_fire`).
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
-pub struct IslandGunnery {
-    pub accuracy: f32,
-    pub silent: bool,
-    pub neutral: bool,
-}
-
 /// A base with gun towers (island): `class` is its `Base_*` entry in the library (mounts and sections); `Health` holds the section HP.
 #[derive(Component)]
+#[require(IslandMind)]
 pub struct ArmedBase {
     pub class: usize,
 }
@@ -111,6 +112,8 @@ pub struct Hit {
     pub victim: Entity,
     /// The attacking player's side: the shell's or blast's owner (None: a blast with no owner).
     pub side: Option<Side>,
+    /// A bullet or shell impact, not a blast: the rules' 'Group Under Attack' clock restarts on it.
+    pub gun: bool,
 }
 /// A blast (mortar, mine, star burst) struck a section of `.0`: cloaked ships drop their cloak (cloak.rs).
 #[derive(Message)]
@@ -132,7 +135,7 @@ pub struct Fired {
     pub target: Option<Entity>,
     /// The burst's bullet type (crew callouts: torpedoes away, mortar fired).
     pub bullet: String,
-    /// `bullet` is a torpedo / a mine, read once at load (`GunDef::bullet_torpedo`, `bullet_family`).
+    /// `bullet` is a torpedo / lays mines, read once at load (`GunDef::bullet_torpedo`, `bullet_mine`).
     pub torpedo: bool,
     pub mine: bool,
 }
@@ -155,6 +158,16 @@ impl Engine {
     /// The exhaust's effect file name (jets such as `NavyEngine_Heavy`, or `SmokeStack_Smoke` on Procyon funnels).
     pub fn effect(&self) -> &str {
         &self.effect
+    }
+    /// A jet exhaust at a given thrust, for tests of the render profile's plumes.
+    #[cfg(test)]
+    pub(crate) fn jet(effect: &str, thrust: f32) -> Self {
+        Self { effect: effect.into(), mult: thrust, ..default() }
+    }
+    /// Sets the thrust a plume reads, for tests.
+    #[cfg(test)]
+    pub(crate) fn set_thrust(&mut self, thrust: f32) {
+        self.mult = thrust;
     }
 }
 
@@ -353,8 +366,9 @@ impl Rng {
     pub fn new(seed: u64) -> Self {
         Self(seed)
     }
+    /// A random unit vector: three draws (x, y, z) uniform in the cube, normalised.
     #[track_caller]
-    fn direction(&mut self) -> Vec3 {
+    pub fn direction(&mut self) -> Vec3 {
         Vec3::new(self.f() * 2.0 - 1.0, self.f() * 2.0 - 1.0, self.f() * 2.0 - 1.0).try_normalize().unwrap_or(Vec3::X)
     }
     #[track_caller]
@@ -415,6 +429,11 @@ pub fn preload() -> Result<(), String> {
     Ok(())
 }
 
+/// `f` of the data `preload` loaded (none before it, or once `plugin` has taken it): what a launch flag checks before the app is built.
+pub fn with_preloaded<R>(f: impl FnOnce(&Library) -> R) -> Option<R> {
+    PRELOADED.lock().ok()?.as_ref().map(f)
+}
+
 pub fn plugin(app: &mut App) {
     crate::scenario::number_spawns::<Ship>(app);
     crate::scenario::number_spawns::<Shell>(app);
@@ -425,6 +444,7 @@ pub fn plugin(app: &mut App) {
     crate::scenario::number_spawns::<crate::environment::SpaceAnimal>(app);
     app.insert_resource(PRELOADED.lock().ok().and_then(|mut slot| slot.take()).unwrap_or_else(|| Library::load(assets_dir())))
         .init_resource::<ArmedBank>()
+        .init_resource::<FusedBanks>()
         .init_resource::<LastDamager>()
         .add_message::<Hit>()
         .add_message::<Splashed>()
@@ -464,12 +484,13 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(FixedUpdate, (asteroid_motion, crate::collision::update_asteroids).chain().in_set(crate::battle::Step::Move).run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(Update, (breakup, draw, engine_rate, damage_fx, debris, swap_meshes, beam::draw).chain())
-        .add_systems(Update, asteroid_demo.run_if(in_state(crate::menu::Screen::Battle)));
+        .add_systems(Update, asteroid_demo.run_if(in_state(crate::menu::Screen::Battle)))
+        .add_systems(Update, fuse::fused_banks.before(crate::panels::hud_input));
 }
 
 impl Health {
     pub fn new(c: &Class) -> Self {
-        Health { sections: c.sections.iter().map(|s| s.hp).collect(), core: c.core_hp, destroyed: false }
+        Health { sections: c.sections.iter().map(|s| s.hp).collect(), core: c.core_hp, destroyed: false, struck: false }
     }
     /// Multiplies every section and the core by `f` (1 keeps them, 0.5 halves them).
     pub fn scale(&mut self, f: f32) {
@@ -525,30 +546,42 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
     });
 }
 
-/// A destroyed ship breaking up (docs/re/effects.md "Ship sinking and final destruction"): the class explosion plays at once, then
-/// the scene's break-apart clip moves the section meshes rigidly; a section is hidden, with its effect burst, when the clip passes
-/// its `destructFx` start.
+/// A destroyed ship or island breaking up (docs/re/effects.md "Ship sinking and final destruction"): the class explosion plays at once;
+/// 0.14 s later (`CLIP_DELAY`) every section goes down and the scene's break-apart clip starts moving the section meshes rigidly; on
+/// each later tick a section whose `destructFx` start has passed is hidden, with its effect burst.
 #[derive(Component)]
 pub struct Sinking {
     elapsed: f32,
-    /// Section mesh nodes: (node, section, rest pose, burst done); filled on the first breakup frame.
+    /// Section mesh nodes: (node, section, rest pose, hidden); found on the first tick or frame of the break-up.
     nodes: Option<Vec<(Entity, usize, Transform, bool)>>,
-    /// The 0.14 s section wipe (`damage::death_wipe`) has happened.
-    wiped: bool,
+    /// The 0.14 s step has happened (the death wipe and the falling debris on the layers, on the first tick past it).
+    stepped: bool,
+    /// The class explosion and the death sound have played.
+    banged: bool,
 }
 
 /// Seconds between the kill and the start of the break-apart clip.
 const CLIP_DELAY: f32 = 0.14;
-/// Breakup length when a class has no break-apart clip (older imports, mods). PROVISIONAL.
-const BREAKUP_FALLBACK: f32 = 1.0;
+/// The effect attached at the 0.14 s step to each section layer of the hull that is drawn (#964).
+const LAYER_DEBRIS_FX: &str = "Falling_Debris";
 /// The ship's break-apart clip.
 fn breakup_clip<'a>(lib: &'a Library, class: &crate::data::Class) -> Option<&'a crate::clips::Clip> {
     lib.clips.get(class.scene.as_deref()?)?.iter().find(|(n, _)| n == "ANIMATION00").map(|(_, c)| c)
 }
 
+/// The section mesh nodes (normal and damaged) under a breaking-up object, with their rest poses.
+fn section_nodes<'n>(class: &crate::data::Class, nodes: impl Iterator<Item = (Entity, &'n Name, &'n Transform)>) -> Vec<(Entity, usize, Transform, bool)> {
+    nodes.filter_map(|(d, name, tf)| damage::section_of_node(class, name.as_str(), false).0.map(|i| (d, i, *tf, false))).collect()
+}
+
 impl Sinking {
     pub(crate) fn new() -> Self {
-        Sinking { elapsed: 0.0, nodes: None, wiped: false }
+        Sinking { elapsed: 0.0, nodes: None, stepped: false, banged: false }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance(&mut self, seconds: f32) {
+        self.elapsed += seconds;
     }
 
     /// What the dying hull's drive sees (docs/re/effects.md "Death drive"): from `CLIP_DELAY` after the kill every section is at 0 HP,
@@ -556,19 +589,13 @@ impl Sinking {
     /// ship still has the sections it died with. The stored `Health` is left alone: crew speech, damage looks and statistics keep
     /// reading what the hull really lost.
     pub fn drive_health(&self, h: &Health) -> Option<Health> {
-        (self.elapsed >= CLIP_DELAY).then(|| Health { sections: vec![0.0; h.sections.len()], core: h.core, destroyed: true })
+        (self.elapsed >= CLIP_DELAY).then(|| Health { sections: vec![0.0; h.sections.len()], core: h.core, destroyed: true, struck: false })
     }
 }
 
 /// The class of an object that holds damage sections: a ship's, an island's or a dragon's (#950).
 pub fn body_class<'a>(lib: &'a Library, ship: Option<&Ship>, base: Option<&ArmedBase>, dragon: Option<&crate::dragons::Dragon>) -> Option<&'a Class> {
     ship.map(|s| s.class).or(base.map(|b| b.class)).and_then(|c| lib.classes.get(c)).or_else(|| dragon.map(|d| d.class(lib)))
-}
-
-/// Clip time at which a section's chunk is gone: when the clip passes `start` for sections with an effect (always just before the
-/// clip's end), else at `end` (retail's mid hulls carry no effect and have start 0). PROVISIONAL for effect-less sections.
-fn hide_time(d: &crate::data::Destruct) -> f32 {
-    if d.fx.is_some() { d.start } else { d.end }
 }
 
 /// The ship that last damaged each ship: a shell, blast, mine or beam hit (`Hit`) or a ram (`lob::ram_damage`). It credits the kill
@@ -596,30 +623,64 @@ fn note_damagers(mut hits: MessageReader<Hit>, mut last: ResMut<LastDamager>) {
 /// exported cores are meaningless negative values that nothing ever brings to 0): with a section vital to its survival (the large and
 /// small armed asteroids) it starts the same destruction sequence and is credited and counted as a ship is; without one (bases,
 /// volcanoes, the medium armed asteroids) it is only marked dead: out of the target scans and its guns silent, still drawn, nothing
-/// shown. PROVISIONAL: a ship with no vital section still sinks (the original only marks it dead too; no shipped ship reaches it but a
-/// lifeboat a black hole swallows).
+/// shown. A ship is checked the same way, at a core of 0 with no script floor set (#950): a class with no vital section is only marked
+/// dead. A rule's `Destroy Group/Unit` (`RuleDestroyed`) is nobody's kill.
 pub(crate) fn deaths(
     mut commands: Commands,
     lib: Res<Library>,
     mut lost: MessageWriter<crate::lifeboats::ShipLost>,
     mut killed: MessageWriter<Destroyed>,
     mut last: ResMut<LastDamager>,
-    mut ships: Query<(Entity, &Ship, &mut Health, Has<crate::blackhole::Swallowed>, Has<crate::lifeboats::Lifeboat>)>,
-    mut islands: Query<(Entity, &ArmedBase, &mut Health), Without<Ship>>,
+    mut ships: Query<(
+        Entity,
+        &Ship,
+        &mut Health,
+        Option<&crate::campaign::MissionShip>,
+        (Has<crate::blackhole::Swallowed>, Has<crate::lifeboats::Lifeboat>, Has<RuleDestroyed>, Has<HeldAtZero>),
+    )>,
+    mut islands: Query<(Entity, &ArmedBase, &mut Health, Has<RuleDestroyed>), Without<Ship>>,
 ) {
-    for (e, ship, mut hp, swallowed, boat) in &mut ships {
+    for (e, ship, mut hp, mission, (swallowed, boat, ruled, held)) in &mut ships {
+        // The destroyed check (#950): core 0 and no script floor set. The original runs it after each hit, so a ship left at 0 under a
+        // floor (`HeldAtZero`) dies at its next hit once the floor is gone (`Health::struck`), or at a rule's Destroy. The black hole's
+        // core is no hit: a swallowed ship dies under a floor too, as it did before #950 (PROVISIONAL, its path is not read).
+        let struck = hp.struck;
+        if struck {
+            hp.struck = false;
+        }
         if hp.destroyed || hp.core > 0.0 {
+            if held {
+                commands.entity(e).remove::<HeldAtZero>();
+            }
+            continue;
+        }
+        if !swallowed && mission.is_some_and(|m| m.invuln > 0.0) {
+            if !held {
+                commands.entity(e).insert(HeldAtZero);
+            }
+            continue;
+        }
+        if held && !struck && !swallowed && !ruled {
             continue;
         }
         hp.destroyed = true;
+        let class = &lib.classes[ship.class];
+        // A hull with no vital section is only marked dead (out of the target scans, nothing shown): no shipped ship class reaches
+        // it, since its core only falls through vital sections, but a rule's Destroy can (#950; PROVISIONAL, read, not measured).
+        // A lifeboat (none vital either) still sinks and leaves, so a boat the black hole swallows or a rule destroys is gone for the
+        // rules' lifeboat counts (PROVISIONAL: the original's handling of a dead boat is not read).
+        if !boat && !class.sections.iter().any(|s| s.vital) {
+            info!("{} marked dead", class.name);
+            continue;
+        }
         lost.write(crate::lifeboats::ShipLost(e));
-        if let Some((by, side)) = last.0.remove(&e).filter(|_| !swallowed && !boat) {
+        if let Some((by, side)) = last.0.remove(&e).filter(|_| !swallowed && !boat && !ruled) {
             killed.write(Destroyed { by, victim: e, side });
         }
         commands.entity(e).insert(Sinking::new());
-        info!("{} destroyed", lib.classes[ship.class].name);
+        info!("{} destroyed", class.name);
     }
-    for (e, base, mut hp) in &mut islands {
+    for (e, base, mut hp, ruled) in &mut islands {
         if hp.destroyed || hp.core != 0.0 {
             continue;
         }
@@ -630,7 +691,7 @@ pub(crate) fn deaths(
             info!("{} marked dead", class.name);
             continue;
         }
-        if let Some((by, side)) = last.0.remove(&e) {
+        if let Some((by, side)) = last.0.remove(&e).filter(|_| !ruled) {
             killed.write(Destroyed { by, victim: e, side });
         }
         commands.entity(e).insert(Sinking::new());
@@ -638,7 +699,20 @@ pub(crate) fn deaths(
     }
 }
 
+/// A ship the destroyed check found at core 0 under a script floor: once the floor is gone it dies at its next hit, not before (#950).
+#[derive(Component)]
+pub struct HeldAtZero;
+
+/// Set on a ship or island a rule's `Destroy Group/Unit` struck: its destruction is nobody's kill, even when a shell hits it between the
+/// rule and the destroyed check (`deaths`).
+#[derive(Component)]
+pub struct RuleDestroyed;
+
+/// The break-up's drawing between ticks: the class explosion and the death sound at the kill, and the clip's pose of the section nodes
+/// and of what hangs on them (`Clip::carry`: a gun on its section's layer, a flag on the scene's root, as their nodes hang in the
+/// original). What happens on the ticks (the 0.14 s step, the hidden sections and their bursts, the removal) is `sink_clock`'s.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
+#[expect(clippy::type_complexity, reason = "a Bevy query: the guns and flags hung on the hull")]
 fn breakup(
     mut commands: Commands,
     lib: Res<Library>,
@@ -646,22 +720,14 @@ fn breakup(
     mut rng: Local<Rng>,
     mut sfx: MessageWriter<Sfx>,
     children: Query<&Children>,
-    assets: Res<AssetServer>,
-    mut ships: Query<(Entity, &Transform, Option<&Ship>, Option<&ArmedBase>, &mut Sinking, Option<&damage::DamageFx>)>,
-    mut nodes: Query<(&Name, &mut Transform, &mut Visibility), Without<Sinking>>,
+    mut ships: Query<(Entity, &Transform, Option<&Ship>, Option<&ArmedBase>, &mut Sinking, Option<&GunStates>)>,
+    mut nodes: Query<(&Name, &mut Transform), Without<Sinking>>,
+    mut hung: Query<(&mut Transform, Has<crate::flag::Flag>), (Without<Name>, Without<Sinking>, Or<(With<GunPart>, With<crate::flag::Flag>)>)>,
 ) {
-    for (e, tf, ship, base, mut sinking, dfx) in &mut ships {
+    for (e, tf, ship, base, mut sinking, guns) in &mut ships {
         let Some(class) = body_class(&lib, ship, base, None) else { continue };
-        let clip = breakup_clip(&lib, class);
-        let t = (sinking.elapsed - CLIP_DELAY).max(0.0);
-        if !sinking.wiped && sinking.elapsed >= CLIP_DELAY {
-            sinking.wiped = true;
-            if let Some(dfx) = dfx {
-                let vel = tf.rotation * Vec3::NEG_Z * ship.map_or(0.0, |s| s.speed);
-                damage::death_wipe(&mut commands, (&assets, &fxl), &mut rng, &mut sfx, (tf, class, vel), dfx);
-            }
-        }
-        if sinking.nodes.is_none() {
+        if !sinking.banged {
+            sinking.banged = true;
             // PROVISIONAL death sound pool; visual randomness must not perturb combat rolls.
             let at = tf.translation;
             sfx.write(Sfx { name: format!("Explosion_Heavy0{}", rng.variant(8)), at: Some(at), vol: 1.0, max: 8000.0 });
@@ -669,55 +735,108 @@ fn breakup(
                 let t = Transform::from_translation(at);
                 fx::spawn(&mut commands, &fxl, n, None, t, t, true);
             }
-            let mut found = vec![];
-            for d in children.iter_descendants(e) {
-                let Ok((name, ntf, _)) = nodes.get(d) else { continue };
-                if let (Some(i), _) = damage::section_of_node(class, name.as_str(), false) {
-                    found.push((d, i, *ntf, false));
-                }
-            }
-            sinking.nodes = Some(found);
         }
-        for (node, i, rest, done) in sinking.nodes.as_mut().into_iter().flatten() {
-            let section = &class.sections[*i];
-            let Ok((name, mut ntf, mut nvis)) = nodes.get_mut(*node) else { continue };
-            if let Some(pose) = clip.and_then(|c| c.pose(&section.layer, t, *rest)) {
+        if sinking.nodes.as_ref().is_none_or(Vec::is_empty) {
+            sinking.nodes = Some(section_nodes(class, children.iter_descendants(e).filter_map(|d| nodes.get(d).ok().map(|(n, t)| (d, n, t)))));
+        }
+        let Some(clip) = breakup_clip(&lib, class) else { continue };
+        let t = (sinking.elapsed - CLIP_DELAY).max(0.0);
+        for &(node, i, rest, _) in sinking.nodes.iter().flatten() {
+            if let Ok((_, mut ntf)) = nodes.get_mut(node)
+                && let Some(pose) = clip.pose(&class.sections[i].layer, t, rest)
+            {
                 *ntf = pose;
             }
-            let Some(d) = &section.destruct else { continue };
-            if t < hide_time(d) {
-                continue;
+        }
+        for (k, g) in guns.iter().flat_map(|g| g.0.iter().enumerate()) {
+            let Some(m) = class.mounts.get(k) else { continue };
+            let layer = m.parent.and_then(|i| class.sections.get(i)).map(|s| s.layer.as_str());
+            if let Ok((mut gtf, _)) = hung.get_mut(g.root)
+                && let Some(pose) = clip.carry(layer, t, Transform { translation: m.pos, rotation: m.rot, ..default() })
+            {
+                *gtf = pose;
             }
-            if *nvis != Visibility::Hidden {
-                *nvis = Visibility::Hidden;
-            }
-            // One burst per section, from its visible (undamaged or damaged) mesh.
-            if !*done && !crate::data::derive::is_damage_layer(name.as_str()) {
-                *done = true;
-                if let Some(fx_name) = &d.fx {
-                    let at = Transform::from_translation(tf.transform_point(ntf.transform_point(d.point)));
-                    fx::spawn(&mut commands, &fxl, fx_name, None, at, at, true);
-                }
+        }
+        for c in children.get(e).ok().into_iter().flat_map(|c| c.to_vec()) {
+            if let Ok((mut ftf, true)) = hung.get_mut(c)
+                && let Some(pose) = clip.carry(None, t, Transform::IDENTITY)
+            {
+                *ftf = pose;
             }
         }
     }
 }
 
-/// The break-up clock runs on the tick (the death drive reads it, `Sinking::drive_health`), and so does the end of the break-up:
-/// the hull's presentation goes and the ship is queued for removal at the start of the next tick. `breakup` only draws from it.
+/// The break-up on the tick (docs/re/effects.md "Ship sinking and final destruction"); its clock is the death drive's too
+/// (`Sinking::drive_health`).
+/// - The 0.14 s step, on the first tick past it: the death wipe (`damage::death_wipe`: sounds and debris pieces, no bursts) and a
+///   `Falling_Debris` effect on each drawn section layer of the hull.
+/// - Each later tick: a section whose `destructFx` start has passed (strictly) bursts its effect and its mesh is hidden; what hangs
+///   under the node (the falling debris, a child layer) still draws. Sections without an effect (start 0) go on the first such tick.
+/// - When more than the clip's length has passed (none without a clip: the first tick after the step) the hull's presentation goes
+///   and the object is queued for removal at the start of the next tick.
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 #[expect(clippy::type_complexity, reason = "a Bevy query: ships and islands both sink")]
 fn sink_clock(
     mut commands: Commands,
-    lib: Res<Library>,
+    (lib, fxl, assets): (Res<Library>, Res<FxLib>, Res<AssetServer>),
     time: Res<Time>,
+    mut rng: Local<Rng>,
+    mut sfx: MessageWriter<Sfx>,
     children: Query<&Children>,
-    mut ships: Query<(Entity, Option<&Ship>, Option<&ArmedBase>, &mut Sinking, &mut Visibility)>,
+    mut ships: Query<(Entity, &Transform, Option<&Ship>, Option<&ArmedBase>, &mut Sinking, &mut Visibility, Option<&damage::DamageFx>)>,
+    nodes: Query<(&Name, &Transform, &GlobalTransform, &Visibility), (Without<Sinking>, Without<Mesh3d>)>,
+    mut meshes: Query<&mut Visibility, (With<Mesh3d>, Without<Sinking>)>,
 ) {
-    for (e, ship, base, mut sinking, mut vis) in &mut ships {
+    for (e, tf, ship, base, mut sinking, mut vis, dfx) in &mut ships {
         sinking.elapsed += time.delta_secs();
         let Some(class) = body_class(&lib, ship, base, None) else { continue };
-        let clip = breakup_clip(&lib, class);
-        if sinking.elapsed - CLIP_DELAY < clip.map_or(BREAKUP_FALLBACK, |c| c.duration) {
+        // Looked for again while none is found: a hull killed before its scene has spawned.
+        if sinking.nodes.as_ref().is_none_or(Vec::is_empty) {
+            sinking.nodes = Some(section_nodes(class, children.iter_descendants(e).filter_map(|d| nodes.get(d).ok().map(|(n, t, ..)| (d, n, t)))));
+        }
+        let t = sinking.elapsed - CLIP_DELAY;
+        if !sinking.stepped {
+            if t < 0.0 {
+                continue;
+            }
+            sinking.stepped = true;
+            if let Some(dfx) = dfx {
+                let vel = tf.rotation * Vec3::NEG_Z * ship.map_or(0.0, |s| s.speed);
+                damage::death_wipe(&mut commands, (&assets, &fxl), &mut rng, &mut sfx, (tf, class, vel), dfx);
+            }
+            // PROVISIONAL: the layers that are no section's mesh, and a section's mesh that is not drawn (the intact one of a section
+            // already lost, the damaged one of a standing section), get none (the original attaches it to every layer of the scene).
+            for &(node, _, _, _) in sinking.nodes.iter().flatten() {
+                if let Ok((_, _, gtf, nvis)) = nodes.get(node)
+                    && *nvis != Visibility::Hidden
+                {
+                    fx::spawn(&mut commands, &fxl, LAYER_DEBRIS_FX, Some(node), Transform::IDENTITY, gtf.compute_transform(), false);
+                }
+            }
+            continue;
+        }
+        for (node, i, _, hidden) in sinking.nodes.iter_mut().flatten() {
+            let Some(d) = &class.sections[*i].destruct else { continue };
+            if *hidden || t <= d.start {
+                continue;
+            }
+            *hidden = true;
+            for kid in children.get(*node).into_iter().flatten() {
+                if let Ok(mut v) = meshes.get_mut(*kid) {
+                    v.set_if_neq(Visibility::Hidden);
+                }
+            }
+            // One burst per section, from its undamaged mesh.
+            if let Ok((name, _, gtf, _)) = nodes.get(*node)
+                && !crate::data::derive::is_damage_layer(name.as_str())
+                && let Some(fx_name) = &d.fx
+            {
+                let at = Transform::from_translation(gtf.transform_point(d.point));
+                fx::spawn(&mut commands, &fxl, fx_name, None, at, at, true);
+            }
+        }
+        if t <= breakup_clip(&lib, class).map_or(0.0, |c| c.duration) {
             continue;
         }
         *vis = Visibility::Hidden;

@@ -294,12 +294,20 @@ clip only moves the section meshes.
 
 The timeline is data, in two parts. Each ship's mesh scene carries one clip `ANIMATION00` (2-20 s) that moves the section layers
 rigidly (translation up to 17 units, rotation up to 8.5 rad; values are offsets from the rest pose). It starts 0.14 s after the
-kill and plays once; the ship is removed 0.14 s + the clip length after the kill. Each damage section's WOT association also
+kill and plays once; the ship is removed 0.14 s + the clip length after the kill (Cutter 3.14 s). Each damage section's WOT association also
 carries `destructFx = { effect start end ( a b c ) }`, e.g. the Cutter's bow `Final_Ship_Chunk 2.9 3.0`, stern `1.9 2.0`, upper mast
-`0.9 1.0`, mid hulls `none 0 2`. When the clip time passes a section's `start` the section is hidden and its effect bursts
+`0.9 1.0`, mid hulls `none 0 2`. On each tick after the 0.14 s step, a section whose `start` has passed (strictly) is hidden and its effect bursts
 (`start` is the clip's end for that piece minus 0.1 s). The three numbers are **where the burst appears**, a point in the section's
-own frame read in the order first, third, second (game x, y, z), not a velocity. Sections with `none` and start 0 stay until `end`
-(PROVISIONAL; the earlier frames show the mid hulls drifting away, and a hide at start 0 would remove them at once). A mast that broke off earlier in the fight keeps
+own frame read in the order first, third, second (game x, y, z), not a velocity. The `end` is not used. A section is hidden by
+not drawing its own mesh: what hangs under its node (a child layer, the falling debris below) still draws. Sections with `none`
+and start 0 (the Cutter's mid hulls) are hidden on the first tick after the step; the pieces seen drifting away are the debris
+pieces of "Death wipe", not the hull's nodes (#964). At the step every layer of the hull also gets a `Falling_Debris` effect,
+attached to it. When more than the clip's length has passed since the step, the object is queued for removal; a scene without an
+`ANIMATION00` clip counts as length 0, so it is removed on the first tick after the step, 0.14 s plus one tick after the kill.
+No base scene has one (their `ENVIRONMENT` and crane clips play on until removal), nor do the sloops, gunboats, fishing boats, the
+weapon barge, the armed asteroids and some lifeboats; a killed base takes this path: its sections go down at once without bursts,
+the entries with a start of about zero burst on the next tick, then it goes. Dragons share the manager in the original, but are
+never destroyed here (#980). A mast that broke off earlier in the fight keeps
 tumbling away for 6+ s: see "Section debris" below.
 
 ### Death wipe (0.14 s after the kill)
@@ -311,7 +319,7 @@ Man-O-War (game time 104.5 s): the five sections with a debris piece are the bow
 rudder were lost earlier and had dropped theirs, the three masts were still standing and three new pieces appeared one tick after
 the wipe; a standing section without a piece (1100 HP, 197 left) gave none. The pieces ended 7.9 to 11.7 s later.
 When the dying ship is the player's own flagship the original also speaks the "section lost" lines for each section kind; not built.
-Remake: `combat::damage::death_wipe`, called once from `breakup` when the 0.14 s have passed; it works from each section's damage level
+Remake: `combat::damage::death_wipe`, called once from `sink_clock` on the first tick past the 0.14 s; it works from each section's damage level
 (not yet lost), not from the stored health, which stays as the hull died.
 
 ### Death drive (what a dead hull does until it is removed)
@@ -339,10 +347,14 @@ passed (`Sinking::drive_health`; the stored health, crew speech and damage looks
 have no captain loop (`ai` returns early there), so a dead mission ship holds its last throttle, rudder and course.
 
 Implementation (`combat/mod.rs`, `clips.rs`): death marks Health destroyed and reports ShipLost at once, plays the class explosion
-and the death sound, then plays the clip on the section mesh nodes (normal and damaged variants), hides and bursts each section as
-above, and at the end removes the presentation and queues the ship itself for removal (it goes at the start of the next tick; the rules keep a record of it as destroyed). The exporter writes
+and the death sound, then plays the clip on the section mesh nodes (normal and damaged variants) between ticks (`breakup`). The tick
+(`sink_clock`) does the step (wipe, `Falling_Debris` on each section's drawn layer node), hides the section meshes and bursts
+their effects as above, and at the end removes the presentation and queues the ship itself for removal (it goes at the start of the
+next tick; the rules count it as a member of its group until then, #994). The exporter writes
 `sections[].destruct` = {fx, start, end, point} (point in game axes, already reordered). Dev kills (K/J, `--script victory|defeat`)
-zero the core and go through the same path. Classes without a clip hold 1 s.
+zero the core and go through the same path. PROVISIONAL: the original attaches `Falling_Debris` to every layer of the scene; the
+remake to the drawn mesh node of each section (the damaged one of a section lost earlier); the step does not swap the meshes of swappable sections (the original does, by the
+wipe); the clip and the removal are timed from 0.14 s after the kill, not from the step's tick (at most one tick apart).
 
 ### Break-apart animation clips (mesh scene animations)
 `data/animations.json` holds every clip (`tools/export_animations.py`). Values are offsets added to the node's rest position and rest
@@ -350,11 +362,14 @@ yaw/pitch/roll; the rotation is rebuilt from the summed angles (yaw about up, th
 Every pose of a mesh layer, the clip's included, is placed as its position minus its pivot turned by that rotation: a layer's mesh is
 modelled around its pivot, so the layer turns about the point its position names. Norville's windmill: the blades are modelled about
 a hub 13.2 units above the layer origin, the layer's rest yaw is -0.57 rad (blades facing out from the tower), and the clip is one
-full pitch turn (-2 pi) about that yawed starboard axis every 16.7 s, the hub fixed. Remake (`clips::Clip::pose`): applied to a
-layer that has no layer under it, no rotated parent and a name used once in its scene. PROVISIONAL: other layers (crane arms, whose
-parents are rotated; the Iron-clad mines and Whocaresville scenes, which repeat a layer name three times; the remake draws one) keep
-the pose without pivot and rest angles until scene hierarchies are built; whether a parent's position minus pivot also shifts its
-children (it would lower Norville's windmill by 6.5) is not settled. No ship clip returns to its start (0 of 41). Other scenes: the animals' swim cycles are rotations of their bones
+full pitch turn (-2 pi) about that yawed starboard axis every 16.7 s, the hub fixed. Every element is placed this way under its
+parent's pose, so whatever hangs under an animated element follows its shift and turn (#964). Remake (`clips::Clip::pose`): a clip
+lists, besides the elements it animates, every element above and below them with their rest values (`tools/export_animations.py`), and
+a node is posed by how its element moves along that chain; the break-up also carries the hull's guns (on their section's layer) and
+flags (on the root) with the clip (`Clip::carry`). 17 ship clips animate the scene's root: the whole hull sinks (Navy Frigate 20.8
+units, StarHammer 65) and tilts while its layers break apart. PROVISIONAL: a mesh name used more than once in a scene (the Iron-clad
+mines' wheels, Whocaresville, the Procyon base's cranes) is drawn once, posed as the last element of that name; scars and effects
+already playing stay where the hull was (they hang on the ship, not on its nodes). No ship clip returns to its start (0 of 41). Other scenes: the animals' swim cycles are rotations of their bones
 (whale up to 0.6 rad, manta 1.0, dragon 1.4 plus up to one unit of translation); base windmills (clip `ENVIRONMENT`, also some mine
 and shipyard machinery) loop from spawn, one full turn (-2 pi) over 10-16.7 s (`clips::play_loops`); base cranes (`CRANES`, or `CRANES01`-`04` for the dock point of that number) run 10 s from their first frame while a ship sits docked at a matching point and stop on their end pose (`docking::play_cranes`). PROVISIONAL: that docking starts them is the owner's reading (the clips are matched to dock points by name); the exact start/stop moments in the dock routine are not measured. The smoothing value of a key picks the curve
 (see "Animal skeletons").
@@ -373,9 +388,10 @@ stored tangents, 2 (nearly every key) Kochanek-Bartels from the key values with 
 incoming tangent is only the chord, so two-key channels are straight lines). The dragon's clip always loops from a random start
 phase at 0.2 x its speed, held between 0.8 and 1.3; the whale's loops at 1 from a random phase but only while it moves (frozen
 otherwise). Remake: `tools/skin.py` bakes the skeleton, weights and clip (sampled at 30 per second) into the animal's GLB;
-`environment::play_clips` / `clip_rates` play it. PROVISIONAL: weights are normalised per vertex (stored values are small and do
-not sum to one; most vertices have a single bone), at most four kept; the whale's on/off value is read as its speed; the manta ray
-is not exported.
+`environment::play_clips` / `clip_rates` play it; a whale's phase is a draw from the battle's stream at its first tick and its clip
+runs while its throttle is at least 0.01 (#962). PROVISIONAL: weights are normalised per vertex (stored values are small and do
+not sum to one; most vertices have a single bone), at most four kept; the dragon's phase comes from its entity, not a draw; the manta
+ray is not exported.
 
 ### Ambient effect points on scenery
 A mesh scene node can carry a `PlayEffect` attribute; the world object that uses the scene lists it under the node's name with a
@@ -454,7 +470,14 @@ piece's material and the effect and sound hooks at the end; the 5 / 7 draws only
   crew rule above. Fires kill: that Cutter burnt to 0 HP on every section. A section can carry several fires at once
   (five on one section in one save).
 - Remake (`combat::damage::fire_fighting`): the crew rule above, with the same crew slots as damage control (every ship its
-  own crew: bought or generic, empty slots rating-1 hands at 0.1, leadership bonuses as in crew.md). PROVISIONAL: at most one fire per section (retail allows several).
+  own crew: bought or generic, empty slots rating-1 hands at 0.1, leadership bonuses as in crew.md). As in retail, a section can carry several fires. Not retail: a fire's intensity stops at the largest finite number,
+  so one doubling under a floor for over 12 minutes stays a number.
+  Each burn goes through the one hit routine (`combat::shells::apply_hit`, #950): it spills when it leaves its section at 0, and a
+  burn that would take a section under the script floor is dropped whole (#982; read, not yet checked in play). The tick does not
+  look at what its burns did: a fire goes out only when the crew brings it to exactly 0 or its section is at 0. Under a floor no section
+  reaches 0, so a fire whose burn is dropped burns on and doubles (less what the crew fights each tick); ignition is blocked only at a
+  floor of 1.0, so fires still start under a partial one. Once the floor is lifted, or lowered far enough for the burn to fit above it,
+  the next burn lands with the whole built-up intensity (difficulty-scaled), and if it takes the section to 0 the 0.4 spill runs from it.
 
 ## Black holes (Vortex primitive, spawn, point update; Trail)
 Terrain_BlackHole_* WOTs name a render mesh, a radius, `Magnitude` (the pull, below), an ambient sound and a

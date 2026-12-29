@@ -12,12 +12,12 @@ type Decoder = <AudioSource as Decodable>::Decoder;
 /// other formats Bevy can decode are not built in). A format that states its length gives it; Ogg Vorbis does not, so the file is
 /// decoded to the end and its samples counted, which is exact to the decoder's last block (a few hundredths of a second more than the
 /// stream's own end). That takes a moment for a long music track. An unreadable, unrecognised, empty or corrupt-from-the-start file
-/// is an `Err` naming the file and the cause; a stream that breaks halfway reports the length decoded so far. Needs no window, no
-/// audio device and no assets.
-pub fn sound_duration(path: &Path) -> Result<f64, String> {
+/// is an `Err` (a [`super::Finding`] whose message names the file and the cause); a stream that breaks halfway reports the length
+/// decoded so far. Needs no window, no audio device and no assets.
+pub fn sound_duration(path: &Path) -> Result<f64, super::Finding> {
     let name = path.display();
-    let bytes = std::fs::read(path).map_err(|e| format!("{name}: cannot read the sound: {e}"))?;
-    duration_of(bytes).map_err(|e| format!("{name}: {e}"))
+    let bytes = std::fs::read(path).map_err(|e| super::failure("", format!("{name}: cannot read the sound: {e}")))?;
+    duration_of(bytes).map_err(|e| super::failure("", format!("{name}: {e}")))
 }
 
 fn duration_of(bytes: Vec<u8>) -> Result<f64, String> {
@@ -134,12 +134,12 @@ a023ec2a0000000000402d0800947feb8b0d9e8a5a765c0330600d76150000000000a07139004862
         std::fs::create_dir_all(&dir).unwrap();
         let junk = dir.join("junk.ogg");
         std::fs::write(&junk, b"this is not a sound").unwrap();
-        let err = sound_duration(&junk).unwrap_err();
+        let err = sound_duration(&junk).unwrap_err().message;
         assert!(err.contains("junk.ogg") && err.contains("not a sound the game can play"), "{err}");
         let empty = dir.join("empty.ogg");
         std::fs::write(&empty, b"").unwrap();
         assert!(sound_duration(&empty).is_err());
-        let missing = sound_duration(&dir.join("missing.ogg")).unwrap_err();
+        let missing = sound_duration(&dir.join("missing.ogg")).unwrap_err().message;
         assert!(missing.contains("missing.ogg") && missing.contains("cannot read"), "{missing}");
         // A tone cut off after its headers has no samples to count.
         let mut cut = tone();

@@ -76,9 +76,11 @@ pub struct MapDoc {
     pub assemble: Option<bool>,
     /// A sky name: a retail one (`skybox_22_Layer1`, the `_LayerN` suffix is dropped) or a mod's own sky mesh or HD sky (default `skybox_07`).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "sky"))]
     pub sky: Option<String>,
     /// The map's music track, the one its world-start `Play Music Track` rule plays. The battle plays it only on a skirmish map without a script; otherwise the rules start the music.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "sound"))]
     pub music: Option<String>,
     /// The star map picture: a name (retail) or `true`. Either one turns the picture on; the file is `maps/<id>/backdrop.png`. PROVISIONAL:
     /// the exporter writes the texture name; any other type counts as no backdrop.
@@ -90,6 +92,13 @@ pub struct MapDoc {
     /// Half the side of the map's square (default 1000).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub world_half: Option<f64>,
+    /// The world box's low corner, buffer band included (game axes x, y, z; retail `World Size - Min`): with `world_max`, a ship's
+    /// default border zone (#951). Optional, added after format 1 was frozen: without both, the zone is the square of `world_half`.
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub world_min: Option<[f64; 3]>,
+    /// The world box's high corner (retail `World Size - Max`); see `world_min`.
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub world_max: Option<[f64; 3]>,
     /// The map's campaign flag (retail `IsCampaign`: the 13 missions and both tutorials). On a campaign map a computer ship looks for
     /// a target and a repair dock only within its scan range, a tender gives the full refit, and the change-command-ship key does
     /// nothing (`scenario::Battle`); the skirmish map lists leave it out (`menu::skirmish_maps`). Default: `true` for a map with a `mission.json` (a custom mission, or an import from before the
@@ -104,9 +113,11 @@ pub struct MapDoc {
     pub islands_make_sounds: Option<bool>,
     /// Retail string ids of the map's name and description, exported but not read (PROVISIONAL: `name` and `description` are the English text).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "string_id"))]
     pub name_id: Option<String>,
     /// See `name_id`.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "string_id"))]
     pub desc_id: Option<String>,
     /// Lobby slots (skirmish). Not used by a custom mission, whose players are in `mission.json`.
     #[serde(default, deserialize_with = "lenient_list")]
@@ -176,6 +187,14 @@ impl MapDoc {
     pub fn half(&self) -> f64 {
         self.world_half.unwrap_or(1000.0)
     }
+    /// A ship's default border zone (#951), game axes (x, y): `world_min`..`world_max` when both are given and each low corner lies
+    /// below the high one, else the square of `half`.
+    pub fn world_box(&self) -> ([f64; 2], [f64; 2]) {
+        match (self.world_min, self.world_max) {
+            (Some(lo), Some(hi)) if lo[0] < hi[0] && lo[1] < hi[1] => ([lo[0], lo[1]], [hi[0], hi[1]]),
+            _ => ([-self.half(), -self.half()], [self.half(), self.half()]),
+        }
+    }
     /// Whether the map asks for a star map picture: `true` or a non-empty name.
     pub fn wants_backdrop(&self) -> bool {
         match &self.backdrop {
@@ -240,6 +259,7 @@ pub struct PlayerDoc {
     pub playable: Option<bool>,
     /// Fleet type: 0 Navy, 2 Pirate, 3 Procyon, 4 open (default 4; other numbers are unverified, PROVISIONAL).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "fleet_type"))]
     pub race: Option<u64>,
     /// Banner colour `[r, g, b, a]`, 0..1 (three numbers are enough).
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -251,9 +271,11 @@ pub struct PlayerDoc {
 pub struct TeamDoc {
     /// The team's string id (what `Team X Wins` and a script's team rules name).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "string_id"))]
     pub name_id: Option<String>,
     /// Fleet type of the team, as a player's `race` (default 4).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "fleet_type"))]
     pub race: Option<u64>,
     /// The exporter's "Race Lock" as the game file holds it. Not read by the engine; any JSON value (PROVISIONAL: its type is unverified).
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -268,6 +290,7 @@ pub struct MapShipDoc {
     pub id: Option<i64>,
     /// The ship class (a folder of `ships/`); a class that does not exist drops the ship.
     #[serde(rename = "type", default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "ship_class"))]
     pub kind: Option<String>,
     /// Position, game axes (missing numbers read 0).
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -288,9 +311,11 @@ pub struct MapShipDoc {
 pub struct ObjectDoc {
     /// The world object type (`Island_Large01`, `Base_Grant`, `Asteroid_...`, `Terrain_BlackHole...`): keys the dock, collision and crew data.
     #[serde(rename = "type", default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "scenery_type"))]
     pub kind: Option<String>,
     /// The scenery model: `models/<scene>.glb`.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "model"))]
     pub scene: Option<String>,
     /// The world object id: scripts and groups address the object by it; objects without one are not addressable.
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -318,6 +343,7 @@ pub struct ObjectDoc {
 pub struct MineDoc {
     /// The bullet that is the mine (`Bullet_StarMine_Med`). An entry without a `type` or an `id` is skipped.
     #[serde(rename = "type", default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "bullet"))]
     pub kind: Option<String>,
     /// The mine's id: unique; a group can list it.
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -337,6 +363,10 @@ pub struct NebulaDoc {
     #[serde(default, deserialize_with = "lenient_list")]
     #[schemars(with = "Vec<String>")]
     pub groups: Vec<String>,
+    /// The nebula object's map position, game axes: the computer captains' avoidance sphere. Without it, the centre of the
+    /// polygon's bounding box (#976).
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub pos: Option<Numbers>,
     /// The region it covers: `[x, y]` points, game axes.
     #[serde(default, deserialize_with = "lenient_list")]
     #[schemars(with = "Vec<Numbers>")]
@@ -371,6 +401,7 @@ pub struct EffectPointDoc {
 pub struct CloudDoc {
     /// The effect (`Nebula`; the exporter writes `EFFECT` for none).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "effect"))]
     pub effect: Option<String>,
     /// One volume per point.
     #[serde(default, deserialize_with = "lenient_list")]
@@ -389,6 +420,7 @@ pub struct CloudDoc {
 pub struct StormDoc {
     /// The effect (`SolarStorm`; `EFFECT` for none).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "effect"))]
     pub effect: Option<String>,
     /// One volume per point.
     #[serde(default, deserialize_with = "lenient_list")]
@@ -397,7 +429,7 @@ pub struct StormDoc {
     /// `true`: lightning strikes (default `false`).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub lightning: Option<bool>,
-    /// Seconds between lightning blasts (the engine uses at least 3).
+    /// Seconds between lightning pulses: a pulse when more than this has passed (no floor).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub lightning_recharge: Option<f64>,
     /// `true`: rotational winds damage ships (default `false`).
@@ -406,7 +438,8 @@ pub struct StormDoc {
     /// Wind strength. Exported; the engine does not read it.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub wind_magnitude: Option<f64>,
-    /// Seconds between wind damage ticks (0: no wind damage).
+    /// Seconds between wind damage pulses: a pulse when more than this has passed, so 0 (also when left out) strikes the sails
+    /// every tick, as the original does (#977).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub wind_damage_frequency: Option<f64>,
 }
@@ -416,6 +449,7 @@ pub struct StormDoc {
 pub struct MeteorsDoc {
     /// The effect (`MeteorStorm`; `EFFECT` for none).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "effect"))]
     pub effect: Option<String>,
     /// One shower per point.
     #[serde(default, deserialize_with = "lenient_list")]
@@ -442,6 +476,7 @@ pub struct VictoryRuleDoc {
     pub conditions: Option<Vec<VictoryConditionDoc>>,
     /// The winning team's `name_id`; none: the survivors when they are one team.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "team"))]
     pub winner: Option<String>,
     /// Message ids (`IDGS_...`) shown to the winners and the losers; others are ignored.
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -453,9 +488,11 @@ pub struct VictoryRuleDoc {
 pub struct VictoryEndDoc {
     /// Message id for the winners (a string starting `IDGS_`).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "string_id"))]
     pub winner: Option<String>,
     /// Message id for the losers.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "string_id"))]
     pub loser: Option<String>,
 }
 
@@ -497,6 +534,7 @@ pub struct VictoryConditionDoc {
     pub damage_percent: Option<f64>,
     /// The team of a team condition (a `teams` `name_id`).
     #[serde(rename = "Team Name", default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "team"))]
     pub team_name: Option<String>,
     /// The points of `Team has X points`.
     #[serde(rename = "Points", default, deserialize_with = "crate::data::lenient")]
@@ -537,7 +575,7 @@ pub fn schema() -> Value {
     let mut v = serde_json::to_value(schemars::SchemaGenerator::default().into_root_schema_for::<MapDoc>()).expect("schema is JSON");
     // `extends`, `set` and `unset` are consumed by the overlay merge before the loader reads the map (docs/modding.md "Extending a file").
     if let Some(props) = v["properties"].as_object_mut() {
-        props.insert("extends".into(), serde_json::json!({"type": "string", "description": "Not part of the map: the id of the map this file extends. The mod merge lays this file over `maps/<id>/map.json` before the game reads it."}));
+        props.insert("extends".into(), serde_json::json!({"type": "string", "x-ref": "map", "description": "Not part of the map: the id of the map this file extends. The mod merge lays this file over `maps/<id>/map.json` before the game reads it."}));
         props.insert(
             "set".into(),
             serde_json::json!({"type": "object", "description": "Not part of the map: with `extends`, JSON pointers (`/objects/0/pos`) mapped to the value that replaces what the merge left there; reaches inside arrays."}),
@@ -635,7 +673,7 @@ mod tests {
                 {"type": "Island_Test", "scene": "Island", "id": 7, "pos": [5, 6, 7], "rot": [1, 0, 0, 0, 1, 0, 0, 0, 1], "player": -1, "group": "Rocks", "scene_origin": [0, 0, 2]}
             ],
             "nebulae": [{
-                "name": "Storm", "groups": ["g"], "polygon": [[0, 0], [10, 0], [10, 10]],
+                "name": "Storm", "groups": ["g"], "pos": [4, 5, 0], "polygon": [[0, 0], [10, 0], [10, 10]],
                 "cloud": {"effect": "Nebula", "points": [{"pos": [1, 2, 3], "magnitude": 40.0}], "drain": true, "occlusion": false},
                 "storm": {"effect": "SolarStorm", "points": [], "lightning": true, "lightning_recharge": 5.0, "winds": true, "wind_magnitude": 2.0, "wind_damage_frequency": 1.5},
                 "meteors": {"effect": "MeteorStorm", "points": [], "on": true, "recharge": 3.0}, "sound_distance": 250.0
@@ -655,6 +693,12 @@ mod tests {
         assert_eq!(d.alliances, Some(vec![["A".to_string(), "B".to_string()]]));
         assert_eq!((d.sky.as_deref(), d.music.as_deref(), d.half()), (Some("skybox_99_Layer1"), Some("Track"), 1500.5));
         assert!(d.wants_backdrop() && d.schema.is_some() && d.name_id.is_some() && d.desc_id.is_some());
+        assert_eq!(d.world_box(), ([-1500.5, -1500.5], [1500.5, 1500.5]), "no world box: the square of world_half");
+        let boxed = MapDoc::from_value(&json!({"world_half": 1600, "world_min": [-2100, -1750, -750], "world_max": [2100, 1750, 750]}));
+        assert_eq!(boxed.world_box(), ([-2100.0, -1750.0], [2100.0, 1750.0]), "the world box, buffer band included");
+        assert_eq!(MapDoc::from_value(&json!({"world_min": "x", "world_max": [1, 2, 3]})).world_box(), ([-1000.0, -1000.0], [1000.0, 1000.0]));
+        let swapped = MapDoc::from_value(&json!({"world_half": 500, "world_min": [2000, 2000, 0], "world_max": [-2000, -2000, 0]}));
+        assert_eq!(swapped.world_box(), ([-500.0, -500.0], [500.0, 500.0]), "a box with its corners swapped is no box");
         let l = d.lighting.as_ref().unwrap();
         assert_eq!(
             (l.roof.as_ref().unwrap().at(2), l.roof_direction.as_ref().unwrap().at(2), l.floor.as_ref().unwrap().numbers().count(), l.ambient.as_ref().unwrap().at(3)),
@@ -677,6 +721,7 @@ mod tests {
         assert_eq!((o.pos.as_ref().unwrap().at(1), o.rot.as_ref().unwrap().numbers().count(), o.scene_origin.as_ref().unwrap().at(2)), (Some(6.0), 9, Some(2.0)));
         let n = &d.nebulae[0];
         assert_eq!((n.name.as_deref(), n.groups.as_slice(), n.polygon.len(), n.sound_distance), (Some("Storm"), ["g".to_string()].as_slice(), 3, Some(250.0)));
+        assert_eq!(n.pos.as_ref().unwrap().at(1), Some(5.0));
         let (c, st, me) = (n.cloud.as_ref().unwrap(), n.storm.as_ref().unwrap(), n.meteors.as_ref().unwrap());
         assert_eq!(
             (c.effect.as_deref(), c.drain, c.occlusion, c.points[0].magnitude, c.points[0].pos.as_ref().unwrap().at(1)),
@@ -780,6 +825,8 @@ mod tests {
             "backdrop",
             "lighting",
             "world_half",
+            "world_min",
+            "world_max",
             "alliance_change",
             "alliances",
             "islands_make_sounds",

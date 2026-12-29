@@ -17,30 +17,17 @@ pub struct MissionShip {
     pub invuln: f32,
     pub visible: bool,
     pub stance: rules::Stance,
-    /// The unit the script's attack order (`attack`) names now, for the captain (`ship::ai`).
+    /// The unit the ship's attack order (`helm::Order::Attack`) names now, for the captain (`ship::ai`).
     pub ordered: Option<Entity>,
-    pub attack: Vec<String>,
     pub flag: String,
     pub banner: String,
-    pub looping: Option<Vec<Vec3>>,
-    /// Moving on a script order ('to end' path or chase): halt once it runs out instead of sailing on (docs/re/movement.md).
-    pub stop_at_end: bool,
     /// Per-ship 'Create Lifeboats' flag (rule `Set Lifeboat Creation State`): false until a rule sets it. Mission-start saves restart
     /// the mission, so the rules re-apply it and nothing else needs to persist it.
     pub create_lifeboats: bool,
-    /// 'Set Group/Unit Border Zone': the volume the ship is leashed to, and the 'Return Point' it heads for when outside.
-    pub border: Option<String>,
-    pub return_point: Option<Vec3>,
     /// 'Set Group/Unit AI Captain' Captain_Human: no captain AI of its own; it takes the human fleet's orders.
     pub human: bool,
     /// 'Set Group/Unit Warning Shot Mode': its shells do no damage (mission 5's dummy charge).
     pub warning_shots: bool,
-    /// 'GroupA to Ram GroupB': its attack order is flown bow-on at emergency speed.
-    pub ram: bool,
-    /// The course it was on when a tow took it; it sails on from there once the tow ends (`rules::systems` AI).
-    pub towed_course: Option<Vec<Vec3>>,
-    /// Not retail: the standing order of the mission rule `OP Follow Group` (`rules::systems` mission AI keeps the station).
-    pub follow: Option<rules::FollowOrder>,
     /// The current throttle a rule last set ('Set Group Throttle Percent'): the ship sails at it while its captain has no target and
     /// no path end or follow order sets one. It is no cap: a captain's attack throttle or a path end replaces it while they act.
     pub throttle: Option<f32>,
@@ -57,19 +44,11 @@ impl Default for MissionShip {
             visible: true,
             stance: rules::Stance::default(),
             ordered: None,
-            attack: Vec::new(),
             flag: String::new(),
             banner: String::new(),
-            looping: None,
-            stop_at_end: false,
             create_lifeboats: false,
-            border: None,
-            return_point: None,
             human: false,
             warning_shots: false,
-            ram: false,
-            towed_course: None,
-            follow: None,
             throttle: None,
         }
     }
@@ -376,6 +355,12 @@ pub fn is_campaign(id: &str) -> bool {
     id.strip_prefix("mission").is_some_and(|n| n.len() == 2 && n.parse::<u32>().is_ok())
 }
 
+/// A mission id of the retail game: a campaign mission ([`is_campaign`]) or a tutorial (`tutorial`, `basic_tutorial`). A mod's folder
+/// of that id changes the retail mission; it is never one of the mod's own missions ([`custom_missions_in`]).
+pub fn is_retail_mission(id: &str) -> bool {
+    is_campaign(id) || matches!(id, "tutorial" | "basic_tutorial")
+}
+
 /// The mission after `id`, if it is exported: the next retail mission ("mission02" -> "mission03"), or the next custom mission of
 /// the same mod campaign (`custom_missions`).
 pub fn next(id: &str) -> Option<String> {
@@ -446,7 +431,7 @@ pub fn custom_missions_in(mods: &[std::path::PathBuf], maps: &std::path::Path) -
             .flatten()
             .filter(|e| e.path().join("mission.json").is_file())
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|id| !is_campaign(id) && !matches!(id.as_str(), "tutorial" | "basic_tutorial"))
+            .filter(|id| !is_retail_mission(id))
             .collect();
         ids.sort_by_key(|id| (order.iter().position(|o| o == id).unwrap_or(usize::MAX), id.clone()));
         for id in ids {

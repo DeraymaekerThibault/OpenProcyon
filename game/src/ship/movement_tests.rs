@@ -44,9 +44,9 @@ fn secondary_selection_focus_and_orders_do_not_promote_or_touch_siblings() {
     assert!(w.get::<PlayerShip>(ids[2]).is_none());
     w.resource_mut::<Orbit>().focus = Some(ids[5]);
     let actor = w.resource::<Fleets>().selected.unwrap();
-    w.get_mut::<FleetPilot>(actor).unwrap().move_to(Vec3::new(100.0, 0.0, -200.0));
-    assert!(w.get::<FleetPilot>(ids[0]).unwrap().destination.is_none());
-    assert!(w.get::<FleetPilot>(ids[1]).unwrap().destination.is_none());
+    crate::ship::FleetPilot::move_to(&mut w, actor, Vec3::new(100.0, 0.0, -200.0));
+    assert!(w.get::<crate::helm::Order>(ids[0]).unwrap().destination().is_none());
+    assert!(w.get::<crate::helm::Order>(ids[1]).unwrap().destination().is_none());
     attack(&mut w, actor, ids[5]);
     assert_eq!(ordered(&w, actor), Some(ids[5]));
     assert_eq!(crate::testutil::command_target(&mut w), None);
@@ -108,14 +108,14 @@ fn formation_detach_attack_rejoin_release_and_fleet_help_are_per_secondary() {
     let (mut w, ids) = fleet_world();
     set_formation(&mut w, Side::Player, Some(Formation::Diamond), true);
     assert!(!w.get::<FleetPilot>(ids[0]).unwrap().hold);
-    w.get_mut::<FleetPilot>(ids[1]).unwrap().move_to(Vec3::X * 100.0);
+    FleetPilot::move_to(&mut w, ids[1], Vec3::X * 100.0);
     attack(&mut w, ids[2], ids[5]);
     assert!(!w.get::<FleetPilot>(ids[1]).unwrap().hold);
     assert!(w.get::<FleetPilot>(ids[2]).unwrap().hold);
     assert!(w.get::<FleetPilot>(ids[3]).unwrap().hold);
     set_formation(&mut w, Side::Player, Some(Formation::Diamond), true);
     assert!(ids[1..4].iter().all(|e| w.get::<FleetPilot>(*e).unwrap().hold));
-    assert!(w.get::<FleetPilot>(ids[1]).unwrap().destination.is_none());
+    assert!(w.get::<crate::helm::Order>(ids[1]).unwrap().destination().is_none());
     set_formation(&mut w, Side::Player, Some(Formation::Diamond), false);
     assert_eq!(w.resource::<Fleets>().groups[&Side::Player].formation, Formation::Diamond);
     assert!(ids[1..4].iter().all(|e| !w.get::<FleetPilot>(*e).unwrap().hold));
@@ -149,16 +149,16 @@ fn all_layouts_custom_and_rotated_following_preserve_altitude_and_limits() {
     w.get_mut::<Transform>(ids[0]).unwrap().rotation = Quat::from_rotation_y(PI / 2.0);
     set_formation(&mut w, Side::Player, Some(Formation::Custom), true);
     let before = w.get::<Transform>(ids[1]).unwrap().translation;
-    fleet_follow(&mut w);
+    crate::helm::steer_now(&mut w);
     assert_eq!(w.get::<Ship>(ids[1]).unwrap().waypoints, Vec::<Vec3>::new()); // Already at its captured slot.
     assert_eq!(w.get::<Transform>(ids[1]).unwrap().translation, before);
     set_formation(&mut w, Side::Player, Some(Formation::Column), true);
     let slot = w.get::<FleetPilot>(ids[1]).unwrap().slot;
-    fleet_follow(&mut w);
+    crate::helm::steer_now(&mut w);
     // The order is only picked up at the follower's next re-plan (retail: up to 4.2 s later): still on the old plan, so no new waypoint.
     assert_eq!(w.get::<Ship>(ids[1]).unwrap().waypoints, Vec::<Vec3>::new());
     w.get_mut::<FleetPilot>(ids[1]).unwrap().replan_in = 0.0;
-    fleet_follow(&mut w);
+    crate::helm::steer_now(&mut w);
     let leader = w.get::<Transform>(ids[0]).unwrap();
     let expected = leader.translation + leader.rotation * slot;
     assert!(w.get::<Ship>(ids[1]).unwrap().waypoints[0].distance(expected) < 0.001);
@@ -166,7 +166,7 @@ fn all_layouts_custom_and_rotated_following_preserve_altitude_and_limits() {
     w.get_mut::<Transform>(ids[1]).unwrap().translation.y = 25.0;
     w.get_mut::<Ship>(ids[1]).unwrap().cap = 0.2;
     w.get_mut::<Health>(ids[1]).unwrap().sections.iter_mut().for_each(|h| *h *= 0.25);
-    fleet_follow(&mut w);
+    crate::helm::steer_now(&mut w);
     assert_eq!(w.get::<Ship>(ids[1]).unwrap().waypoints[0].y, 25.0);
     assert_eq!(w.get::<Ship>(ids[1]).unwrap().cap, 0.2);
     assert!((0.0..=2.0).contains(&w.get::<Ship>(ids[1]).unwrap().throttle.unwrap()));
@@ -186,7 +186,7 @@ fn a_follower_closes_on_its_slot_at_its_own_emergency_speed() {
     w.get_mut::<Ship>(ids[0]).unwrap().speed = 8.0;
     w.get_mut::<FleetPilot>(ids[1]).unwrap().replan_in = 0.0;
     w.get_mut::<Ship>(ids[1]).unwrap().heading = w.get::<Ship>(ids[0]).unwrap().heading;
-    fleet_follow(&mut w);
+    crate::helm::steer_now(&mut w);
     let s = w.get::<Ship>(ids[1]).unwrap();
     assert_eq!((s.order, s.ordered()), (EngineOrder::Emergency, EngineOrder::Emergency.fraction()), "{:?} {:?}", s.order, s.throttle);
 }
@@ -353,13 +353,67 @@ fn ship_keeps_speed_and_heading_past_last_waypoint() {
     let class = &lib.classes[ci];
     let mut ship = Ship { heading: 0.0, order: EngineOrder::Emergency, waypoints: vec![Vec3::new(-30.0, 0.0, -80.0)], ..Ship::new(ci, Side::Player) };
     let mut tf = Transform::default();
-    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false };
+    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false, struck: false };
     for _ in 0..3000 {
         step(&mut ship, &mut tf, class, &h, 0.033);
     }
     assert!(ship.waypoints.is_empty());
     assert!(ship.order == EngineOrder::Emergency && ship.speed > 1.0, "speed {}", ship.speed);
 }
+/// A point in game axes (x starboard, y forward) on the plane.
+fn g(x: f32, y: f32) -> Vec3 {
+    Vec3::new(x, 0.0, -y)
+}
+
+/// #979: the first point of a path is taken by crossing the line through it across the first leg, however near or far.
+#[test]
+fn the_first_point_is_reached_once_the_ship_is_past_the_line_through_it() {
+    let path = vec![g(0.0, 0.0), g(0.0, 50.0), g(0.0, 130.0)];
+    let (mut wp, mut taken) = (path.clone(), None);
+    assert!(!reached(&mut wp, &mut taken, g(0.0, -8.0), Take { end: Some(24.0), ..Take::default() }), "8 units short of it: not reached");
+    assert!(!reached(&mut wp, &mut taken, g(0.0, 0.0), Take { end: Some(24.0), ..Take::default() }), "on the point itself: not yet past it");
+    assert!(reached(&mut wp, &mut taken, g(0.0, 8.0), Take { end: Some(24.0), ..Take::default() }), "8 units past it: reached on the first think");
+    assert_eq!((&wp[..], taken), (&path[1..], Some((path[0], path[1]))));
+    assert!(reached(&mut path.clone(), &mut None, g(-200.0, 1.0), Take { end: Some(24.0), ..Take::default() }), "far off to the side, past the line: reached");
+}
+
+/// #979: a middle point is taken once the ship crosses the corner's bisector, even 40 units from it; the line needs the point taken
+/// before it, which a new course drops.
+#[test]
+fn a_middle_point_is_reached_across_the_corners_bisector() {
+    let path = [g(0.0, 0.0), g(0.0, 50.0), g(50.0, 50.0)];
+    let corner = path[1];
+    let past = corner + g(-28.0, 30.0); // 41 units from the corner, just past the bisector x = -y through it
+    let short = corner + g(-30.0, 28.0);
+    assert!(past.distance(corner) > 40.0);
+    let mut taken = Some((path[0], path[1]));
+    assert!(!reached(&mut path[1..].to_vec(), &mut taken, short, Take { end: Some(24.0), ..Take::default() }), "short of the bisector");
+    let mut wp = path[1..].to_vec();
+    assert!(reached(&mut wp, &mut taken, past, Take { end: Some(24.0), ..Take::default() }), "past the bisector, 41 units off");
+    assert_eq!((&wp[..], taken), (&path[2..], Some((path[1], path[2]))), "the last point is next");
+    // The same corner as the first point of a new course: the line is across its own leg, so the ship 41 units off is not past it.
+    let mut stale = Some((g(9.0, 9.0), g(9.0, 9.0)));
+    assert!(!reached(&mut path[1..].to_vec(), &mut stale, corner + g(-28.0, -1.0), Take { end: Some(24.0), ..Take::default() }), "a new course has no point before");
+}
+
+/// #979: the last point of a path to its end counts within 2R (R 12 here), by crossing on a looping path; a course of a single
+/// point within 3 units (unchanged); the collision avoider's detour in front is skipped.
+#[test]
+fn the_last_point_counts_within_2r_a_loops_by_crossing_a_single_point_within_3() {
+    let (a, b) = (g(0.0, 0.0), g(0.0, 100.0));
+    let last = |pos: Vec3, end: Option<f32>| reached(&mut vec![b], &mut Some((a, b)), pos, Take { end, ..Take::default() });
+    assert!(last(g(0.0, 77.0), Some(24.0)), "23 units off: reached");
+    assert!(!last(g(0.0, 75.0), Some(24.0)), "25 units off: not");
+    assert!(!last(g(30.0, 99.0), None), "a loop's last point: short of its line, near or not");
+    assert!(last(g(300.0, 101.0), None), "a loop's last point: past its line");
+    assert!(reached(&mut vec![b], &mut None, g(0.0, 97.5), Take { end: Some(24.0), ..Take::default() }), "a single point: within 3");
+    assert!(!reached(&mut vec![b], &mut None, g(0.0, 96.5), Take { end: Some(24.0), ..Take::default() }), "a single point: not 3.5 off, whatever 2R is");
+    let detour = g(40.0, 20.0);
+    let mut wp = vec![detour, b];
+    assert!(reached(&mut wp, &mut Some((a, b)), g(0.0, 77.0), Take { skip: 1, end: Some(24.0), ..Take::default() }), "the point behind the detour is the one tested");
+    assert_eq!(wp, [detour], "the detour stays for the avoider to take");
+}
+
 #[test]
 fn exploring_heads_for_quadrant_centres() {
     // retail Carrack, Diablo Strait (half 1625), from (322, -1127): its course (0.27, 0.96) points at quadrant (+x, +y)
@@ -421,15 +475,20 @@ pub(crate) fn captain_world(campaign: bool) -> World {
 }
 /// A ship of `side` at `at`, afloat.
 pub(crate) fn captain_ship(w: &mut World, side: Side, at: Vec3) -> Entity {
-    w.spawn((Ship { heading: 0.0, ..Ship::new(0, side) }, Health { sections: vec![], core: 100.0, destroyed: false }, Transform::from_translation(at))).id()
+    w.spawn((Ship { heading: 0.0, ..Ship::new(0, side) }, Health { sections: vec![], core: 100.0, destroyed: false, struck: false }, Transform::from_translation(at))).id()
 }
 #[derive(Resource)]
 struct Captains(bevy::ecs::system::SystemId, bevy::ecs::system::SystemId);
+/// The captains, then the helm that carries out their choices.
+fn captains_and_helm(w: &mut World) {
+    w.run_system_cached(ai).unwrap();
+    crate::helm::steer_now(w);
+}
 /// Runs the sensors and the captains three times a second apart (each captain thinks at least once, every captain after the others'
 /// first picks); the systems keep their state between calls.
 pub(crate) fn think(w: &mut World) {
     if !w.contains_resource::<Captains>() {
-        let ids = Captains(w.register_system(crate::environment::refresh_sensors), w.register_system(ai));
+        let ids = Captains(w.register_system(crate::environment::refresh_sensors), w.register_system(captains_and_helm));
         w.insert_resource(ids);
     }
     let (sense, captains) = (w.resource::<Captains>().0, w.resource::<Captains>().1);
@@ -452,7 +511,7 @@ fn a_mission_captain_takes_a_base_only_in_scan_range_a_skirmish_one_at_any() {
             .spawn((
                 Transform::from_xyz(0.0, 0.0, -5000.0),
                 crate::campaign::MissionBase::new(-1, Side::Player),
-                Health { sections: vec![], core: 100.0, destroyed: false },
+                Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
                 combat::ArmedBase { class: 0 },
             ))
             .id();
@@ -464,6 +523,98 @@ fn a_mission_captain_takes_a_base_only_in_scan_range_a_skirmish_one_at_any() {
     assert_eq!(target_of(true, true).0, None, "campaign: out of scan range");
     let (mission, base) = target_of(true, false);
     assert_eq!(mission, Some(base), "a mission on a map without the campaign flag: any range");
+}
+
+/// The captain's slot after `think`.
+fn held(w: &World, e: Entity) -> Option<Entity> {
+    w.get::<crate::ship::TargetSlot>(e).and_then(crate::ship::TargetSlot::target)
+}
+
+/// #954: a captain scans with its own range only (sight 100, radius 1: a target is reached at 102 units centre distance, not 103),
+/// whatever a fleet mate nearer to the target could see. The captains are the human's other ships (no gunless ram).
+#[test]
+fn a_captain_scans_its_own_range_only_by_surface_distance_at_most_the_range() {
+    let pick = |apart: f32| {
+        let mut w = captain_world(false);
+        let me = captain_ship(&mut w, Side::Player, Vec3::ZERO);
+        let mate = captain_ship(&mut w, Side::Player, Vec3::X * 50.0);
+        w.entity_mut(mate).insert(HoldPosition);
+        let foe = captain_ship(&mut w, Side::Enemy, Vec3::X * apart);
+        w.entity_mut(foe).insert(HoldPosition);
+        think(&mut w);
+        (held(&w, me), foe)
+    };
+    let (got, foe) = pick(102.0);
+    assert_eq!(got, Some(foe), "surface distance equal to the range: picked");
+    assert_eq!(pick(103.0).0, None, "one unit more: not, though the mate 50 units nearer is in range of it");
+}
+
+/// #954: an Aggressive captain with nothing in range adopts its fleet mate's hostile target; with none, the target of the last
+/// mutually allied player (in index order) that has a ship holding one.
+#[test]
+fn a_captain_with_nothing_in_range_adopts_a_fleet_mates_target_else_the_last_allied_players() {
+    let world = |mate: bool| {
+        let mut w = captain_world(false);
+        let mut table = crate::alliance::Alliances::default();
+        for i in 0..4 {
+            table.add_player(&format!("P{i}"), Side(i));
+        }
+        table.set(Side(1), Side(2), true);
+        table.set(Side(1), Side(3), true);
+        w.insert_resource(table);
+        // The captain (side 1) is far from everything and thinks last; each other ship sits next to a side-0 foe, the expected one
+        // never the nearest to the captain (the gunless ram's pick).
+        let me = captain_ship(&mut w, Side(1), Vec3::Z * 5000.0);
+        w.entity_mut(me).insert(crate::scenario::SpawnIndex(1));
+        let mut foes = vec![];
+        for (i, side) in [(0, Side(1)), (1, Side(2)), (2, Side(3))] {
+            if side == Side(1) && !mate {
+                continue;
+            }
+            let at = Vec3::X * [3000.0, 1000.0, 2000.0][i];
+            captain_ship(&mut w, side, at);
+            let foe = captain_ship(&mut w, Side(0), at + Vec3::Z * 20.0);
+            w.entity_mut(foe).insert(HoldPosition);
+            foes.push(foe);
+        }
+        (w, me, foes)
+    };
+    let (mut w, me, foes) = world(true);
+    think(&mut w);
+    assert_eq!(held(&w, me), Some(foes[0]), "the fleet mate's target");
+    let (mut w, me, foes) = world(false);
+    think(&mut w);
+    assert_eq!(held(&w, me), Some(foes[1]), "no mate: the last allied player's target (side 3)");
+    let walk = |table: &[(Side, Option<Entity>)], valid: &dyn Fn(Entity) -> bool| adopt(Side(1), table.iter().copied(), |_, _| true, valid);
+    let (a, b) = (Entity::from_raw_u32(1).unwrap(), Entity::from_raw_u32(2).unwrap());
+    assert_eq!(walk(&[(Side(2), Some(a)), (Side(3), Some(b))], &|_| true), Some(b), "the walk does not stop at the first ally");
+    assert_eq!(walk(&[(Side(2), Some(a)), (Side(3), Some(b))], &|t| t != b), None, "the last one's target, dropped when friendly or sinking");
+    assert_eq!(walk(&[(Side(1), Some(a)), (Side(1), Some(b)), (Side(2), Some(b))], &|_| true), Some(a), "the first mate holding one");
+}
+
+/// #954: a base a rule hid is no candidate for a captain's scan, even at any range in a skirmish.
+#[test]
+fn a_captain_does_not_pick_a_base_a_rule_hid() {
+    let pick = |hidden: bool| {
+        let mut w = captain_world(false);
+        let ship = captain_ship(&mut w, Side::Enemy, Vec3::ZERO);
+        let base = w
+            .spawn((
+                Transform::from_xyz(0.0, 0.0, -500.0),
+                crate::campaign::MissionBase::new(-1, Side::Player),
+                Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
+                combat::ArmedBase { class: 0 },
+            ))
+            .id();
+        if hidden {
+            w.entity_mut(base).insert(Visibility::Hidden);
+        }
+        think(&mut w);
+        (held(&w, ship), base)
+    };
+    let (shown, base) = pick(false);
+    assert_eq!(shown, Some(base));
+    assert_eq!(pick(true).0, None);
 }
 
 /// Every order source sets "cannot override"; the captain's own pick sets "can" (here a repair dock the captain chose, and a hostile in
@@ -503,7 +654,7 @@ fn a_broadside_attacker_circles_an_idle_ship_on_its_turning_circle() {
     for (name, min_throttle, lo_ok, hi_ok) in [("Ship_Pirate_Carrack", 0.745, 41.0, 51.0), ("Ship_Pirate_Barque", 0.7, 50.0, 61.0)] {
         let ci = lib.index(name);
         let class = &lib.classes[ci];
-        let h = Health { sections: class.sections.iter().map(|s| s.hp).collect(), core: class.core_hp, destroyed: false };
+        let h = Health { sections: class.sections.iter().map(|s| s.hp).collect(), core: class.core_hp, destroyed: false, struck: false };
         let (routine, range) = attack::plan(&lib, class, &h, None).unwrap();
         let mut ship = Ship { heading: 0.0, crew_speed: COMPUTER_CREW, crew_turn: COMPUTER_CREW, ..Ship::new(ci, Side::Enemy) };
         let mut tf = Transform::from_xyz(30.0, 0.0, 400.0);
@@ -517,7 +668,7 @@ fn a_broadside_attacker_circles_an_idle_ship_on_its_turning_circle() {
             let course = attack::course(routine, tf.translation, ship.heading, at, gap, range[0], i as f32 * dt, &mut None);
             let throttle = attack::throttle(routine, crate::scenario::SpawnIndex(3), tf.translation, ship.heading, course[0]).map(|_| 2.0 * min_throttle);
             (ship.throttle, ship.waypoints, ship.goal, ship.order) = (throttle, course, None, EngineOrder::Emergency);
-            helm_step(&mut ship, &mut tf, class, &h, dt, true);
+            helm_step(&mut ship, &mut tf, class, &h, dt, true, Course { own: true, ..default() });
             if i as f32 * dt > 120.0 {
                 let d = foe - tf.translation;
                 dists.push(Vec2::new(d.x, d.z).length());
@@ -538,7 +689,7 @@ fn cutter_matches_measured_retail_movement() {
     let lib = crate::testutil::lib();
     let ci = lib.index("Ship_Navy_Cutter");
     let class = &lib.classes[ci];
-    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false };
+    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false, struck: false };
     let dt = 0.0344; // retail update interval
     let run = |ship: &mut Ship, tf: &mut Transform, secs: f32| {
         for _ in 0..(secs / dt) as usize {
@@ -585,7 +736,7 @@ fn crewed_cutter_matches_measured_retail_speed_and_turn() {
     let lib = crate::testutil::lib();
     let ci = lib.index("Ship_Navy_Cutter");
     let class = &lib.classes[ci];
-    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false };
+    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false, struck: false };
     assert_eq!(crate::crew_arms::skill_factor(0.1), 1.0, "default hands change nothing");
     for (skill, full, turn) in [(0.5, 5.336, 15.61), (0.9, 6.041, 9.99)] {
         let f = crate::crew_arms::skill_factor(skill);
@@ -615,7 +766,7 @@ fn uncrewed_turns_match_measured_retail() {
     ] {
         let ci = lib.index(name);
         let class = &lib.classes[ci];
-        let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false };
+        let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false, struck: false };
         let mut ship = Ship { heading: 0.0, order, ..Ship::new(ci, Side::Player) };
         let mut tf = Transform::default();
         for _ in 0..1500 {
@@ -652,7 +803,7 @@ fn stop_is_frame_rate_independent_and_reaches_rest() {
 fn a_hull_without_an_engine_holds_still_at_any_order() {
     let mut class = crate::fixed_tests::synthetic_class();
     class.phys = crate::data::Physics { mass: 1.0, thrust: 0.0, max_speed: 0.0, rot_friction: 0.0, max_ang_acc: 0.0 };
-    let h = Health { sections: vec![], core: 1.0, destroyed: false };
+    let h = Health { sections: vec![], core: 1.0, destroyed: false, struck: false };
     for order in [EngineOrder::Stop, EngineOrder::Full, EngineOrder::Emergency] {
         let mut ship = Ship { heading: 0.0, order, waypoints: vec![Vec3::new(-200.0, 0.0, -10.0)], ..Ship::new(0, Side::Player) };
         let mut tf = Transform::from_xyz(5.0, 0.0, 5.0);
@@ -671,7 +822,7 @@ fn ships_lean_into_turns_except_at_emergency_speed() {
     let lib = crate::testutil::lib();
     let ci = lib.index("Ship_Navy_Cutter");
     let class = &lib.classes[ci];
-    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false };
+    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false, struck: false };
     let roll = |order| {
         let mut ship = Ship { heading: 0.0, order, waypoints: vec![Vec3::new(-200.0, 0.0, -10.0)], ..Ship::new(ci, Side::Player) };
         let mut tf = Transform::default();
@@ -700,7 +851,7 @@ fn allied_ships_and_the_humans_other_ships_hunt_the_enemy_base_the_ship_the_huma
     w.init_resource::<Time>();
     // A captain first thinks one period (plus its start delay) after it appears, so run the system at 0 s and again at 1 s.
     w.init_resource::<combat::SimRng>();
-    let captains = w.register_system(ai);
+    let captains = w.register_system(captains_and_helm);
     w.run_system(captains).unwrap();
     assert_eq!(w.get::<Ship>(ids[4]).unwrap().order, EngineOrder::Stop, "no captain has thought yet");
     w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
@@ -708,6 +859,75 @@ fn allied_ships_and_the_humans_other_ships_hunt_the_enemy_base_the_ship_the_huma
     assert!(w.get::<Ship>(ids[4]).unwrap().order > EngineOrder::Stop, "the ally sets off for the enemy base");
     assert!(w.get::<Ship>(ids[1]).unwrap().order > EngineOrder::Stop, "the captain drives the human's other ships to the base");
     assert_eq!(w.get::<Ship>(ids[0]).unwrap().order, EngineOrder::Stop, "the ship the human steers waits for orders");
+}
+
+/// #288: the captain only chooses; the helm steers. The captain's think leaves its choice for the helm and writes no course, speed or
+/// throttle itself; the helm takes the choice the same tick and sets the ship off.
+#[test]
+#[ignore = "needs imported assets"]
+fn the_captain_leaves_its_choice_to_the_helm_which_steers() {
+    let (mut w, ids) = fleet_world();
+    w.despawn(ids[5]);
+    let class = w.resource::<Library>().index("Base_SmugglersCamp");
+    let health = Health::new(&w.resource::<Library>().classes[class]);
+    w.spawn((Transform::from_xyz(0.0, 0.0, -2000.0), crate::campaign::MissionBase::new(-1, Side::Enemy), health, combat::ArmedBase { class }));
+    w.insert_resource(crate::Config { speed: 1.0, ..default() });
+    w.init_resource::<crate::environment::Sensors>();
+    w.init_resource::<Time>();
+    w.init_resource::<combat::SimRng>();
+    let captains = w.register_system(ai);
+    w.run_system(captains).unwrap();
+    w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
+    w.run_system(captains).unwrap();
+    let before = w.get::<Ship>(ids[4]).unwrap().clone();
+    assert_eq!((before.order, before.throttle, before.waypoints.len()), (EngineOrder::Stop, None, 0), "the captain steers nothing");
+    let choice = w.get::<crate::helm::Helmsman>(ids[4]).unwrap().choice.expect("the captain's choice");
+    assert!(choice.steers && choice.target && choice.foe.is_some_and(|f| f.base), "{choice:?}");
+    crate::helm::steer_now(&mut w);
+    assert!(w.get::<Ship>(ids[4]).unwrap().order > EngineOrder::Stop, "the helm sets the ally off for the enemy base");
+    assert!(w.get::<crate::helm::Helmsman>(ids[4]).unwrap().choice.is_none(), "taken");
+}
+
+/// #288: the computer captain only fills an empty order. A ship on a script's path picks its target (its guns fire at it) but does not
+/// chase it: the helm keeps it to the path.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_captain_on_a_path_order_picks_a_target_but_keeps_to_the_path() {
+    let (mut w, ids) = fleet_world();
+    w.despawn(ids[5]);
+    let class = w.resource::<Library>().index("Base_SmugglersCamp");
+    let health = Health::new(&w.resource::<Library>().classes[class]);
+    w.spawn((Transform::from_xyz(0.0, 0.0, -2000.0), crate::campaign::MissionBase::new(-1, Side::Enemy), health, combat::ArmedBase { class }));
+    w.insert_resource(crate::Config { speed: 1.0, ..default() });
+    w.init_resource::<crate::environment::Sensors>();
+    w.init_resource::<Time>();
+    w.init_resource::<combat::SimRng>();
+    let route = [Vec3::new(900.0, 0.0, 0.0)];
+    let here = w.get::<Transform>(ids[4]).unwrap().translation;
+    {
+        let mut ship = w.get_mut::<Ship>(ids[4]).unwrap();
+        ship.set_course(here, route.iter().copied());
+        ship.order = EngineOrder::Full;
+    }
+    let route = w.get::<Ship>(ids[4]).unwrap().waypoints.clone();
+    w.get_mut::<crate::helm::Order>(ids[4]).unwrap().push(crate::helm::Order::Path { looping: Some(route.clone()) });
+    let captains = w.register_system(ai);
+    w.run_system(captains).unwrap();
+    w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
+    w.run_system(captains).unwrap();
+    let choice = w.get::<crate::helm::Helmsman>(ids[4]).unwrap().choice.expect("the captain's choice");
+    assert!(!choice.steers && choice.target, "it holds a target but does not steer for it: {choice:?}");
+    assert!(w.get::<TargetSlot>(ids[4]).unwrap().target().is_some(), "the target is in its slot, for its guns");
+    crate::helm::steer_now(&mut w);
+    let ship = w.get::<Ship>(ids[4]).unwrap();
+    assert_eq!((&ship.waypoints, ship.order), (&route, EngineOrder::Full), "it keeps to its path");
+    // A path whose points have run out that the helm's path end did not end (no stop at its end): the chooser has the ship again.
+    w.get_mut::<Ship>(ids[4]).unwrap().waypoints.clear();
+    w.get_mut::<crate::helm::Order>(ids[4]).unwrap().push(crate::helm::Order::Path { looping: None });
+    w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
+    w.run_system(captains).unwrap();
+    let choice = w.get::<crate::helm::Helmsman>(ids[4]).unwrap().choice.expect("the captain's choice");
+    assert!(choice.steers, "an exhausted path is over: {choice:?}");
 }
 
 #[test]
@@ -744,23 +964,22 @@ fn plain_ship() -> Ship {
 #[test]
 fn hold_and_stop_zero_the_controls_and_end_the_course() {
     let mut s = plain_ship();
-    s.stand_still();
+    crate::helm::halt(&mut s);
     assert_eq!((s.order, s.ordered()), (EngineOrder::Stop, 0.0));
     assert!(s.waypoints.is_empty() && s.goal.is_none(), "no leftover course for the helm to steer to");
 }
 
 #[test]
-fn hold_ends_a_captains_destination_but_keeps_its_formation_hold() {
-    let mut p = FleetPilot { hold: true, destination: Some(Vec3::X), hold_fire: true, ..default() };
-    p.hold_position();
-    assert_eq!((p.destination, p.hold, p.hold_fire), (None, true, true));
-}
-
-#[test]
-fn stop_leaves_formation_hold_and_hold_fire_alone() {
-    let mut p = FleetPilot { hold: true, destination: Some(Vec3::X), hold_fire: true, ..default() };
-    p.cancel_actions();
-    assert_eq!((p.destination, p.hold, p.hold_fire), (None, true, true));
+fn hold_ends_a_captains_destination_or_follow_order_but_no_other() {
+    use crate::helm::Order;
+    let follow = crate::rules::FollowOrder { group: "G".into(), station: crate::rules::Station::Astern, distance: 50.0, leader: None };
+    for (order, ends) in
+        [(Order::Move(Vec3::X), true), (Order::Follow(follow), true), (Order::Path { looping: None }, false), (Order::Attack { groups: vec!["G".into()], ram: false }, false)]
+    {
+        let (mut s, mut o) = (plain_ship(), order.clone());
+        hold_stop(&mut s, &mut o);
+        assert_eq!(o, if ends { Order::None } else { order });
+    }
 }
 
 #[test]
@@ -784,7 +1003,7 @@ fn dying_cutter_drifts_at_a_tenth_of_max_speed_and_a_fast_one_decays_to_it() {
     let lib = crate::testutil::lib();
     let ci = lib.index("Ship_Navy_Cutter");
     let class = &lib.classes[ci];
-    let wreck = Health { sections: vec![0.0; class.sections.len()], core: 0.0, destroyed: true };
+    let wreck = Health { sections: vec![0.0; class.sections.len()], core: 0.0, destroyed: true, struck: false };
     let dt = 0.0344;
     let ship = |speed| Ship {
         speed,
@@ -800,8 +1019,8 @@ fn dying_cutter_drifts_at_a_tenth_of_max_speed_and_a_fast_one_decays_to_it() {
     let (mut tf_slow, mut tf_fast) = (Transform::default(), Transform::default());
     let mut previous = fast.speed;
     for i in 0..(20.0 / dt) as usize {
-        helm_step(&mut slow, &mut tf_slow, class, &wreck, dt, true);
-        helm_step(&mut fast, &mut tf_fast, class, &wreck, dt, true);
+        helm_step(&mut slow, &mut tf_slow, class, &wreck, dt, true, Default::default());
+        helm_step(&mut fast, &mut tf_fast, class, &wreck, dt, true, Default::default());
         assert!(fast.speed <= previous + 1e-6, "a fast hull only slows (tick {i})");
         assert!(fast.speed >= expected - 1e-3, "it never undershoots the drift speed");
         previous = fast.speed;
@@ -825,7 +1044,7 @@ fn a_cutter_steering_for_a_point_ahead_weaves_instead_of_settling() {
     let (mut lo, mut hi, mut crossings) = (f32::MAX, f32::MIN, vec![]);
     let mut last = ship.heading;
     for k in 0..2000 {
-        helm_step(&mut ship, &mut tf, class, &health, 0.033, false);
+        helm_step(&mut ship, &mut tf, class, &health, 0.033, false, Default::default());
         if ship.waypoints.is_empty() {
             break;
         }
@@ -856,7 +1075,7 @@ fn a_tower_is_slowed_by_the_mass_it_tows() {
         let mut ship = Ship { order: EngineOrder::Full, tow_mass, ..Ship::new(ci, Side::Player) };
         let mut tf = Transform::default();
         for _ in 0..600 {
-            helm_step(&mut ship, &mut tf, class, &health, 0.033, true);
+            helm_step(&mut ship, &mut tf, class, &health, 0.033, true, Default::default());
         }
         ship.speed
     };
@@ -865,10 +1084,12 @@ fn a_tower_is_slowed_by_the_mass_it_tows() {
 }
 
 #[test]
-fn an_attack_order_ends_hold_fire_on_that_ship() {
-    let mut p = FleetPilot { hold_fire: true, ..default() };
-    p.attack();
-    assert!(!p.hold_fire);
+fn an_attack_order_ends_hold_fire_and_the_move_order_on_that_ship() {
+    let mut w = World::new();
+    let e = w.spawn((FleetPilot { hold_fire: true, hold: true, ..default() }, crate::helm::Order::Move(Vec3::X))).id();
+    FleetPilot::attack(&mut w, e);
+    assert!(!w.get::<FleetPilot>(e).unwrap().hold_fire);
+    assert_eq!((w.get::<FleetPilot>(e).unwrap().hold, w.get::<crate::helm::Order>(e).unwrap()), (true, &crate::helm::Order::None));
 }
 
 /// The Fleet Commands buttons and P as commands (`commands::Kind`) do what the direct calls did.
@@ -914,6 +1135,85 @@ fn fleet_orders_as_commands_do_what_the_buttons_did() {
     assert!(pilots(&sent, &ids) == pilots(&direct, &ids));
     assert_eq!(sent.resource::<Fleets>().primary(), Some(ids[2]));
     assert!(sent.get::<PlayerShip>(ids[2]).is_some() && sent.get::<PlayerShip>(ids[0]).is_none());
+}
+
+/// Fleet attack does the same on every machine of a match, whichever fleet is the local player's: a human's command ship passes on an
+/// ordered target, never one its captain picked.
+#[test]
+fn fleet_attack_does_not_depend_on_the_local_player() {
+    let slots = |local: Side, can_override: bool| {
+        let mut w = World::new();
+        let class = crate::fixed_tests::synthetic_class();
+        let ids: [Entity; 6] = std::array::from_fn(|i| {
+            w.spawn((Ship { heading: 0.0, ..Ship::new(0, fleet_side(i)) }, Health::new(&class), Transform::from_xyz(i as f32 * 50.0, 0.0, 0.0), FleetMember(i))).id()
+        });
+        w.entity_mut(ids[0]).insert(PlayerShip);
+        w.insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() });
+        w.insert_resource(Orbit { yaw: 0.0, pitch: 0.0, dist: 60.0, focus: None });
+        w.insert_resource(Fleets { local: Side::Player, ..default() });
+        w.insert_resource(fleet_table());
+        reconcile_fleets(&mut w);
+        assert!(w.get::<crate::commands::Commander>(ids[0]).is_some());
+        w.resource_mut::<Fleets>().local = local;
+        w.entity_mut(ids[0]).insert(TargetSlot(Some(Held { target: ids[5], age: 1.0, aim: None, can_override })));
+        fleet_help(&mut w, Side::Player, true);
+        ids[1..4].iter().map(|e| ordered(&w, *e)).collect::<Vec<_>>()
+    };
+    for can_override in [true, false] {
+        let own = slots(Side::Player, can_override);
+        assert_eq!(own, slots(Side::Enemy, can_override), "picked by the captain: {can_override}");
+        assert!(own.iter().all(|t| t.is_some() != can_override), "picked by the captain: {can_override}: {own:?}");
+    }
+}
+
+/// A fleet's leader carries `Commander` on every machine of a match alike (what `fleet_help` asks), after a promotion, a lost command
+/// ship and a player leaving. A leaver's fleet has none anywhere: its leader is a captain, whose own pick counts.
+#[test]
+fn the_leaders_command_mark_does_not_depend_on_the_local_player() {
+    use crate::commands::{Player, Players};
+    let machine = |local: u8| {
+        let mut w = World::new();
+        let class = crate::fixed_tests::synthetic_class();
+        // Three humans with two ships each, and a target of nobody's fleet.
+        let sides = [Side::Player, Side::Enemy, Side(2)];
+        let ids: [Entity; 7] = std::array::from_fn(|i| {
+            let side = sides.get(i / 2).copied().unwrap_or(Side(9));
+            w.spawn((
+                Ship { heading: 0.0, ..Ship::new(0, side) },
+                Health::new(&class),
+                Transform::from_xyz(i as f32 * 50.0, 0.0, 0.0),
+                crate::scenario::SpawnIndex(i as u32),
+                FleetMember(i),
+            ))
+            .id()
+        });
+        w.insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() });
+        w.insert_resource(Orbit { yaw: 0.0, pitch: 0.0, dist: 60.0, focus: None });
+        let list = sides.iter().enumerate().map(|(i, side)| (PlayerId(i as u8), Player { side: *side, human: true })).collect();
+        w.insert_resource(Players { list, local: PlayerId(local), ..default() });
+        w.insert_resource(Fleets { local: sides[local as usize], ..default() });
+        w.init_resource::<Time>();
+        reconcile_fleets(&mut w);
+        let mut seen = vec![];
+        let mut look = |w: &World| seen.push(sides.map(|s| w.resource::<Fleets>().groups[&s].members.first().and_then(|e| w.get::<Commander>(*e)).map(|c| c.0)));
+        look(&w);
+        assert!(promote(&mut w, PlayerId(0), ids[1], false));
+        look(&w);
+        w.get_mut::<Health>(ids[4]).unwrap().destroyed = true;
+        reconcile_fleets(&mut w);
+        look(&w);
+        crate::commands::lockstep::hand_to_computer(&mut w, 0, PlayerId(1), "Bob");
+        reconcile_fleets(&mut w);
+        look(&w);
+        w.entity_mut(ids[2]).insert(TargetSlot(Some(Held { target: ids[6], age: 1.0, aim: None, can_override: true })));
+        fleet_help(&mut w, Side::Enemy, true);
+        assert_eq!(ordered(&w, ids[3]), Some(ids[6]), "machine {local}: the leaver's leader is a captain");
+        seen
+    };
+    let (here, there) = (machine(0), machine(2));
+    assert_eq!(here, there);
+    let all = [0, 1, 2].map(|p| Some(PlayerId(p)));
+    assert_eq!(here, [all, all, all, [all[0], None, all[2]]]);
 }
 
 /// Each stance's own pick (PROVISIONAL): Aggressive the nearest ship or dragon in scan range, else a base (any range in a skirmish,
@@ -1035,7 +1335,7 @@ fn a_computer_captain_takes_a_dragon_hostile_to_its_own_side() {
         table.set(Side(1), Side(2), allied_with_reds);
         w.insert_resource(table);
         let ship = captain_ship(&mut w, Side(1), Vec3::ZERO);
-        let dragon = w.spawn((Transform::from_xyz(30.0, 0.0, 0.0), crate::environment::SpaceAnimal::new("Dragons", 9.0, Vec3::ZERO, 1, true), crate::dragons::Dragon::test())).id();
+        let dragon = w.spawn((Transform::from_xyz(30.0, 0.0, 0.0), crate::environment::SpaceAnimal::new("Dragons", 9.0, 1, true), crate::dragons::Dragon::test())).id();
         think(&mut w);
         (w.get::<crate::ship::TargetSlot>(ship).and_then(crate::ship::TargetSlot::target), dragon)
     };
@@ -1108,7 +1408,7 @@ fn a_base_of_an_owner_outside_the_battle_is_a_target_one_of_no_owner_is_not() {
             .spawn((
                 Transform::from_xyz(0.0, 0.0, -3000.0),
                 campaign::MissionBase::new(1, crate::alliance::Alliances::default().side_or_neutral(owner)),
-                Health { sections: vec![], core: 100.0, destroyed: false },
+                Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
                 combat::ArmedBase { class: 0 },
             ))
             .id();
@@ -1237,7 +1537,7 @@ fn exploring_draws_its_quarter_point_from_the_battles_seeded_stream() {
         let mut at = Vec3::ZERO;
         (0..12)
             .map(|_| {
-                let goal = explore.goal(&cfg, e, at, 100.0, &mut rng.explore);
+                let goal = explore.goal(&cfg.map, e, at, 100.0, &mut rng.explore);
                 at = goal; // arrived: within half the scan range, so the next call draws again
                 goal
             })
@@ -1247,8 +1547,8 @@ fn exploring_draws_its_quarter_point_from_the_battles_seeded_stream() {
     assert!((0..4).all(|q| course(7).contains(&Explore::centre(q, 1000.0)) || course(8).contains(&Explore::centre(q, 1000.0))), "every quarter can come up");
     assert!(course(7).iter().all(|g| (0..4).any(|q| *g == Explore::centre(q, 1000.0))), "only the four fixed points");
     let (mut explore, mut rng) = (Explore::default(), combat::SimRng::new(7));
-    let first = explore.goal(&cfg, e, Vec3::ZERO, 100.0, &mut rng.explore);
-    assert_eq!(explore.goal(&cfg, e, Vec3::new(300.0, 0.0, 0.0), 100.0, &mut rng.explore), first, "far from it: the same point");
+    let first = explore.goal(&cfg.map, e, Vec3::ZERO, 100.0, &mut rng.explore);
+    assert_eq!(explore.goal(&cfg.map, e, Vec3::new(300.0, 0.0, 0.0), 100.0, &mut rng.explore), first, "far from it: the same point");
 }
 
 /// A ship's ordered target (its slot with the override flag clear).
@@ -1258,7 +1558,7 @@ fn ordered(w: &World, e: Entity) -> Option<Entity> {
 
 /// An attack order on a captain, as `commands` applies it.
 fn attack(w: &mut World, e: Entity, target: Entity) {
-    w.get_mut::<FleetPilot>(e).unwrap().attack();
+    crate::ship::FleetPilot::attack(w, e);
     *w.get_mut::<TargetSlot>(e).unwrap() = TargetSlot::order(Some(target), None);
 }
 
@@ -1278,9 +1578,49 @@ fn promotion_leaves_both_target_slots_alone() {
     assert_eq!(*w.get::<crate::combat::ManualFire>(ids[1]).unwrap(), crate::combat::ManualFire::default());
 }
 
+/// A captured captain joins its new owner's fleet with a new pilot: the old owner's move order ends with the old one.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_ship_that_changes_fleet_drops_its_old_move_order() {
+    let (mut w, ids) = fleet_world();
+    FleetPilot::move_to(&mut w, ids[1], Vec3::X * 100.0);
+    w.get_mut::<Ship>(ids[1]).unwrap().side = Side::Enemy;
+    reconcile_fleets(&mut w);
+    assert_eq!(w.get::<crate::helm::Order>(ids[1]).unwrap().destination(), None);
+}
+
 #[test]
 fn a_new_move_order_is_taken_at_once() {
-    let mut p = FleetPilot { replan_in: 4.2, hold: true, ..Default::default() };
-    p.move_to(Vec3::X * 50.0);
-    assert_eq!((p.destination, p.hold, p.replan_in), (Some(Vec3::X * 50.0), false, 0.0));
+    let mut w = World::new();
+    let e = w.spawn((FleetPilot { replan_in: 4.2, hold: true, ..Default::default() }, crate::helm::Order::default())).id();
+    FleetPilot::move_to(&mut w, e, Vec3::X * 50.0);
+    let p = w.get::<FleetPilot>(e).unwrap();
+    assert_eq!((w.get::<crate::helm::Order>(e).unwrap().destination(), p.hold, p.replan_in), (Some(Vec3::X * 50.0), false, 0.0));
+}
+
+/// Attack in formation (#288; docs/re/fleet-controls.md): a ship a fleet order steers (a held formation slot) takes a script's attack
+/// order into its target slot, so it fires from its slot, but gets no course or speed from its captain, and picks no target itself.
+#[test]
+fn a_formation_follower_takes_the_scripts_attack_order_but_no_course_and_no_pick_of_its_own() {
+    let mut w = captain_world(false);
+    let foe = captain_ship(&mut w, Side::Player, Vec3::X * 40.0);
+    let follower = |w: &mut World, at: Vec3, ordered: Option<Entity>| {
+        let e = captain_ship(w, Side::Enemy, at);
+        w.entity_mut(e).insert((FleetPilot { hold: true, ..default() }, campaign::MissionShip { ordered, ..campaign::MissionShip::placed(1, "f".into()) }));
+        e
+    };
+    let (ordered, free) = (follower(&mut w, Vec3::ZERO, Some(foe)), follower(&mut w, Vec3::Z * 10.0, None));
+    // A player's order already in the slot stands: the script's order does not replace it.
+    let other = captain_ship(&mut w, Side::Player, Vec3::X * -40.0);
+    let clicked = follower(&mut w, Vec3::Z * -10.0, Some(foe));
+    w.entity_mut(clicked).insert(TargetSlot::order(Some(other), None));
+    think(&mut w);
+    assert_eq!(w.get::<TargetSlot>(clicked).and_then(TargetSlot::ordered).map(|o| o.0), Some(other), "the player's order stands");
+    let t = |e| w.get::<TargetSlot>(e).and_then(TargetSlot::ordered).map(|o| o.0);
+    assert_eq!(t(ordered), Some(foe), "the order's target, not to be overridden");
+    assert_eq!(w.get::<TargetSlot>(free).and_then(TargetSlot::target), None, "no pick of its own, the foe in scan range or not");
+    for e in [ordered, free] {
+        let s = w.get::<Ship>(e).unwrap();
+        assert!(s.waypoints.is_empty() && s.goal.is_none() && s.order == EngineOrder::Stop && s.throttle.is_none(), "the formation steers it");
+    }
 }

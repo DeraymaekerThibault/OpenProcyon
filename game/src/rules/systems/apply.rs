@@ -4,7 +4,6 @@
 //! while it runs.
 
 use super::*;
-use crate::EngineOrder;
 use bevy::math::ops;
 
 /// Base queries as the rule dispatcher reads them (bases carry no `Ship`).
@@ -17,6 +16,13 @@ pub(in crate::rules) type Bases<'w, 's> = Query<
 /// The dragons as the rule dispatcher reads them: the brain and the damage sections (#950).
 pub(in crate::rules) type Dragons<'w, 's> =
     Query<'w, 's, (&'static mut crate::dragons::Dragon, Option<&'static mut Health>), (With<crate::environment::SpaceAnimal>, Without<Ship>)>;
+/// The space animals (whales, with their movement, and dragons) as the rule dispatcher moves and shows them.
+pub(in crate::rules) type Animals<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static mut crate::environment::SpaceAnimal, &'static mut Transform, &'static mut Visibility, Option<&'static mut crate::environment::swim::Swim>),
+    Without<Ship>,
+>;
 pub(in crate::rules) type Mines<'w, 's> = Query<
     'w,
     's,
@@ -116,13 +122,7 @@ pub(in crate::rules) fn spawn_voice(commands: &mut Commands, assets: &AssetServe
 }
 
 /// Applies `fxs` to the world.
-pub(in crate::rules) fn apply(
-    fxs: Vec<Fx>,
-    env: &mut FxEnv,
-    commands: &mut Commands,
-    ships: &mut Query<RuleShip>,
-    animals: &mut Query<(Entity, &mut crate::environment::SpaceAnimal, &mut Transform, &mut Visibility), Without<Ship>>,
-) {
+pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Commands, ships: &mut Query<RuleShip>, animals: &mut Animals) {
     for fx in fxs {
         match fx {
             Fx::Formation(owner, kind, hold) => {
@@ -139,10 +139,13 @@ pub(in crate::rules) fn apply(
             }
             Fx::Asteroids { units, path, closest, mode, speed, tumble } => {
                 let path = path_points(env.paths, &path);
-                env.asteroids.write(crate::combat::AsteroidSetup { units, path, closest, mode, speed, tumble });
+                env.asteroids.write(crate::combat::AsteroidSetup { units, path, closest, mode, draw: Some(crate::combat::BeltDraw { speed, tumble }) });
             }
-            Fx::Path { units, path, closest, looping } => {
-                follow_path(ships, animals, &units, &path_points(env.paths, &path), closest, looping);
+            Fx::Path { units, path, closest, mode, fleet } => {
+                let path = path_points(env.paths, &path);
+                follow_path(ships, animals, env.dragons, env.fleets, fleet, &units, &path, closest, mode);
+                // The group's rocks on their own path controller, with the follow mode as it is (#951).
+                env.asteroids.write(crate::combat::AsteroidSetup { units, path, closest, mode, draw: None });
             }
             Fx::MeteorPath { group, path, closest, mode } => {
                 let path = path_points(env.paths, &path);
@@ -151,10 +154,11 @@ pub(in crate::rules) fn apply(
             Fx::MeteorSpeed(group, speed) => {
                 env.meteors.write(crate::nebula::MeteorRoute::Speed { group, speed });
             }
+            // A whale's throttle (`Swim::set_speed`); a dragon takes no velocity from the rules.
             Fx::Velocity(u, v) => {
                 for e in u {
-                    if let Ok((_, mut animal, ..)) = animals.get_mut(e) {
-                        animal.speed = v;
+                    if let Ok((.., Some(mut swim))) = animals.get_mut(e) {
+                        swim.set_speed(v);
                     }
                 }
             }
@@ -180,25 +184,21 @@ pub(in crate::rules) fn apply(
             }),
             // An island's core goes to 0 and the destroyed check follows (`combat::deaths`, #950): an armed asteroid with a vital section
             // breaks up and leaves; a base or volcano is only marked dead (no longer a target, still drawn). A dragon is never destroyed:
-            // its core is 0 already, and the check exempts it, so the action does nothing to it. PROVISIONAL: a ship is still
-            // removed at once here (the original takes it through the same check, which would start its breakup and lifeboats).
+            // its core is 0 already, and the check exempts it, so the action does nothing to it.
             Fx::Destroy(u) => {
-                // PROVISIONAL (#950: read, not measured): islands. A rule's destruction is nobody's kill, as for a ship: the last shooter
-                // loses the credit.
+                // The core to 0, then the destroyed check (`combat::deaths`, #950; PROVISIONAL: read, not measured): a ship or island with
+                // a vital section starts the destruction sequence (breakup, lifeboats when its flag is set), one without is only
+                // marked dead, a ship under a script floor is left at 0 until the floor goes, a dragon is untouched. A rule's
+                // destruction is nobody's kill (`combat::RuleDestroyed`).
                 each_island(env.bases, &u, |_, h| h.core = 0.0);
-                let islands: Vec<Entity> = u.iter().copied().filter(|e| env.bases.get(*e).is_ok_and(|b| b.3.is_some())).collect();
-                commands.queue(move |w: &mut World| {
-                    if let Some(mut last) = w.get_resource_mut::<crate::combat::LastDamager>() {
-                        for e in &islands {
-                            last.0.remove(e);
-                        }
-                    }
-                });
+                let mut struck: Vec<Entity> = u.iter().copied().filter(|e| env.bases.get(*e).is_ok_and(|b| b.3.is_some())).collect();
                 each_ship(ships, u, |s| {
                     s.health.core = 0.0;
-                    s.health.destroyed = true;
-                    *s.visibility = Visibility::Hidden;
-                })
+                    struck.push(s.entity);
+                });
+                for e in struck {
+                    commands.entity(e).insert(crate::combat::RuleDestroyed);
+                }
             }
             // Retail `Teleport Group/Unit`: every member goes to the first point. This engine keeps the group's layout round it, moves a hull
             // that would land in another to the nearest free spot and leaves the ships at rest (docs/re/collision.md "Teleport and overlap").
@@ -226,18 +226,20 @@ pub(in crate::rules) fn apply(
             }
             // Not retail: `OP Follow Group`. A later order of any kind (path, attack, ram, hold, clear) replaces it; the mission AI keeps the
             // station (rules/systems/mission_ai.rs).
+            // PROVISIONAL (#288 step 2b): on a Captain_Human ship, which the mission AI never keeps on station, a player's move order
+            // stands, as before the order slot.
             Fx::Follow { units, group, station, distance } => each_ship(ships, units, |s| {
-                s.mission.follow = Some(crate::rules::FollowOrder { group: group.clone(), station, distance, leader: None });
-                s.mission.attack.clear();
-                s.mission.ram = false;
-                s.mission.looping = None;
-                s.mission.stop_at_end = false;
+                s.helmsman.stop_at_end = false;
+                if s.mission.human && s.order.destination().is_some() {
+                    return;
+                }
+                s.order.push(crate::helm::Order::Follow(crate::rules::FollowOrder { group: group.clone(), station, distance, leader: None }));
             }),
             Fx::Dock(dockers, dockees) => {
                 for d in dockers {
                     // docking.rs steers and stops the docker itself
-                    if let Ok(RuleShipItem { mission: mut ms, .. }) = ships.get_mut(d) {
-                        ms.stop_at_end = false;
+                    if let Ok(RuleShipItem { helmsman: mut hm, .. }) = ships.get_mut(d) {
+                        hm.stop_at_end = false;
                     }
                     if let Some(t) = dockees.first() {
                         env.dock.write(DockMsg::Dock { docker: d, dockee: *t });
@@ -276,10 +278,10 @@ pub(in crate::rules) fn apply(
                 if s.health.destroyed || s.abandoned {
                     return;
                 }
-                s.ship.halt();
+                crate::helm::halt(&mut s.ship);
                 s.ship.cap = 0.0;
                 s.mission.hold_fire = true;
-                s.mission.attack.clear();
+                s.order.end_attack();
                 s.mission.ordered = None;
                 commands.entity(s.entity).insert(crate::lifeboats::Abandoned);
             }),
@@ -378,7 +380,7 @@ pub(in crate::rules) fn apply(
                     if env.bases.contains(e) {
                         commands.entity(e).insert(if v { Visibility::Inherited } else { Visibility::Hidden });
                     }
-                    if let Ok((_, mut animal, _, mut vis)) = animals.get_mut(e) {
+                    if let Ok((_, mut animal, _, mut vis, _)) = animals.get_mut(e) {
                         animal.visible = v;
                         *vis = if v { Visibility::Inherited } else { Visibility::Hidden };
                     }
@@ -399,30 +401,20 @@ pub(in crate::rules) fn apply(
                 }
             }
             Fx::Banner(u, bn) => each_ship(ships, u, |s| s.mission.banner.clone_from(&bn)),
-            Fx::Ram(u, g) => each_ship(ships, u, |s| {
-                s.mission.follow = None;
-                s.mission.ram = true;
-                add_once(&mut s.mission.attack, &g);
-            }),
+            Fx::Ram(u, g) => each_ship(ships, u, |s| s.order.attack(&g, true)),
             Fx::Attack(u, g) => {
                 each_dragon(env.dragons, &u, |d| add_once(&mut d.attack, &g));
-                each_ship(ships, u, |s| {
-                    s.mission.follow = None;
-                    add_once(&mut s.mission.attack, &g);
-                });
+                each_ship(ships, u, |s| s.order.attack(&g, false));
             }
-            // Only script-given orders are cleared: the human's own course and throttle stay.
+            // Only script-given orders are cleared: the human's own course and throttle, and a player's move order to a captain, stay. A
+            // dock, tow, grapple or board order stays too, as its routine did before it was an order (#288; PROVISIONAL: not read).
             Fx::Clear(u) => {
                 each_dragon(env.dragons, &u, |d| d.attack.clear());
                 each_ship(ships, u, |s| {
-                    s.mission.follow = None;
-                    s.mission.attack.clear();
-                    s.mission.ram = false;
-                    s.mission.looping = None;
+                    let primary = s.primary;
+                    s.order.end_if(|o| !matches!(o, crate::helm::Order::Move(_)) && o.routine().is_none() && !(primary && matches!(o, crate::helm::Order::Course)));
                     if !s.primary {
-                        s.ship.waypoints.clear();
-                        s.ship.order = EngineOrder::Stop;
-                        s.ship.goal = None;
+                        crate::helm::halt(&mut s.ship);
                     }
                 });
             }
@@ -430,20 +422,25 @@ pub(in crate::rules) fn apply(
                 // Islands and dragons take it through the same hit routine (#950; PROVISIONAL, no retail script aims it at one): no
                 // attacker, so only an island of a human player takes the factor (no dragon is a human player's).
                 let (lib, difficulty) = (env.lib, env.difficulty);
+                // The scars it scatters (#964): on each ship and island that is neither dying nor fully invulnerable.
+                let mut scarred: Vec<Entity> = u.iter().copied().filter(|&e| matches!(env.bases.get(e), Ok((.., Some((_, h)))) if !h.destroyed)).collect();
                 each_island(env.bases, &u, |(base, owner), h| {
                     let scale = difficulty.scale(None, difficulty.human(None, owner));
-                    crate::combat::fraction_hit(&lib.classes[base.class], h, p, 0.0, scale);
+                    crate::combat::fraction_hit(&lib.classes[base.class], h, p, 0.0, scale, None);
                 });
                 for &e in &u {
                     if let Ok((d, Some(mut h))) = env.dragons.get_mut(e) {
-                        crate::combat::fraction_hit(d.class(lib), &mut h, p, 0.0, difficulty.scale(None, false));
+                        crate::combat::fraction_hit(d.class(lib), &mut h, p, 0.0, difficulty.scale(None, false), None);
                     }
                 }
                 each_ship(ships, u, |s| {
                     // No attacker: only a human player's ships take the difficulty factor, by owner; an allied computer ship (mission 2's
                     // SS Coventry) takes the damage whole.
                     let human = env.difficulty.human(None, s.ship.side);
-                    let core = crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, s.mission.invuln, env.difficulty.scale(None, human));
+                    if !s.health.destroyed && s.mission.invuln < 1.0 {
+                        scarred.push(s.entity);
+                    }
+                    let core = crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, s.mission.invuln, env.difficulty.scale(None, human), Some(&s.ship));
                     // No attacker: the core it takes counts only as the owner's damage taken.
                     let victim = s.entity;
                     if core > 0.0 {
@@ -453,15 +450,20 @@ pub(in crate::rules) fn apply(
                             }
                         });
                     }
-                })
+                });
+                commands.queue(move |w: &mut World| {
+                    if let Some(mut out) = w.get_resource_mut::<Messages<crate::decals::Scatter>>() {
+                        out.write_batch(scarred.into_iter().map(|owner| crate::decals::Scatter { owner, fraction: p }));
+                    }
+                });
             }
             // The ship's one hold, the right-click menu's Hold (`ship::set_hold`), on every map: the controls stop at once (a later
             // order in the same pass still counts), the marker follows. Ships only: a dragon is not held.
             Fx::Hold(u, on) => {
                 for e in u {
-                    let Ok(RuleShipItem { ship: mut sh, pilot, mission: mut ms, .. }) = ships.get_mut(e) else { continue };
+                    let Ok(RuleShipItem { ship: mut sh, order: mut o, .. }) = ships.get_mut(e) else { continue };
                     if on {
-                        crate::ship::hold_stop(&mut sh, pilot.map(Mut::into_inner), &mut ms);
+                        crate::ship::hold_stop(&mut sh, &mut o);
                         commands.entity(e).insert(crate::ship::HoldPosition);
                     } else {
                         commands.entity(e).remove::<crate::ship::HoldPosition>();
@@ -475,17 +477,41 @@ pub(in crate::rules) fn apply(
                 }
             }
             Fx::Border(u, zone) => {
-                each_dragon(env.dragons, &u, |d| d.border.clone_from(&zone));
-                each_ship(ships, u, |s| s.mission.border.clone_from(&zone));
+                // A ship's or dragon's zone: the named polygon, or the world box when cleared (or the volume is unknown).
+                let polygon = zone.as_deref().map(|z| env.script.volume(z)).filter(|r| r.len() >= 3);
+                each_dragon(env.dragons, &u, |d| d.zone.set_polygon(polygon.cloned()));
+                each_ship(ships, u, |s| s.ship.zone.set_polygon(polygon.cloned()));
             }
             Fx::ReturnPoint(u, p) => {
-                each_dragon(env.dragons, &u, |d| d.home = Some(p));
-                each_ship(ships, u, |s| s.mission.return_point = Some(p));
+                each_dragon(env.dragons, &u, |d| d.zone.return_point = Some(p));
+                each_ship(ships, u, |s| s.ship.zone.return_point = Some(p));
             }
             Fx::Towable(u, on) => marker(commands, u, !on, crate::docking::NoTow),
             Fx::Movable(u, on) => marker(commands, u, !on, crate::collision::Pinned),
             Fx::Collidable(u, on) => marker(commands, u, !on, crate::collision::Ghost),
-            Fx::Captain(u, human) => each_ship(ships, u, |s| s.mission.human = human),
+            Fx::Captain(u, human) => {
+                let handed: Vec<Entity> = u.iter().copied().filter(|e| human && ships.contains(*e)).collect();
+                each_ship(ships, u, |s| s.mission.human = human);
+                // The original sets the owning player's control to human; here one human plays one fleet, so the ship's owner is
+                // handed over by moving the ship into the human's fleet.
+                // Each ship in turn becomes the primary, so the last one ends up commanding: it is promoted first, then the others join
+                // the fleet under it (a promotion retires the command ship before it, which would remove a rule-placed one).
+                if let Some(&last) = handed.last() {
+                    commands.queue(move |w: &mut World| {
+                        let player = rules_human(w, last);
+                        crate::ship::promote(w, player, last, true);
+                        let Some(side) = crate::commands::fleet_of(w, player) else { return };
+                        for &e in &handed[..handed.len() - 1] {
+                            if w.get::<Health>(e).is_some_and(|h| !h.destroyed)
+                                && let Some(mut s) = w.get_mut::<Ship>(e)
+                            {
+                                s.side = side;
+                            }
+                        }
+                        crate::ship::reconcile_fleets(w);
+                    });
+                }
+            }
             Fx::Cloak(u, on, ai_override) => {
                 // Through the cloak's own gates only (`cloak::rule_order`): a TRUE inside the 5 s idle gate does nothing.
                 for e in u {
@@ -529,7 +555,7 @@ pub(in crate::rules) fn apply(
                             let side = Vec3::new(ops::cos(heading), 0.0, -ops::sin(heading));
                             tf.translation = p + side * (r + 8.0 + 6.0 * k as f32);
                             sh.heading = heading;
-                            sh.waypoints.clear();
+                            crate::helm::drop_course(&mut sh);
                             sh.speed = 0.0;
                         }
                     }
@@ -573,11 +599,11 @@ fn place(
     env: &FxEnv,
     commands: &mut Commands,
     ships: &mut Query<RuleShip>,
-    animals: &mut Query<(Entity, &mut crate::environment::SpaceAnimal, &mut Transform, &mut Visibility), Without<Ship>>,
+    animals: &mut Animals,
 ) {
-    if let Ok(RuleShipItem { ship: mut sh, transform: mut tf, mission, primary, .. }) = ships.get_mut(e) {
+    if let Ok(RuleShipItem { ship: mut sh, transform: mut tf, mission, primary, mut order, .. }) = ships.get_mut(e) {
         tf.translation = p;
-        sh.waypoints.clear();
+        crate::helm::drop_course(&mut sh);
         let human = mission.human || primary;
         if let Some(hulls) = retail_fix {
             let bounds = env.lib.classes[sh.class].collision_bounds;
@@ -585,11 +611,9 @@ fn place(
             tf.translation = crate::collision::spot::free_spot(bounds, rotation, p, hulls);
             hulls.push(crate::collision::spot::hull(bounds, &Transform { rotation, ..*tf }));
             super::teleport::stop(&mut sh, human);
-            commands.queue(move |w: &mut World| {
-                if human && let Some(mut pilot) = w.get_mut::<crate::ship::FleetPilot>(e) {
-                    pilot.destination = None;
-                }
-            });
+            if human {
+                order.end_move();
+            }
         }
         if clear_speed {
             sh.speed = 0.0;
@@ -604,9 +628,13 @@ fn place(
             sh.heading = h;
             tf.rotation = Quat::from_rotation_y(h);
         }
-    } else if let Ok((_, mut animal, mut tf, _)) = animals.get_mut(e) {
+    } else if let Ok((_, _, mut tf, _, swim)) = animals.get_mut(e) {
+        // Nothing else: a whale keeps its velocity and path (the original sets the position only), but a pending teleport-loop jump
+        // would undo the rule's position.
         tf.translation = p;
-        animal.velocity = Vec3::ZERO;
+        if let Some(mut swim) = swim {
+            swim.placed();
+        }
     } else if env.bases.contains(e) {
         // Scenery (wrecks): move the model and its collision body together.
         commands.queue(move |w: &mut World| {

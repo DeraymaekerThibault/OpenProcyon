@@ -20,8 +20,8 @@ pub struct Lifeboat;
 #[derive(Component)]
 pub struct Abandoned;
 
-/// A ship was destroyed in combat (core hit points gone, or the dev kill keys). Scripted `Destroy Group/Unit` is not reported:
-/// whether it starts the original's lifeboat-spawning explosion state is unverified (docs/re/lifeboats.md §4.3).
+/// A ship's destruction sequence started (`combat::deaths`: its core hit points gone, from combat, the dev kill keys or a rule's
+/// `Destroy Group/Unit`, #950; docs/re/lifeboats.md §4.3).
 #[derive(Message)]
 pub struct ShipLost(pub Entity);
 /// Not retail: for the summary's counts, a lifeboat was picked up by this ship.
@@ -45,14 +45,8 @@ pub fn drift(rng: &mut crate::combat::Rng) -> (Vec2, f32) {
     (offset, (0.2 + 0.8 * rng.f()).clamp(0.0, 1.0))
 }
 
-/// Surface distance between two bounding spheres; <= 0 means contact.
-pub fn surface_distance(a: (Vec3, f32), b: (Vec3, f32)) -> f32 {
-    a.0.distance(b.0) - a.1 - b.1
-}
-
 fn world_sphere(lib: &Library, ship: &Ship, tf: &Transform) -> (Vec3, f32) {
-    let (c, r) = lib.classes[ship.class].sphere;
-    (tf.transform_point(c), r)
+    crate::geom::world_sphere(lib.classes[ship.class].sphere, tf)
 }
 
 pub fn plugin(app: &mut App) {
@@ -99,7 +93,7 @@ fn lifeboats(
         let Some((d, cm, by)) = ships
             .iter()
             .filter(|(_, _, _, h, _)| !h.destroyed)
-            .map(|(e, s, tf, _, m)| (surface_distance(sphere, world_sphere(&lib, s, tf)), (m, names.owner(s.side)), e))
+            .map(|(e, s, tf, _, m)| (crate::geom::surface_distance(sphere, world_sphere(&lib, s, tf)), (m, names.owner(s.side)), e))
             .min_by(|a, b| a.0.total_cmp(&b.0))
         else {
             continue;
@@ -159,21 +153,13 @@ fn launch(
         let to = Vec3::new(offset.x, 0.0, -offset.y);
         let heading = if to.length_squared() > 1e-6 { crate::geom::heading_of(to) } else { ship.heading };
         let id = crate::spawn_ship(commands, assets, lib, fxl, &boat.name, ship.side, tf.translation, heading, None);
+        // The boat keeps its owner; the relation test makes it friendly to everyone. Its far drift point goes through its follower,
+        // so its border zone (the world box) clamps it to the map's edge.
+        let mut sail = Ship { heading, order: EngineOrder::Full, throttle: Some(throttle), ..Ship::new(lib.index(&boat.name), ship.side) };
+        sail.zone.world = ship.zone.world;
+        sail.set_course(tf.translation, [tf.translation + to * 10000.0]);
         // Removed after the insert: inserting a `Ship` adds a missing `MissionShip` back (a required component).
-        commands
-            .entity(id)
-            .insert((
-                Lifeboat,
-                Ship {
-                    heading,
-                    order: EngineOrder::Full,
-                    waypoints: vec![tf.translation + to * 10000.0],
-                    throttle: Some(throttle),
-                    // The boat keeps its owner; the relation test makes it friendly to everyone.
-                    ..Ship::new(lib.index(&boat.name), ship.side)
-                },
-            ))
-            .remove::<(crate::boarding::Boardable, MissionShip, crate::crew_arms::CrewArms)>();
+        commands.entity(id).insert((Lifeboat, sail)).remove::<(crate::boarding::Boardable, MissionShip, crate::crew_arms::CrewArms)>();
         present.push((None, owner.clone()));
     }
 }

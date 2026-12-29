@@ -115,3 +115,11 @@ fn a_think_says_where_to_steer_and_applies_the_follow_mode() {
     f.set(path.clone(), 0, PathMode::Loop);
     assert!((1..16).all(|k| !f.due(k as f32 * crate::gametime::TICK_SECS, 0)) && f.due(16.0 * crate::gametime::TICK_SECS, 0));
 }
+
+/// #979: a point where the path turns straight back (out and back) is reached once passed along the leg coming in, not at once.
+#[test]
+fn a_point_where_the_path_turns_straight_back_is_reached_once_passed() {
+    let path = [Vec3::ZERO, Vec3::NEG_Z * 100.0, Vec3::ZERO];
+    assert!(!crossed(&path, 1, Vec3::NEG_Z * 90.0, true), "short of the turn");
+    assert!(crossed(&path, 1, Vec3::NEG_Z * 101.0, true), "past it");
+}

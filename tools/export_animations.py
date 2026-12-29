@@ -1,10 +1,14 @@
-"""Mesh scene animation clips: assets/data/animations.json = {scene: [{name, duration, motions: [{node, target, channels}]}]}.
-`target` is the animated element's name (mesh layer, node or bone); `channels` are six keyframe lists in the order x, y, z position
-and yaw, pitch, roll (radians); a keyframe is [time, value, smoothing, tension, continuity, bias, in tangent, out tangent].
+"""Mesh scene animation clips: assets/data/animations.json = {scene: [{name, duration, motions: [{node, target, parent, pos, pivot,
+rot, channels}]}]}.
+`target` is the element's name (mesh layer, node or bone); `channels` are six keyframe lists in the order x, y, z position and yaw,
+pitch, roll (radians); a keyframe is [time, value, smoothing, tension, continuity, bias, in tangent, out tangent]. `parent` (the parent's
+`node` id, -1 for the root), `pos`, `pivot` and `rot` (yaw, pitch, roll) are the element's rest values: a clip frame adds the channels
+to `pos` and `rot`, and the element sits at that position minus its pivot turned by that rotation, in its parent's frame
+(docs/re/effects.md). A clip lists the elements it animates, then, with empty channels, every element above them (their rest poses
+carry them) and every element below them (they follow): enough to rebuild each one's pose along its parent chain.
 Retail: 61 scenes, 65 clips. Ships carry one break-apart clip (ANIMATION00, 2-20 s, plays once), bases a looping windmill spin
-(ENVIRONMENT) or crane motion (CRANES), the three animals a swim cycle on their bones. Whether values are offsets from the rest
-pose: offsets (docs/re/effects.md). A motion on a mesh layer also carries the layer's `pivot` and rest `rot` (yaw, pitch, roll): the
-layer turns about its pivot, at its rest angles plus the clip's (only for a lone leaf layer under unrotated parents, see `export`). usage: python -m tools.export_animations <game_root> <assets_dir>"""
+(ENVIRONMENT) or crane motion (CRANES), the three animals a swim cycle on their bones. usage: python -m tools.export_animations
+<game_root> <assets_dir>"""
 
 import struct
 from pathlib import Path
@@ -15,54 +19,54 @@ from tools.jsonio import write
 from tools.msb import parse_scene
 
 
-def rounded(clip, names, layers):
+def r5(values):
+    return [round(v, 5) if isinstance(v, float) else v for v in values]
+
+
+def rounded(clip, elements):
+    """One clip with the rest values of every element its motions need (`elements`: {id: element})."""
+    channels = {m["node"]: m["channels"] for m in clip["motions"]}
+    kids = {}
+    for e in elements.values():
+        kids.setdefault(e["parent"], []).append(e["id"])
+    needed = set()
+    for i in channels:
+        j = i
+        while j in elements and j not in needed:  # the element and everything above it
+            needed.add(j)
+            j = elements[j]["parent"]
+        below = list(kids.get(i, []))
+        while below:  # everything below it
+            j = below.pop()
+            if j not in needed:
+                needed.add(j)
+                below += kids.get(j, [])
+    order = list(channels) + sorted(needed - set(channels))
     return dict(
         name=clip["name"],
         duration=round(clip["duration"], 5),
         motions=[
             dict(
-                node=m["node"],
-                target=names.get(m["node"]),
+                node=i,
+                target=elements[i]["name"] if i in elements else None,
                 **(
                     dict(
-                        pivot=[round(v, 5) for v in layers[m["node"]]["pivot"]],
-                        rot=[round(v, 5) for v in layers[m["node"]]["rot"]],
+                        parent=elements[i]["parent"],
+                        pos=r5(elements[i]["pos"]),
+                        pivot=r5(elements[i]["pivot"]),
+                        rot=r5(elements[i]["rot"]),
                     )
-                    if m["node"] in layers
+                    if i in elements
                     else {}
                 ),
                 channels=[
-                    [
-                        [round(v, 5) if isinstance(v, float) else v for v in key]
-                        for key in channel
-                    ]
-                    for channel in m["channels"]
+                    [r5(key) for key in channel]
+                    for channel in channels.get(i, [[]] * 6)
                 ],
             )
-            for m in clip["motions"]
+            for i in order
         ],
     )
-
-
-def lone_leaf_layers(scene):
-    """{id: element} of the mesh layers whose pivot and rest angles are exported: no layer under them, no rotated parent, a name
-    used once. PROVISIONAL: the remake places layers flat (no parent hierarchy) and by name, so crane arms and repeated names keep
-    the rest-less pose until the scene hierarchy is built."""
-    elements = {e["id"]: e for g in ("nodes", "meshes") for e in scene[g]}
-
-    def turned(i):
-        e = elements.get(elements[i]["parent"])
-        return bool(e) and (any(abs(v) > 1e-6 for v in e["rot"]) or turned(e["id"]))
-
-    names = [e["name"] for e in scene["meshes"]]
-    parents = {e["parent"] for e in scene["meshes"]}
-    return {
-        e["id"]: e
-        for e in scene["meshes"]
-        if not turned(e["id"])
-        and e["id"] not in parents
-        and names.count(e["name"]) == 1
-    }
 
 
 def export(root, out):
@@ -76,13 +80,10 @@ def export(root, out):
             )  # unreadable (modded) scene: no animations
             continue
         if scene["animations"]:
-            names = {
-                e["id"]: e["name"]
-                for g in ("nodes", "meshes", "bones")
-                for e in scene[g]
+            elements = {
+                e["id"]: e for g in ("nodes", "meshes", "bones") for e in scene[g]
             }
-            layers = lone_leaf_layers(scene)
-            scenes[msb.stem] = [rounded(c, names, layers) for c in scene["animations"]]
+            scenes[msb.stem] = [rounded(c, elements) for c in scene["animations"]]
     (Path(out) / "data").mkdir(exist_ok=True)
     write(Path(out) / "data/animations.json", scenes)
     print(

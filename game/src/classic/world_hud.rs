@@ -12,34 +12,26 @@ pub fn plugin(app: &mut App) {
 }
 
 #[derive(Component)]
-struct LobMarker(crate::combat::LobKind, bool);
+struct LobMarker(String);
 
-/// The armed lob bank's ground marker: a flat retail mesh (one per weapon, plus a "no firing solution" twin) lying on the sea at
-/// the point under the mouse. PROVISIONAL: drawn at the mesh's own size (about 7 radius, the data says `LobIcon WorldSpace Radius` 10)
+/// The armed lob bank's ground marker: its gun's `lob_marker` model (retail: a flat mesh per weapon, plus a "no firing solution"
+/// twin) lying on the sea at the point under the mouse. PROVISIONAL: drawn at the mesh's own size (about 7 radius, the data says `LobIcon WorldSpace Radius` 10)
 /// and on the plane itself (the data's `Z Plane Offset: LobIcon` is -3; the retail draw call ignores both).
-fn lob_marker(mut commands: Commands, assets: Res<AssetServer>, aim: Res<crate::combat::LobAim>, mut shown: Query<(Entity, &LobMarker, &mut Transform)>) {
-    let Some(a) = aim.0 else {
+fn lob_marker(mut commands: Commands, assets: Res<AssetServer>, lib: Res<Library>, aim: Res<crate::combat::LobAim>, mut shown: Query<(Entity, &LobMarker, &mut Transform)>) {
+    let Some((a, model)) = aim.0.as_ref().and_then(|a| Some((a, a.marker(&lib)?))) else {
         for (e, ..) in &shown {
             commands.entity(e).despawn();
         }
         return;
     };
     if let Ok((e, m, mut tf)) = shown.single_mut() {
-        if (m.0, m.1) == (a.kind, a.solution) {
+        if m.0 == model {
             tf.translation = a.point;
             return;
         }
         commands.entity(e).despawn();
     }
-    let weapon = ["GRAVCHARGE", "NOVAMORTAR", "STARMORTAR"][a.kind.index()];
-    let twin = if a.solution { "" } else { "_HAS_NO_FIRING_SOLUTION" };
-    commands.spawn((
-        LobMarker(a.kind, a.solution),
-        crate::Scenario,
-        Transform::from_translation(a.point),
-        Visibility::default(),
-        crate::data::scene(&assets, &format!("LOBTARGET_{weapon}{twin}.glb")),
-    ));
+    commands.spawn((LobMarker(model.into()), crate::Scenario, Transform::from_translation(a.point), Visibility::default(), crate::data::scene(&assets, model)));
 }
 
 #[derive(Component)]

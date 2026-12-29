@@ -200,12 +200,21 @@ pub fn project(camera: &Camera, gt: &GlobalTransform, world: Vec3) -> Option<Vec
 }
 
 /// An armed indirect bank takes this click as its shot target (a click with no ground point under it keeps the bank armed).
-fn armed_shot(c: &Controlled, ray: Ray3d, armed: &mut combat::ArmedBank, lob: &combat::LobAim, sfx: &mut MessageWriter<audio::Sfx>, orders: &mut Orders) -> bool {
+fn armed_shot(
+    c: &Controlled,
+    ray: Ray3d,
+    armed: &mut combat::ArmedBank,
+    (lob, lib): (&combat::LobAim, &Library),
+    sfx: &mut MessageWriter<audio::Sfx>,
+    orders: &mut Orders,
+) -> bool {
     let (true, Some(bank), Some(point)) = (c.direct, armed.0, ray_on_sea(ray)) else { return false };
     armed.0 = None;
     orders.send(Kind::Lob { ship: c.actor, shot: Some((bank, point)) });
-    // Retail plays a sound only for gravity charges (PROVISIONAL: star/nova silent as decoded, unconfirmed in play)
-    if let Some(a) = lob.0.filter(|a| a.kind == crate::combat::LobKind::GravCharge) {
+    // Retail plays a sound only for gravity charges, a gun whose bullet is a gravity well (PROVISIONAL: star/nova silent as decoded,
+    // unconfirmed in play)
+    let grav = |a: &&combat::LobAimed| lib.guns.get(&a.gun).and_then(|g| lib.bullets.get(&g.bullet)).is_some_and(|b| b.payload.grav.is_some());
+    if let Some(a) = lob.0.as_ref().filter(grav) {
         sfx.write(audio::Sfx::ui(if a.solution { "HUD_LobWeapon_Accept" } else { "HUD_LobWeapon_Reject" }));
     }
     true
@@ -244,7 +253,7 @@ fn click_intent(c: &Controlled, ray: Ray3d, scene: &ClickScene, pointer: &Pointe
     // Attack Only Mode (held key): a click only picks targets, never a dock or a destination.
     let attack_only = pointer.binds.pressed(scene.keys, Act::AttackOnly);
     // An allied ship or base with dock points: left-click docks when it is dockable and in sight.
-    if let Some((e, ok)) = docks.under(ray, c.actor).filter(|_| !attack_only) {
+    if let Some((e, ok)) = docks.under(ray).filter(|_| !attack_only) {
         return Click::Dock(e, ok);
     }
     let hit = nearest_ship(scene.others, scene.lib, ray, |(e, _, s, h, m)| {
@@ -344,7 +353,7 @@ pub fn input(
             {
                 hover.0 = Some(p);
             }
-            if clicking && !armed_shot(&c, ray, &mut armed, &lob, &mut sfx, &mut orders) && !select_own(ray, &scene, &mut pointer.fleets, &mut orbit) {
+            if clicking && !armed_shot(&c, ray, &mut armed, (&lob, &lib), &mut sfx, &mut orders) && !select_own(ray, &scene, &mut pointer.fleets, &mut orbit) {
                 left_click(&c, ray, &scene, &mut pointer, &docks, &mut orders);
             }
         }
@@ -709,12 +718,12 @@ mod camera_tests {
         world.resource_mut::<Orbit>().focus = Some(ids[5]);
         world.get_mut::<Transform>(ids[5]).unwrap().translation = Vec3::X * 3000.0;
         world.run_system_once(environment::refresh_sensors).unwrap();
-        world.resource_mut::<environment::Sensors>().advance_sightings(None, 0.0, 0.0);
+        world.resource_mut::<environment::Sensors>().advance_sightings(0.0, 0.0);
         world.run_system_once(camera).unwrap();
         assert_eq!(world.get::<Transform>(cam).unwrap().translation, Vec3::new(0.0, 3.0, 60.0));
         world.get_mut::<Transform>(ids[5]).unwrap().translation = Vec3::X * 120.0;
         world.run_system_once(environment::refresh_sensors).unwrap();
-        world.resource_mut::<environment::Sensors>().advance_sightings(None, 1.5, 1.5); // the next once-a-second re-test
+        world.resource_mut::<environment::Sensors>().advance_sightings(1.5, 1.5); // the next once-a-second re-test
         world.run_system_once(camera).unwrap();
         assert_eq!(world.get::<Transform>(cam).unwrap().translation, Vec3::new(120.0, 3.0, 60.0));
         let shell = world.spawn(Transform::from_xyz(600.0, 0.0, 0.0)).id();
