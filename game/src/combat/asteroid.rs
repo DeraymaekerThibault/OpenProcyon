@@ -291,6 +291,7 @@ pub fn asteroid_deaths(
 }
 
 /// `--script asteroid`: frame a belt rock, then destroy it to smoke-test breakup and effects.
+/// `--script asteroid-damage`: same framing, then take half the rock's hit points and leave it intact so crack drawing can be checked.
 pub fn asteroid_demo(
     cfg: Res<crate::Config>,
     mut commands: Commands,
@@ -300,7 +301,8 @@ pub fn asteroid_demo(
     mut selected: Local<Option<Entity>>,
     mut killed: MessageWriter<Destroyed>,
 ) {
-    if cfg.script != Some(crate::smoke::Script::Asteroid) {
+    let damage_only = cfg.script == Some(crate::smoke::Script::AsteroidDamage);
+    if cfg.script != Some(crate::smoke::Script::Asteroid) && !damage_only {
         return;
     }
     if cfg.frame == 90
@@ -311,7 +313,16 @@ pub fn asteroid_demo(
         orbit.dist = 95.0;
         orbit.pitch = 0.35;
     }
-    if cfg.frame == 180
+    if damage_only
+        && cfg.frame == 120
+        && let Some(e) = *selected
+        && let Ok((_, mut rock, _)) = rocks.get_mut(e)
+    {
+        let half = (rock.hp * 0.5).max(0.0);
+        let _ = rock.strike(half, *player, Some(Side::Player), e);
+    }
+    if !damage_only
+        && cfg.frame == 180
         && let Some(e) = *selected
         && let Ok((_, mut rock, _)) = rocks.get_mut(e)
         && let Some(d) = rock.strike(f32::MAX, *player, Some(Side::Player), e)
