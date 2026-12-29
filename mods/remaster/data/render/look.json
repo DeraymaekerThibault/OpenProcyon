@@ -867,7 +867,7 @@
     "fracture_cool_seconds": 6,
     "crack_color": [1.0, 0.34, 0.08],
     "crack_glow": 0.7,
-    "crack_onset": 0.2,
+    "crack_onset": 0.05,
     "spark_count": 6,
     "spark_seconds": 0.35,
     "scorch_seconds": 5,
