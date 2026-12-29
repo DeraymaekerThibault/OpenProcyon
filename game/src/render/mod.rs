@@ -17,6 +17,7 @@
 //! - `tracers.rs`: streaks of light behind shells in flight (`shaders/tracer.wesl`);
 //! - `beams.rs`: beam guns (a mod feature) as a ribbon of light with a charge-up, a muzzle flare and sparks where it bites (`shaders/beam.wesl`);
 //! - `surfaces.rs`: relief, roughness and metal for the retail models' textured materials (`shaders/surface.wesl`);
+//! - `asteroids.rs`: ordinary rocks stay on the surfaces material; warm tint, and optional shared procedural meshes (`asteroid_mesh.rs`);
 //! - `sky.rs`: a dome over the baked sky with a near layer of gas that slides against it (`shaders/sky.wesl`);
 //! - `holes.rs`: black holes as a horizon, a bent sky and a spinning accretion disc (`shaders/blackhole.wesl`);
 //! - `nebulae.rs`: nebula clouds and solar storms as churning, glowing gas inside their retail shell (`shaders/nebula.wesl`), or with
@@ -50,6 +51,8 @@ mod holes;
 mod kit;
 mod lights;
 pub(crate) use lights::flicker_noise;
+mod asteroid_mesh;
+mod asteroids;
 mod materials;
 mod nebulae;
 mod replace;
@@ -143,6 +146,9 @@ pub struct Look {
     /// Beam guns (a mod feature, `combat/beam.rs`) drawn as light (`beams`, `shaders/beam.wesl`); none = the classic cylinders.
     pub beams: Option<beams::Beams>,
     pub surfaces: Option<surfaces::Surfaces>,
+    /// Ordinary asteroids (`combat::Asteroid`) keep their material. The block tints and can scale the mesh child, tile the
+    /// colour texture, and add shine, glow and rim. `mesh` replaces the visible mesh with a shared procedural rock. None, or a neutral block: no change.
+    pub asteroids: Option<asteroids::Asteroids>,
     pub bursts: Option<bursts::Bursts>,
     /// The retail smoke drawn as soft, lit, curling puffs (`shaders/puff.wesl`); none = the retail sprites.
     pub smoke: Option<smoke::Smoke>,
@@ -237,6 +243,7 @@ impl Look {
             tracers: tracers::parse(&v["tracers"]),
             beams: beams::parse(&v["beams"]),
             surfaces: surfaces::parse(&v["surfaces"]),
+            asteroids: asteroids::parse(&v["asteroids"]),
             bursts: bursts::parse(&v["bursts"]),
             smoke: smoke::parse(&v["smoke"]),
             materials: rules::parse(&v["materials"]),
@@ -347,6 +354,7 @@ pub fn plugin(app: &mut App) {
     trails::plugin(app, &look);
     tracers::plugin(app, &look);
     beams::plugin(app, &look);
+    asteroids::plugin(app, &look);
     surfaces::plugin(app, &look);
     bursts::plugin(app, &look);
     smoke::plugin(app, &look);
@@ -633,6 +641,7 @@ mod tests {
                 && look.nebulae.is_none()
                 && look.bolts.is_none()
                 && look.currents.is_none()
+                && look.asteroids.is_none()
         );
         assert_eq!((look.vignette, look.aberration_pulse, look.contact_shadows, look.sun_color, look.sun_intensity), (0.0, 0.0, false, Vec3::ONE, 1.0));
         assert_eq!(look.flags, crate::flag::Cloth::default());
@@ -665,6 +674,7 @@ mod tests {
             "flags": {"flutter": 1, "lit": true, "wind": true},
             "engines": {"colors": {"Navy": [0.3, 0.6, 1.0]}}, "wakes": {"planes": [0, 60, -60]},
             "tracers": {"bullets": [{"match": "Lancer", "color": [0.4, 0.7, 1]}]}, "surfaces": {"rules": [{"match": ["metal"], "metallic": 0.8}]},
+            "asteroids": {"brightness": 1.2, "tint": 0.1},
             "materials": {"rules": [{"match": ["hull"], "shader": "shaders/hull.wesl", "params": [1, 2, 3, 4]}], "skip": ["water"]},
             "black_holes": {"lensing": 2}, "nebulae": {"rules": [{"match": "Nebula"}]}, "currents": {"core": 2},
         }));
@@ -672,6 +682,7 @@ mod tests {
         assert_eq!(look.currents.as_ref().map(|c| c.core), Some(2.0));
         assert_eq!(look.black_holes.as_ref().map(|b| b.lensing), Some(2.0));
         assert!(look.tracers.is_some() && look.surfaces.is_some());
+        assert_eq!(look.asteroids.as_ref().map(|a| (a.brightness, a.tint, a.active())), Some((1.2, 0.1, true)));
         assert_eq!(look.materials.as_ref().map(|m| (m.rules.len(), m.find("hull.tga"), m.find("water"))), Some((1, Some(0), None)));
         assert!(lights::light_for(&look.lights, "Explosion_Medium").is_some());
         assert!(look.sails.is_some() && look.engines.is_some() && look.wakes.is_some());
