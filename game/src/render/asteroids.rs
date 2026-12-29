@@ -73,6 +73,28 @@ pub struct Asteroids {
     pub fracture_glow_color: Vec3,
     /// Not retail: Seconds for the glow to fade to nothing. The rock colour underneath is unchanged.
     pub fracture_cool_seconds: f32,
+    /// Not retail: Emissive crack colour. Unused while `crack_glow` is 0.
+    pub crack_color: Vec3,
+    /// Not retail: Crack brightness. 0 = no cracks.
+    pub crack_glow: f32,
+    /// Not retail: Damage fraction (0 intact, 1 destroyed) before cracks appear.
+    pub crack_onset: f32,
+    /// Not retail: Spark quads at a weapon hit. 0 = none.
+    pub spark_count: u32,
+    /// Not retail: How long those sparks last.
+    pub spark_seconds: f32,
+    /// Not retail: How long the dark hit mark lasts.
+    pub scorch_seconds: f32,
+    /// Not retail: Opacity of that mark. 0 = no mark.
+    pub scorch_dark: f32,
+    /// Not retail: Opacity of the faint trail behind a fragment or chip. 0 = no trail.
+    pub trail_alpha: f32,
+    /// Not retail: Seconds a trail mote lasts.
+    pub trail_seconds: f32,
+    /// Not retail: Chance a rock gets mineral sparkles. 0 = none. Drawn from a hash, not the battle stream.
+    pub glint_chance: f32,
+    /// Not retail: Brightness of those sparkles.
+    pub glint_glow: f32,
     /// Procedural stand-in meshes. None, or `enable` false: the authored mesh stays.
     pub mesh: Option<RockMesh>,
 }
@@ -118,6 +140,11 @@ impl Asteroids {
             || self.explosion_opacity != 1.0
             || self.fracture_roughness > 0.0
             || self.fracture_glow > 0.0
+            || self.crack_glow > 0.0
+            || self.spark_count > 0
+            || self.scorch_dark > 0.0
+            || self.trail_alpha > 0.0
+            || self.glint_chance > 0.0
     }
 
     /// Colour, tiling, relief, specular, emissive or rim. Scale and the mesh swap are separate.
@@ -149,6 +176,17 @@ pub fn parse(v: &Value) -> Option<Asteroids> {
         fracture_glow: num(&v["fracture_glow"], 0.0).clamp(0.0, 8.0),
         fracture_glow_color: rgb(&v["fracture_glow_color"]).unwrap_or(Vec3::new(1.0, 0.42, 0.12)).max(Vec3::ZERO),
         fracture_cool_seconds: num(&v["fracture_cool_seconds"], 6.0).clamp(0.2, 30.0),
+        crack_color: rgb(&v["crack_color"]).unwrap_or(Vec3::new(1.0, 0.34, 0.08)).max(Vec3::ZERO),
+        crack_glow: num(&v["crack_glow"], 0.0).clamp(0.0, 4.0),
+        crack_onset: num(&v["crack_onset"], 0.2).clamp(0.0, 0.9),
+        spark_count: count(&v["spark_count"], 0, 0, 24),
+        spark_seconds: num(&v["spark_seconds"], 0.4).clamp(0.05, 3.0),
+        scorch_seconds: num(&v["scorch_seconds"], 5.0).clamp(0.2, 20.0),
+        scorch_dark: num(&v["scorch_dark"], 0.0).clamp(0.0, 1.0),
+        trail_alpha: num(&v["trail_alpha"], 0.0).clamp(0.0, 0.5),
+        trail_seconds: num(&v["trail_seconds"], 0.6).clamp(0.1, 3.0),
+        glint_chance: num(&v["glint_chance"], 0.0).clamp(0.0, 1.0),
+        glint_glow: num(&v["glint_glow"], 0.0).clamp(0.0, 4.0),
         mesh: v["mesh"].is_object().then(|| parse_mesh(&v["mesh"])),
     })
 }
@@ -300,7 +338,7 @@ pub fn plugin(app: &mut App, look: &Look) {
         app.add_systems(Update, style_classic);
     }
     // After the mesh fit, so the stored child pose already includes it. The entity transform is never written.
-    app.add_systems(Update, (lag_fragments, tone_break_fx, cool_fractures).after(style_classic));
+    app.add_systems(Update, (lag_fragments, tone_break_fx, cool_fractures, damage_cracks, impact_marks, dust_trails, fade_billboards, mineral_glints).after(style_classic));
 }
 
 fn glow_of(rock: &Asteroids) -> Glow {
@@ -615,6 +653,452 @@ fn cool_fractures(mut commands: Commands, time: Res<Time>, mut hot: Query<(Entit
     }
 }
 
+/// Not retail: 0 below `onset`, then rising to 1 at full damage.
+pub(crate) fn crack_strength(damage: f32, onset: f32) -> f32 {
+    let onset = onset.clamp(0.0, 0.95);
+    if damage <= onset { 0.0 } else { ((damage - onset) / (1.0 - onset)).clamp(0.0, 1.0) }
+}
+
+#[derive(Component)]
+struct CrackMem {
+    max_hp: f32,
+    shown: f32,
+    mesh: Handle<Mesh>,
+    mat: Handle<StandardMaterial>,
+}
+
+fn crack_material(rock: &Asteroids, strength: f32) -> StandardMaterial {
+    StandardMaterial {
+        base_color: unlit_glow(rock.crack_color, rock.crack_glow, strength),
+        emissive: LinearRgba::rgb(rock.crack_color.x * rock.crack_glow, rock.crack_color.y * rock.crack_glow, rock.crack_color.z * rock.crack_glow),
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    }
+}
+
+fn spawn_crack_mesh(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    mats: &mut Assets<StandardMaterial>,
+    rock: &Asteroids,
+    entity: Entity,
+    radius: f32,
+    strength: f32,
+) -> (Handle<Mesh>, Handle<StandardMaterial>) {
+    let mesh = meshes.add(crack_mesh(radius, strength, entity.to_bits() as u32));
+    let mat = mats.add(crack_material(rock, strength));
+    attach(commands, entity, (Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), RockLook, Transform::IDENTITY, bevy::light::NotShadowCaster));
+    (mesh, mat)
+}
+
+fn paint_crack(mat: &mut StandardMaterial, rock: &Asteroids, strength: f32) {
+    mat.emissive = LinearRgba::rgb(rock.crack_color.x * rock.crack_glow, rock.crack_color.y * rock.crack_glow, rock.crack_color.z * rock.crack_glow);
+    mat.base_color = unlit_glow(rock.crack_color, rock.crack_glow, strength);
+}
+
+/// Emissive cracks in the rock's local frame. Reads hit points and does not write them.
+/// A rock first seen intact keeps `CrackMem` so later damage can still spawn the mesh.
+fn damage_cracks(
+    mut commands: Commands,
+    look: Res<Look>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut rocks: Query<(Entity, &crate::combat::Asteroid, Option<&mut CrackMem>), Without<crate::combat::BreakShard>>,
+) {
+    let Some(rock) = look.asteroids.as_ref().filter(|a| a.crack_glow > 0.0) else { return };
+    for (e, body, mem) in &mut rocks {
+        let max_hp = mem.as_ref().map(|m| m.max_hp).unwrap_or(body.hp).max(body.hp).max(1e-3);
+        let damage = (1.0 - body.hp / max_hp).clamp(0.0, 1.0);
+        let strength = crack_strength(damage, rock.crack_onset);
+        let spawned = mem.as_ref().is_some_and(|m| m.mesh != Handle::default());
+        if let Some(mut mem) = mem {
+            mem.max_hp = max_hp;
+            if !spawned {
+                if strength > 0.0 {
+                    let (mesh, mat) = spawn_crack_mesh(&mut commands, &mut meshes, &mut mats, rock, e, body.radius, strength);
+                    mem.shown = strength;
+                    mem.mesh = mesh;
+                    mem.mat = mat;
+                }
+                continue;
+            }
+            let rebuild = (mem.shown - strength).abs() > 0.08;
+            if rebuild {
+                mem.shown = strength;
+                if let Some(mut mesh) = meshes.get_mut(&mem.mesh) {
+                    *mesh = crack_mesh(body.radius, strength, e.to_bits() as u32);
+                }
+            }
+            if mem.mat != Handle::default()
+                && let Some(mut mat) = mats.get_mut(&mem.mat)
+            {
+                paint_crack(&mut mat, rock, strength);
+            }
+        } else if strength > 0.0 {
+            let (mesh, mat) = spawn_crack_mesh(&mut commands, &mut meshes, &mut mats, rock, e, body.radius, strength);
+            commands.entity(e).try_insert(CrackMem { max_hp, shown: strength, mesh, mat });
+        } else {
+            commands.entity(e).try_insert(CrackMem { max_hp, shown: 0.0, mesh: Handle::default(), mat: Handle::default() });
+        }
+    }
+}
+
+fn crack_mesh(radius: f32, strength: f32, seed: u32) -> Mesh {
+    let n = 3 + (strength * 12.0) as u32;
+    let mut pos = Vec::new();
+    let mut ix = Vec::new();
+    let radius = radius.max(0.2);
+    for i in 0..n {
+        let dir = hash_dir(seed, i);
+        let side = dir.cross(Vec3::Y).normalize_or(Vec3::X);
+        let bend = 0.2 + 0.35 * super::beams::hash(seed, i.wrapping_add(9));
+        let b = (dir + side * bend).normalize_or(dir) * radius * 0.96;
+        let a = dir * radius * 0.9;
+        let w = side * radius * 0.012 * (0.4 + strength);
+        let base = pos.len() as u32;
+        for p in [a - w, a + w, b + w, b - w] {
+            pos.push(p.to_array());
+        }
+        ix.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; (n as usize) * 4])
+        .with_inserted_indices(bevy::mesh::Indices::U32(ix))
+}
+
+fn hash_dir(seed: u32, i: u32) -> Vec3 {
+    // Same salts as before (`i` and `i ^ 0x51` through `beams::hash`). The sphere map is shared.
+    super::asteroid_mesh::sphere_dir(super::beams::hash(seed, i), super::beams::hash(seed, i ^ 0x51))
+}
+
+/// How `start` grows with age fraction `u`. The two expressions are the old spark and mote curves, unchanged.
+#[derive(Clone, Copy)]
+enum BillboardScale {
+    /// `start * (1 + (grow - 1) * u)`.
+    Grow(f32),
+    /// `start * (1.15 - 0.35 * u)`.
+    Trail,
+}
+
+/// A camera-facing quad: hit dust and trail motes. Drift is optional; the scale curve is per kind.
+#[derive(Component)]
+struct Billboard {
+    drift: Option<Vec3>,
+    age: f32,
+    life: f32,
+    start: f32,
+    scale: BillboardScale,
+    roll: f32,
+    alpha: f32,
+    mat: Handle<StandardMaterial>,
+}
+
+#[derive(Component)]
+struct Scorch {
+    age: f32,
+    life: f32,
+    dark: f32,
+    mat: Handle<StandardMaterial>,
+}
+
+fn stamp(meshes: &mut Assets<Mesh>, images: &mut Assets<Image>, quad: &mut Option<Handle<Mesh>>, tex: &mut Option<Handle<Image>>) -> (Handle<Mesh>, Handle<Image>) {
+    let quad = quad.get_or_insert_with(|| meshes.add(super::asteroid_mesh::puff_quad())).clone();
+    let tex = tex.get_or_insert_with(|| images.add(super::asteroid_mesh::soft_disc())).clone();
+    (quad, tex)
+}
+
+fn dust_material(mats: &mut Assets<StandardMaterial>, tex: Handle<Image>, rgb: Vec3, alpha: f32) -> Handle<StandardMaterial> {
+    mats.add(StandardMaterial {
+        base_color: Color::linear_rgba(rgb.x, rgb.y, rgb.z, alpha),
+        base_color_texture: Some(tex),
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    })
+}
+
+/// Soft dust and a fading mark from an existing `Hit` on an asteroid. No new gameplay event is written.
+fn impact_marks(
+    mut commands: Commands,
+    look: Res<Look>,
+    mut hits: MessageReader<crate::combat::Hit>,
+    mut started: MessageReader<crate::fx::EffectStarted>,
+    rocks: Query<(&crate::combat::Asteroid, &GlobalTransform)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut quad: Local<Option<Handle<Mesh>>>,
+    mut tex: Local<Option<Handle<Image>>>,
+) {
+    let Some(rock) = look.asteroids.as_ref() else {
+        hits.read().for_each(|_| {});
+        started.read().for_each(|_| {});
+        return;
+    };
+    let effects: Vec<Vec3> = started.read().map(|e| e.at).collect();
+    let mark = rock.scorch_dark > 0.0 || rock.spark_count > 0;
+    let (quad, tex) = stamp(&mut meshes, &mut images, &mut quad, &mut tex);
+    for hit in hits.read() {
+        if !mark {
+            continue;
+        }
+        let Ok((body, gt)) = rocks.get(hit.victim) else { continue };
+        let centre = gt.translation();
+        let reach = (body.radius * 1.5).max(2.0);
+        let at = effects.iter().copied().find(|p| p.distance_squared(centre) <= reach * reach).unwrap_or(centre);
+        let outward = (at - centre).normalize_or(Vec3::Y);
+        if rock.spark_count > 0 {
+            // A few overlapping puffs, not one card per spark. The key still gates the effect.
+            let n = rock.spark_count.clamp(2, 4);
+            let seed = hit.victim.to_bits() as u32;
+            for i in 0..n {
+                let dir = (outward + hash_dir(seed, i) * 0.35).normalize_or(outward);
+                let start = (body.radius * 0.05).max(0.18);
+                let grow = 2.5 + 0.5 * super::beams::hash(seed, i ^ 9);
+                let alpha = 0.28 + 0.12 * super::beams::hash(seed, i ^ 4);
+                let mat = dust_material(&mut mats, tex.clone(), Vec3::new(0.62, 0.56, 0.48), alpha);
+                let offset = hash_dir(seed, i ^ 2) * start * 0.8;
+                commands.spawn((
+                    Mesh3d(quad.clone()),
+                    MeshMaterial3d(mat.clone()),
+                    Transform::from_translation(at + outward * start + offset).with_scale(Vec3::splat(start)),
+                    Billboard {
+                        drift: Some(dir * body.radius * 0.35),
+                        age: 0.0,
+                        life: rock.spark_seconds,
+                        start,
+                        scale: BillboardScale::Grow(grow),
+                        roll: super::beams::hash(seed, i) * std::f32::consts::TAU,
+                        alpha,
+                        mat,
+                    },
+                    crate::combat::Transient,
+                    bevy::light::NotShadowCaster,
+                ));
+            }
+        }
+        if rock.scorch_dark > 0.0 {
+            let local = gt.affine().inverse().transform_point(at + outward * body.radius * 0.04);
+            let mat = mats.add(StandardMaterial {
+                base_color: Color::linear_rgba(0.12, 0.1, 0.08, rock.scorch_dark),
+                base_color_texture: Some(tex.clone()),
+                unlit: true,
+                alpha_mode: AlphaMode::Blend,
+                depth_bias: 2.0,
+                cull_mode: None,
+                double_sided: true,
+                ..default()
+            });
+            attach(
+                &mut commands,
+                hit.victim,
+                (
+                    Mesh3d(quad.clone()),
+                    MeshMaterial3d(mat.clone()),
+                    Transform::from_translation(local).with_scale(Vec3::splat((body.radius * 0.22).max(0.35))),
+                    Scorch { age: 0.0, life: rock.scorch_seconds, dark: rock.scorch_dark, mat },
+                    RockLook,
+                    bevy::light::NotShadowCaster,
+                ),
+            );
+        }
+    }
+}
+
+fn fade_billboards(
+    mut commands: Commands,
+    time: Res<Time>,
+    cams: Query<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>,
+    mut boards: Query<(Entity, &mut Transform, &mut Billboard), Without<Scorch>>,
+    mut scorch: Query<(Entity, &mut Scorch, &mut Transform), Without<Billboard>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+) {
+    let dt = time.delta_secs();
+    let cam = cams.iter().next().map(|c| c.translation());
+    for (e, mut tf, mut b) in &mut boards {
+        b.age += dt;
+        if let Some(velocity) = b.drift {
+            tf.translation += velocity * dt;
+        }
+        let u = (b.age / b.life.max(0.05)).clamp(0.0, 1.0);
+        let fade = (1.0 - u) * (1.0 - u);
+        tf.scale = Vec3::splat(billboard_scale(b.start, b.scale, u));
+        if let Some(cam) = cam
+            && cam.distance_squared(tf.translation) > 1e-4
+        {
+            tf.look_at(cam, Vec3::Y);
+            tf.rotate_z(b.roll);
+        }
+        if let Some(mut m) = mats.get_mut(&b.mat) {
+            let a = m.base_color.to_linear();
+            m.base_color = Color::linear_rgba(a.red, a.green, a.blue, b.alpha * fade);
+        }
+        if b.age >= b.life {
+            commands.entity(e).try_despawn();
+        }
+    }
+    for (e, mut s, _) in &mut scorch {
+        s.age += dt;
+        let u = (1.0 - s.age / s.life.max(0.05)).clamp(0.0, 1.0);
+        if let Some(mut m) = mats.get_mut(&s.mat) {
+            let a = m.base_color.to_linear();
+            m.base_color = Color::linear_rgba(a.red, a.green, a.blue, s.dark * u);
+        }
+        if s.age >= s.life {
+            commands.entity(e).try_despawn();
+        }
+    }
+}
+
+fn billboard_scale(start: f32, scale: BillboardScale, u: f32) -> f32 {
+    match scale {
+        BillboardScale::Grow(grow) => start * (1.0 + (grow - 1.0) * u),
+        BillboardScale::Trail => start * (1.15 - 0.35 * u),
+    }
+}
+
+/// Faint streaks behind breakup pieces and chips. Small and short, so they do not hide the rock.
+fn dust_trails(
+    mut commands: Commands,
+    time: Res<Time>,
+    look: Res<Look>,
+    mut frags: Query<(Entity, &GlobalTransform, &crate::combat::Asteroid, Option<&mut TrailClock>), With<crate::combat::BreakShard>>,
+    chips: Query<(&GlobalTransform, &Debris)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut quad: Local<Option<Handle<Mesh>>>,
+    mut tex: Local<Option<Handle<Image>>>,
+) {
+    let Some(rock) = look.asteroids.as_ref().filter(|a| a.trail_alpha > 0.0) else { return };
+    let dt = time.delta_secs();
+    let (quad, tex) = stamp(&mut meshes, &mut images, &mut quad, &mut tex);
+    let spawn = |commands: &mut Commands, mats: &mut Assets<StandardMaterial>, at: Vec3, size: f32, life: f32, alpha: f32, roll: f32| {
+        let mat = dust_material(mats, tex.clone(), Vec3::new(0.55, 0.5, 0.45), alpha);
+        commands.spawn((
+            Mesh3d(quad.clone()),
+            MeshMaterial3d(mat.clone()),
+            Transform::from_translation(at).with_scale(Vec3::splat(size)),
+            Billboard { drift: None, age: 0.0, life, start: size, scale: BillboardScale::Trail, alpha, roll, mat },
+            crate::combat::Transient,
+            bevy::light::NotShadowCaster,
+        ));
+    };
+    for (e, gt, body, clock) in &mut frags {
+        let due = match clock {
+            Some(mut c) => {
+                c.t += dt;
+                if c.t >= 0.22 {
+                    c.t = 0.0;
+                    true
+                } else {
+                    false
+                }
+            }
+            None => {
+                commands.entity(e).try_insert(TrailClock { t: 0.0 });
+                false
+            }
+        };
+        if due {
+            let size = (body.radius * 0.08).clamp(0.2, 1.2);
+            let roll = super::beams::hash(e.to_bits() as u32, (gt.translation().x * 10.0) as u32) * std::f32::consts::TAU;
+            spawn(&mut commands, &mut mats, gt.translation(), size, rock.trail_seconds, rock.trail_alpha, roll);
+        }
+    }
+    for (gt, bit) in &chips {
+        if bit.puff {
+            continue;
+        }
+        let step = 0.25;
+        let prev = (bit.age - dt).max(0.0);
+        if (bit.age / step) as u32 != (prev / step) as u32 {
+            let roll = super::beams::hash(gt.translation().x.to_bits(), gt.translation().z.to_bits()) * std::f32::consts::TAU;
+            spawn(&mut commands, &mut mats, gt.translation(), 0.35, rock.trail_seconds * 0.6, rock.trail_alpha * 0.8, roll);
+        }
+    }
+}
+
+#[derive(Component)]
+struct TrailClock {
+    t: f32,
+}
+
+#[derive(Component)]
+struct GlintChecked;
+
+#[derive(Component)]
+struct Glint {
+    phase: f32,
+    mat: Handle<StandardMaterial>,
+    color: Vec3,
+    glow: f32,
+    /// Outward, in the rock's local frame, so the sparkle can follow the lit side.
+    dir: Vec3,
+}
+
+/// A few rocks get brief sparkles. The chance is a hash of the entity, not the battle random stream.
+fn mineral_glints(
+    mut commands: Commands,
+    time: Res<Time>,
+    look: Res<Look>,
+    rocks: Query<(Entity, &crate::combat::Asteroid), Without<GlintChecked>>,
+    live: Query<(&Glint, &ChildOf)>,
+    parents: Query<&GlobalTransform, Without<DirectionalLight>>,
+    suns: Query<&GlobalTransform, With<DirectionalLight>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut quad: Local<Option<Handle<Mesh>>>,
+    mut tex: Local<Option<Handle<Image>>>,
+) {
+    let Some(rock) = look.asteroids.as_ref().filter(|a| a.glint_chance > 0.0 && a.glint_glow > 0.0) else { return };
+    let (quad, tex) = stamp(&mut meshes, &mut images, &mut quad, &mut tex);
+    for (e, body) in &rocks {
+        commands.entity(e).try_insert(GlintChecked);
+        let roll = super::beams::hash(e.to_bits() as u32, rock.fracture_scale.to_bits() ^ 0x21);
+        if roll > rock.glint_chance {
+            continue;
+        }
+        let n = 1 + (super::beams::hash(e.to_bits() as u32, 4) * 2.0) as u32;
+        for i in 0..n {
+            let dir = hash_dir(e.to_bits() as u32, i.wrapping_add(20));
+            let mat = dust_material(&mut mats, tex.clone(), Vec3::new(0.85, 0.9, 1.0), 0.0);
+            let size = (body.radius * 0.012).max(0.03);
+            attach(
+                &mut commands,
+                e,
+                (
+                    Mesh3d(quad.clone()),
+                    MeshMaterial3d(mat.clone()),
+                    Transform::from_translation(dir * body.radius * 1.01).with_scale(Vec3::splat(size)),
+                    Glint { phase: i as f32 * 1.7, mat, color: Vec3::new(0.75, 0.82, 0.95), glow: rock.glint_glow, dir },
+                    RockLook,
+                    bevy::light::NotShadowCaster,
+                ),
+            );
+        }
+    }
+    let t = time.elapsed_secs();
+    let sun = suns.iter().next().map(|s| s.forward().as_vec3()).unwrap_or(Vec3::new(0.25, -0.85, 0.2).normalize());
+    for (g, of) in &live {
+        let lit = parents.get(of.0).map(|p| (p.rotation() * g.dir).dot(-sun).max(0.0)).unwrap_or(0.0);
+        let s = bevy::math::ops::sin(t * 1.7 + g.phase);
+        let tw = ((s - 0.55) / 0.45).clamp(0.0, 1.0);
+        let tw = tw * tw * lit;
+        if let Some(mut m) = mats.get_mut(&g.mat) {
+            m.emissive = LinearRgba::rgb(g.color.x * g.glow * tw, g.color.y * g.glow * tw, g.color.z * g.glow * tw);
+            m.base_color = unlit_glow(g.color, g.glow * tw, tw.min(0.65));
+        }
+    }
+}
+
 /// A breakup fragment often keeps a second, untextured retail face (the pale cut). It is not restyled and it is not
 /// the shard, so it used to draw in front of the cap, pixel for pixel the old mesh. Hide it.
 fn hide_retail_cut(commands: &mut Commands, entity: Entity, root: Entity, rock: &Asteroids, shards: &Query<&crate::combat::BreakShard>) {
@@ -876,6 +1360,7 @@ mod tests {
         assert_eq!((z.glow_color, z.rim_color), (DEFAULT_GLOW, DEFAULT_RIM));
         assert_eq!((z.break_speed, z.puff_scale, z.puff_opacity, z.explosion_scale, z.explosion_opacity), (1.0, 1.0, 1.0, 1.0, 1.0));
         assert_eq!((z.fracture_roughness, z.fracture_glow, z.fracture_tint), (0.0, 0.0, 0.0));
+        assert_eq!((z.crack_glow, z.spark_count as f32, z.scorch_dark, z.trail_alpha, z.glint_chance, z.glint_glow), (0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
         assert!(z.mesh.is_none());
         assert!(!parse(&serde_json::json!({"mesh": {}})).unwrap().active(), "a mesh block left off does not restyle");
         assert!(Look::parse(&serde_json::json!({})).asteroids.is_none());
@@ -932,7 +1417,12 @@ mod tests {
         assert!((mesh.crease - 55.0).abs() < 1e-3);
         assert!((a.break_speed - 1.0).abs() < 1e-4 && (a.puff_scale - 0.4).abs() < 1e-4 && (a.puff_opacity - 0.4).abs() < 1e-4);
         assert!((a.fracture_roughness - 0.12).abs() < 1e-4 && (a.fracture_glow - 1.4).abs() < 1e-4 && (a.fracture_cool_seconds - 6.0).abs() < 1e-3);
-        assert!((a.fracture_tint - 0.08).abs() < 1e-4);
+        assert!((a.crack_glow - 0.7).abs() < 1e-4 && (a.crack_onset - 0.2).abs() < 1e-4 && a.spark_count == 6);
+        assert!((a.scorch_dark - 0.5).abs() < 1e-4 && (a.trail_alpha - 0.14).abs() < 1e-4 && (a.glint_chance - 0.15).abs() < 1e-4);
+        assert!((a.glint_glow - 0.5).abs() < 1e-4 && (a.fracture_tint - 0.08).abs() < 1e-4);
+        assert!(crack_strength(0.1, 0.2) == 0.0);
+        assert!(crack_strength(0.6, 0.2) > crack_strength(0.4, 0.2));
+        assert!((crack_strength(1.0, 0.2) - 1.0).abs() < 1e-4);
         assert!((a.explosion_scale - 0.5).abs() < 1e-4 && (a.explosion_opacity - 0.5).abs() < 1e-4);
         assert!(super::super::asteroid_mesh::icosphere_triangles(mesh.subdiv) <= 2000);
     }
@@ -1310,6 +1800,65 @@ mod tests {
     }
 
     #[test]
+    fn dressing_reads_the_rock_and_does_not_write_it() {
+        let mut app = app(serde_json::json!({
+            "asteroids": {"crack_glow": 0.7, "crack_onset": 0.2, "glint_chance": 1.0, "glint_glow": 0.5, "trail_alpha": 0.1}
+        }));
+        app.add_systems(Update, (damage_cracks, mineral_glints, dust_trails));
+        let root = app.world_mut().spawn((crate::combat::Asteroid::new_for_test(), Transform::from_xyz(3.0, 4.0, 5.0))).id();
+        {
+            let mut body = app.world_mut().get_mut::<crate::combat::Asteroid>(root).unwrap();
+            body.hp = 12.0;
+            body.velocity = Vec3::X * 4.0;
+            body.tumble = 0.3;
+        }
+        app.update();
+        let w = app.world();
+        let body = w.get::<crate::combat::Asteroid>(root).unwrap();
+        let tf = w.get::<Transform>(root).unwrap();
+        assert_eq!((body.hp, body.velocity, body.tumble), (12.0, Vec3::X * 4.0, 0.3));
+        assert_eq!(tf.translation, Vec3::new(3.0, 4.0, 5.0));
+    }
+
+    #[test]
+    fn damaging_an_intact_rock_spawns_cracks_with_their_own_material() {
+        let mut app = app(serde_json::json!({"asteroids": {"crack_glow": 0.7, "crack_onset": 0.2}}));
+        app.add_systems(Update, damage_cracks);
+        let fallback = Handle::<StandardMaterial>::default();
+        let before = app.world().resource::<Assets<StandardMaterial>>().get(&fallback).cloned();
+        let root = app.world_mut().spawn((crate::combat::Asteroid::new_for_test(), Transform::default())).id();
+        app.update();
+        {
+            let mem = app.world().get::<CrackMem>(root).expect("an intact rock still records its hit points");
+            assert_eq!(mem.shown, 0.0);
+            assert_eq!(mem.mesh, Handle::default());
+            assert!(app.world().get::<Children>(root).is_none(), "an intact rock has no crack mesh yet");
+        }
+        app.world_mut().get_mut::<crate::combat::Asteroid>(root).unwrap().hp = 10.0;
+        app.update();
+        let w = app.world();
+        let mem = w.get::<CrackMem>(root).expect("damage keeps the crack record");
+        assert_ne!(mem.mesh, Handle::<Mesh>::default(), "later damage spawns a crack mesh");
+        assert_ne!(mem.mat, fallback, "the crack keeps its own material, not the shared default");
+        assert!(mem.shown > 0.0);
+        let kids: Vec<_> = w.get::<Children>(root).map(|c| c.iter().collect()).unwrap_or_default();
+        assert!(kids.iter().any(|&c| w.get::<Mesh3d>(c).is_some_and(|m| m.0 == mem.mesh)), "the crack mesh is a child of the rock");
+        let crack = w.resource::<Assets<StandardMaterial>>().get(&mem.mat).expect("crack material");
+        assert!(crack.unlit);
+        let drawn = crack.base_color.to_linear();
+        assert!((drawn.red - 1.0 * 0.7).abs() < 1e-4, "crack_glow scales the unlit base colour, got {drawn:?}");
+        if let Some(shared) = w.resource::<Assets<StandardMaterial>>().get(&fallback) {
+            let now = shared.base_color.to_linear();
+            if let Some(was) = before.as_ref() {
+                assert_eq!(now, was.base_color.to_linear(), "the shared default material is left alone");
+            } else {
+                assert_eq!(now.to_vec3(), Vec3::ONE);
+            }
+        }
+        assert_eq!(w.get::<crate::combat::Asteroid>(root).unwrap().hp, 10.0, "cracks only read hit points");
+    }
+
+    #[test]
     fn fracture_glow_stays_visible_after_two_frames() {
         let carve = super::super::asteroid_mesh::RockCarve {
             seed: 11,
@@ -1366,10 +1915,64 @@ mod tests {
     }
 
     #[test]
-    fn fracture_glow_strength_changes_the_unlit_base_colour() {
+    fn glow_strength_keys_change_the_unlit_base_colour() {
+        let drawn = |glow: f32| {
+            let mut app = app(serde_json::json!({"asteroids": {"crack_glow": glow, "crack_onset": 0.2}}));
+            app.add_systems(Update, damage_cracks);
+            let root = app.world_mut().spawn((crate::combat::Asteroid::new_for_test(), Transform::default())).id();
+            app.update();
+            app.world_mut().get_mut::<crate::combat::Asteroid>(root).unwrap().hp = 8.0;
+            app.update();
+            let mat = app.world().get::<CrackMem>(root).unwrap().mat.clone();
+            app.world().resource::<Assets<StandardMaterial>>().get(&mat).unwrap().base_color.to_linear().red
+        };
+        let dim = drawn(0.5);
+        let bright = drawn(2.0);
+        assert!((dim - 0.5).abs() < 1e-4 && (bright - 2.0).abs() < 1e-4, "crack_glow scales rgb: {dim} vs {bright}");
+        assert!(bright > dim);
+
+        let mut app = app(serde_json::json!({"asteroids": {"glint_chance": 1.0, "glint_glow": 2.0}}));
+        app.add_systems(Update, mineral_glints);
+        let mat = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { unlit: true, ..default() });
+        let rock = app.world_mut().spawn((crate::combat::Asteroid::new_for_test(), Transform::default())).id();
+        let glint = app
+            .world_mut()
+            .spawn((
+                MeshMaterial3d(mat.clone()),
+                Glint { phase: 1.2, mat: mat.clone(), color: Vec3::new(0.75, 0.82, 0.95), glow: 2.0, dir: Vec3::Y },
+                Transform::default(),
+                ChildOf(rock),
+            ))
+            .id();
+        app.world_mut().entity_mut(rock).insert(GlintChecked);
+        app.update();
+        let lit = app.world().resource::<Assets<StandardMaterial>>().get(&mat).unwrap().base_color.to_linear();
+        assert!(lit.red > 0.75, "glint_glow scales the unlit base colour, got {lit:?} on {glint:?}");
+
         assert!((unlit_glow(Vec3::new(1.0, 0.42, 0.12), 1.4, 1.0).to_linear().red - 1.4).abs() < 1e-4);
         assert!((unlit_glow(Vec3::new(1.0, 0.42, 0.12), 0.5, 1.0).to_linear().green - 0.21).abs() < 1e-4);
-        assert!(unlit_glow(Vec3::X, 2.0, 1.0).to_linear().red > unlit_glow(Vec3::X, 0.5, 1.0).to_linear().red);
+    }
+
+    #[test]
+    fn trail_motes_are_transient() {
+        let mut app = app(serde_json::json!({"asteroids": {"trail_alpha": 0.14, "trail_seconds": 0.55}}));
+        app.add_plugins(bevy::transform::TransformPlugin)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::ZERO))
+            .add_systems(Update, dust_trails);
+        app.world_mut().spawn((
+            crate::combat::Asteroid::new_for_test(),
+            crate::combat::BreakShard { slot: 0, at: Vec3::ZERO, extent: 8.0, parent: Entity::PLACEHOLDER },
+            Transform::from_xyz(1.0, 2.0, 3.0),
+            GlobalTransform::from_xyz(1.0, 2.0, 3.0),
+        ));
+        app.update();
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f32(0.3)));
+        app.update();
+        let motes: Vec<_> = app.world_mut().query::<(Entity, &Billboard)>().iter(app.world()).map(|(e, _)| e).collect();
+        assert!(!motes.is_empty(), "a moving fragment leaves a trail mote");
+        for e in motes {
+            assert!(app.world().get::<crate::combat::Transient>(e).is_some(), "a restart must despawn trail motes");
+        }
     }
 
     #[test]
@@ -1400,7 +2003,10 @@ mod tests {
     #[test]
     fn despawning_a_rock_mid_effect_does_not_panic() {
         let look = Look::parse(&serde_json::json!({
-            "asteroids": { "fracture_glow": 1.4, "fracture_roughness": 0.12 }
+            "asteroids": {
+                "fracture_glow": 1.4, "crack_glow": 0.7, "spark_count": 6, "scorch_dark": 0.5,
+                "trail_alpha": 0.14, "glint_chance": 1.0, "glint_glow": 0.5, "fracture_roughness": 0.12
+            }
         }));
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::transform::TransformPlugin))
@@ -1421,12 +2027,39 @@ mod tests {
             .spawn((crate::combat::Asteroid::new_for_test(), crate::combat::BreakShard { slot: 0, at: Vec3::ZERO, extent: 8.0, parent: rock }, Transform::from_xyz(2.0, 2.0, 3.0)))
             .id();
         let hot = FractureHot { strength: 1.0, color: Vec3::X, life: 0.05, age: 1.0, mat: mat.clone() };
+        let scorch = Scorch { age: 1.0, life: 0.05, dark: 0.5, mat: mat.clone() };
+        let spark = Billboard { drift: Some(Vec3::Y), age: 1.0, life: 0.05, start: 0.2, scale: BillboardScale::Grow(2.6), roll: 0.4, alpha: 0.4, mat: mat.clone() };
+        let mote = Billboard { drift: None, age: 1.0, life: 0.05, start: 0.3, scale: BillboardScale::Trail, alpha: 0.14, roll: 0.2, mat: mat.clone() };
+        let glint = Glint { phase: 0.5, mat: mat.clone(), color: Vec3::ONE, glow: 0.5, dir: Vec3::Y };
         let w = app.world_mut();
-        w.spawn((Mesh3d(mesh), MeshMaterial3d(mat), Transform::IDENTITY, hot, ChildOf(frag)));
-        app.add_systems(Update, drop_rocks_for_test.before(cool_fractures));
+        w.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::default(), scorch, ChildOf(rock)));
+        w.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::default(), spark, ChildOf(rock)));
+        w.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::IDENTITY, hot, ChildOf(frag)));
+        w.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::default(), mote, ChildOf(frag)));
+        w.spawn((Mesh3d(mesh), MeshMaterial3d(mat), Transform::default(), glint, ChildOf(rock)));
+        app.add_systems(
+            Update,
+            drop_rocks_for_test.before(damage_cracks).before(impact_marks).before(fade_billboards).before(cool_fractures).before(dust_trails).before(mineral_glints),
+        );
         for _ in 0..4 {
             app.update();
         }
+    }
+
+    #[test]
+    fn hash_dir_matches_the_old_salts() {
+        for seed in [0, 11, 99] {
+            for i in [0, 1, 4, 20] {
+                let z = super::super::beams::hash(seed, i) * 2.0 - 1.0;
+                let t = super::super::beams::hash(seed, i ^ 0x51) * std::f32::consts::TAU;
+                let r = (1.0 - z * z).max(0.0).sqrt();
+                let old = Vec3::new(r * bevy::math::ops::cos(t), r * bevy::math::ops::sin(t), z).normalize_or(Vec3::Y);
+                assert_eq!(hash_dir(seed, i), old);
+            }
+        }
+        let u = 0.4;
+        assert_eq!(billboard_scale(2.0, BillboardScale::Grow(2.6), u), 2.0 * (1.0 + (2.6 - 1.0) * u));
+        assert_eq!(billboard_scale(0.3, BillboardScale::Trail, u), 0.3 * (1.15 - 0.35 * u));
     }
 
     fn drop_rocks_for_test(mut commands: Commands, mut hits: MessageWriter<crate::combat::Hit>, rocks: Query<Entity, With<crate::combat::Asteroid>>) {

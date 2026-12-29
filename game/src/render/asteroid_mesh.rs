@@ -569,6 +569,14 @@ pub(super) fn puff_image() -> Image {
     disc_image([210, 190, 165], |fall| fall * 230.0)
 }
 
+/// White disc, alpha falling smoothly to 0 at the rim. Linear sampled, so a quad does not read as a diamond.
+pub(super) fn soft_disc() -> Image {
+    disc_image([255, 255, 255], |t| {
+        let a = t * t * (3.0 - 2.0 * t);
+        a * a * 255.0
+    })
+}
+
 /// One camera-facing quad for the dust puff. Not a collider, and not a faceted sphere.
 pub(super) fn puff_quad() -> Mesh {
     Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default())
@@ -1328,9 +1336,14 @@ mod tests {
     }
 
     #[test]
-    fn the_puff_disc_matches_the_old_pixel_loop() {
+    fn the_two_discs_match_the_old_pixel_loops() {
         let puff = puff_bytes([210, 190, 165], |fall| fall * 230.0);
+        let soft = puff_bytes([255, 255, 255], |t| {
+            let a = t * t * (3.0 - 2.0 * t);
+            a * a * 255.0
+        });
         assert_eq!(puff_image().data.as_deref(), Some(puff.as_slice()));
+        assert_eq!(soft_disc().data.as_deref(), Some(soft.as_slice()));
         assert_eq!(puff_image().data.as_ref().map(Vec::len), Some(32 * 32 * 4));
     }
 
