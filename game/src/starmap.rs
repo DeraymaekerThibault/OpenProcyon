@@ -9,6 +9,7 @@
 //! current objective point obeys `Set Current Objective Point Visible On Starmap`. Open/close play `HUD_Map_Open/Close`, a
 //! `HUD_Map_BackgroundLoop` runs while open and `HUD_Map_MouseOver` plays when the cursor enters the radar.
 //! This module owns opening/closing, the sounds and what the map shows (`StarmapContents`); the HUD layout's `screens.map` draws it (`layout/map.rs`; the retail map is in `content/data/hud/retail.json`).
+//! A line that starts at the floating talking head at the top left (speech `head` 0) closes the map (#913).
 //! PROVISIONAL: the window layout (centred square, flipped quadrants of the world-line corner texture), close controls
 //! (click, Esc, M), label colour and icon orientation sign are unknown; the original's pause-when-open gate is a tutorial rule
 //! (`Pause when starmap opens`) the remake does not model, so the battle keeps running behind the map.
@@ -90,6 +91,14 @@ pub fn block_world(open: Query<(), With<Starmap>>, mut ui: ResMut<UiClick>) {
     ui.0 |= !open.is_empty();
 }
 
+/// Whether a line starts at the floating talking head at the top left this frame (`line`: its text, kept in `last`); one that
+/// starts closes the map.
+fn top_line_starts(line: Option<String>, last: &mut Option<String>) -> bool {
+    let starts = line.is_some() && line != *last;
+    *last = line;
+    starts
+}
+
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn toggle(
     mut commands: Commands,
@@ -105,6 +114,7 @@ fn toggle(
     mut sfx: MessageWriter<Sfx>,
     mut auto: Local<Option<bool>>,
     mut chat: ResMut<crate::panels::ChatLog>,
+    (screen, mut top): (Option<Res<crate::rules::MissionScreen>>, Local<Option<String>>),
 ) {
     let hovered = radar.iter().any(crate::pointer::over);
     if hovered && !*over {
@@ -115,8 +125,9 @@ fn toggle(
     let first = auto.is_none_or(|a| !a) && crate::cli::has("--starmap");
     *auto = Some(true);
     let click = mouse.just_pressed(MouseButton::Left);
+    let new_top_line = top_line_starts(screen.and_then(|s| s.top.clone()), &mut top);
     if let Ok(root) = open.single() {
-        if click || keys.just_pressed(KeyCode::Escape) || binds.just_pressed(&keys, crate::bindings::Act::StarMap) {
+        if click || keys.just_pressed(KeyCode::Escape) || binds.just_pressed(&keys, crate::bindings::Act::StarMap) || new_top_line {
             keys.clear_just_pressed(KeyCode::Escape); // this Esc closed the map; it must not also open the in-game menu
             commands.entity(root).despawn();
             sfx.write(Sfx::ui("HUD_Map_Close"));
@@ -153,11 +164,10 @@ fn push_labels(labels: &mut Vec<MapLabel>, map_text: &serde_json::Value, shown: 
 fn describe(
     mut contents: ResMut<StarmapContents>,
     open: Query<(), With<Starmap>>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     ships: Query<(Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>, Has<PlayerShip>)>,
     animals: Query<(Entity, &Transform), (With<crate::environment::SpaceAnimal>, Without<Ship>)>,
-    (sensors, table): (Res<crate::environment::Sensors>, crate::alliance::Viewer),
-    active: crate::rules::active::ActiveScript,
+    (sensors, table, lib): (Res<crate::environment::Sensors>, crate::alliance::Viewer, Res<crate::combat::Library>),
     fleets: Res<crate::ship::Fleets>,
 ) {
     contents.icons.clear();
@@ -172,7 +182,7 @@ fn describe(
         if is_player {
             icon(MapIconKind::PlayerShip, transform);
         } else if !health.destroyed && mission_ship.is_none_or(|m| m.visible) && sensors.player_sees(entity, mission.as_deref()) {
-            icon(if table.friendly(ship.side) { MapIconKind::AlliedShip } else { MapIconKind::EnemyShip }, transform);
+            icon(if table.friendly(crate::alliance::Party::ship(ship, &lib)) { MapIconKind::AlliedShip } else { MapIconKind::EnemyShip }, transform);
         }
     }
     for (entity, transform) in &animals {
@@ -180,35 +190,43 @@ fn describe(
             icon(MapIconKind::Whale, transform);
         }
     }
-    if mission.is_none()
-        && let Some(script) = active.script()
+    let Some(mission) = mission else { return };
+    let script = &mission.script;
+    push_labels(&mut contents.labels, mission.map_text(), &script.map_text);
+    // The same panel on every map (#939 step 7). A team objective of the human's team ('Setup Team Objective', Border Dispute) gives
+    // the objective point and the "Objectives:" text. PROVISIONAL: otherwise the panel lists the active tasks and the rules' objective
+    // point, as a mission shows them (the battle screen itself shows none); which of the two the original prefers is not read.
+    if let Some(team) = script.team_of(&table.owner(fleets.local))
+        && let Some((point, task)) = script.team_objective(team)
     {
-        // Skirmish (retail, Border Dispute): the map's place names, the human team's objective point and an "Objectives:" panel.
-        push_labels(&mut contents.labels, active.map_text(), &script.map_text);
-        if let Some(team) = script.team_of(&fleets.local)
-            && let Some((point, task)) = script.team_objective(team)
-        {
-            if let Some(p) = point {
-                contents.icons.push(MapIcon { kind: MapIconKind::Objective, position: crate::game_to_bevy(&p), yaw: 0.0 });
-            }
-            contents.objective = task;
+        if let Some(p) = point {
+            contents.icons.push(MapIcon { kind: MapIconKind::Objective, position: crate::game_to_bevy(&p), yaw: 0.0 });
         }
+        contents.objective = task;
         return;
     }
-    let Some(mission) = mission else { return };
-    // Campaign: the "Objectives:" panel lists the active tasks, the same panel skirmish shows (the battle screen itself shows none).
-    let tasks = mission.script.tasks_text();
+    let tasks = script.tasks_text();
     contents.objective = (!tasks.is_empty()).then_some(tasks);
-    if mission.script.point_on_map
-        && let Some(position) = crate::campaign::objective_point(&mission)
+    if script.point_on_map
+        && let Some(position) = mission.objective_point()
     {
         contents.icons.push(MapIcon { kind: MapIconKind::Objective, position, yaw: 0.0 });
     }
-    push_labels(&mut contents.labels, &mission.data["map_text"], &mission.script.map_text);
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_line_starting_at_the_top_left_head_closes_the_map_once() {
+        let mut last = None;
+        assert!(!super::top_line_starts(None, &mut last), "nobody speaks");
+        assert!(super::top_line_starts(Some("Ahoy".into()), &mut last), "a line starts");
+        assert!(!super::top_line_starts(Some("Ahoy".into()), &mut last), "the same line goes on: the player may reopen the map");
+        assert!(super::top_line_starts(Some("Avast".into()), &mut last), "the next line");
+        assert!(!super::top_line_starts(None, &mut last));
+        assert!(super::top_line_starts(Some("Avast".into()), &mut last), "the same text spoken again");
+    }
+
     #[test]
     fn parts_fade_in_over_their_share_of_the_one_second_open() {
         let map = super::Starmap { opened: 10.0, half: 1.0, backdrop: None };

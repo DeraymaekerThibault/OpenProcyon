@@ -38,7 +38,7 @@ pub(super) fn spawn(
         layout: &loaded.0,
         assets: &assets,
         u: window.height().max(1.0) / UNIT_H,
-        refs: false,
+        units: UNIT_H,
         skin: snap.skin,
         snap: &snap,
         lib: &lib,
@@ -76,7 +76,7 @@ pub(super) fn spawn(
 pub(super) fn place(
     loaded: Res<Loaded>,
     cam: Single<(&Camera, &GlobalTransform), (With<Camera3d>, With<crate::MainCamera>)>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     fights: Query<&crate::boarding::Boarding>,
     targets: Query<&GlobalTransform, Without<Camera3d>>,
     mut bars: Query<(&Bar, &mut Node, &mut Visibility)>,

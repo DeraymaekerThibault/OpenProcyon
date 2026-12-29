@@ -108,6 +108,28 @@ fn a_joining_machine_takes_the_row_it_asks_for_when_free_and_a_filled_in_lobby_k
     assert_eq!((lobby.setup.slots[1].fleet.len(), lobby.free_row(1)), (1, None), "taken, with the setup's fleet");
 }
 
+/// Border Dispute's rows: Navy, Procyon, Navy, Procyon. Open map, every flag 0, the host on row 0.
+fn border_dispute() -> SkirmishSetup {
+    let row = |kind, race, team| SlotSetup { kind, race, team, flag: 0, fleet: vec![] };
+    SkirmishSetup {
+        map: "border_dispute".into(),
+        points: 300,
+        limit: 5,
+        draw: 0,
+        slots: vec![row(SlotKind::Human, Race::Navy, 0), row(SlotKind::Open, Race::Procyon, 1), row(SlotKind::Open, Race::Navy, 0), row(SlotKind::Open, Race::Procyon, 1)],
+    }
+}
+
+#[test]
+fn a_computer_on_the_other_team_leaves_the_next_open_row() {
+    // The host filled team 2 (row 1, Procyon). The joiner takes row 2, the second Navy, not the computer, and keeps its flag.
+    let mut lobby = Lobby::new(border_dispute(), "Host");
+    lobby.setup.slots[1].kind = SlotKind::Computer;
+    assert_eq!(lobby.free_row(0), Some(2));
+    lobby.seat(2, 1, "SYPIAC");
+    assert_eq!((lobby.setup.slots[2].kind, lobby.setup.slots[2].flag, lobby.seats[2].machine), (SlotKind::Human, 0, Some(1)));
+}
+
 #[test]
 fn ready_is_one_way_until_the_host_changes_that_rows_fleet_type_and_a_leaver_frees_its_row() {
     let mut lobby = Lobby::new(setup(2), "Host");
@@ -170,6 +192,23 @@ fn until(peers: &mut [&mut NetPeer], what: &str, done: impl Fn(&[&mut NetPeer]) 
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn a_machine_joining_past_a_computer_is_seated_on_the_next_open_row() {
+    let mut setup = border_dispute();
+    setup.slots[1].kind = SlotKind::Computer;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut h = NetPeer::host(listener);
+    let lobby = Lobby::new(setup, "Host");
+    h.open_lobby(hello("Host"), lobby);
+    let mut bob = joiner(&addr, hello("Bob"));
+    until(&mut [&mut h, &mut bob], "Bob on row 2", |p| {
+        // Bob's own copy of the lobby can arrive after his seat (a slower machine): wait for it too.
+        p[1].seat() == Some((2, 1)) && p[1].lobby().is_some() && p[0].lobby().is_some_and(|l| l.seats[2].name == "Bob")
+    });
+    assert_eq!(bob.lobby().unwrap().setup.slots[2].kind, SlotKind::Human, "the lobby Bob was sent has him on row 2");
 }
 
 #[test]
@@ -555,4 +594,133 @@ fn text_from_other_machines_is_one_cut_line() {
     assert!(why.lines().count() <= 22 && why.lines().all(|l| !l.contains("ERROR panic") || l.starts_with("  reason")), "{why}");
     assert!(why.ends_with("and 80 more"), "{why}");
     assert_eq!(name_for("Bob\nERROR", 1), "BobERROR", "a lobby name has no line break");
+}
+
+/// A joined machine's own edit stays on its screen until the host's lobby has it, a request the host never grants gives way, and a
+/// fleet type the host changed always stands.
+#[test]
+fn a_joined_machines_edit_stays_until_the_host_answers() {
+    let t = Instant::now();
+    let with = |r: SlotSetup| SkirmishSetup { slots: vec![mine(Race::Navy, 0, &["Host"]), r], ..setup(0) };
+    let old = with(mine(Race::Procyon, 0, &[]));
+    let want = mine(Race::Procyon, 3, &["A", "B"]);
+
+    let (mut asked, mut shown) = (Some((want.clone(), t)), old.clone());
+    hold_own_row(&mut asked, &mut shown, 1, t);
+    assert_eq!(shown, with(want.clone()), "the older lobby does not undo the edit, and only its own row is held");
+    let mut answer = with(want.clone());
+    hold_own_row(&mut asked, &mut answer, 1, t);
+    assert!(asked.is_none() && answer == with(want.clone()), "the host has it: nothing left to hold");
+
+    let (mut asked, mut shown) = (Some((want.clone(), t)), old.clone());
+    hold_own_row(&mut asked, &mut shown, 1, t + ASKED_FOR);
+    assert!(asked.is_none() && shown == old, "never granted: the host's row stands");
+
+    let (mut asked, changed) = (Some((want, t)), with(mine(Race::Navy, 0, &[])));
+    let mut shown = changed.clone();
+    hold_own_row(&mut asked, &mut shown, 1, t);
+    assert!(asked.is_none() && shown == changed, "the host changed the fleet type");
+}
+
+/// Two machines in one lobby over a real connection: the host builds its fleet on the Fleet screen while the guest edits its own.
+/// Neither loses an edit, its picked ship or its open Crew & Arms screen to the other's, and both end on the same rows. Then the
+/// edits the host does not take: one after the guest's Ready, and one it launches over. Needs a free-to-assemble map.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_guest_and_the_host_build_their_fleets_at_once() {
+    use crate::menu::Skirmish;
+    use bevy::prelude::World;
+    let machine = |peer: NetPeer, name: &str| {
+        let hull = |name: &str, race: &str| {
+            let mut c = crate::data::Class::bare(name);
+            (c.race, c.skirmish, c.points) = (race.into(), true, 100);
+            c
+        };
+        let classes = vec![hull("Ship_Navy_Frigate", "Navy"), hull("Ship_Procyon_Cruiser", "Procyon")];
+        let mut w = World::new();
+        w.insert_resource(crate::combat::Library { classes, guns: Default::default(), bullets: Default::default(), names: Default::default(), clips: Default::default() });
+        let mut sk = crate::menu::tests::skirmish("border_dispute");
+        (sk.victory_limit, sk.fleet_size) = (1000, 10);
+        assert!(sk.select_map("border_dispute") && sk.open());
+        w.insert_resource(sk);
+        w.insert_resource(crate::Config::default());
+        w.init_resource::<bevy::prelude::NextState<crate::menu::Screen>>();
+        w.insert_resource(NetLobby::new(peer, name.into(), Some("border_dispute".into())));
+        w
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut host = machine(NetPeer::host(listener), "Host");
+    // Opened here, not by `sync`: that draws the match's seed, which every test of this process would then play with.
+    let setup = SkirmishSetup::capture(host.resource::<Skirmish>(), host.resource::<crate::combat::Library>()).unwrap();
+    let hello = Hello::lobby(&host, "Host", &setup.map);
+    host.resource_mut::<NetLobby>().peer.open_lobby(hello, Lobby::new(setup, "Host"));
+    sync(&mut host);
+    let mut guest = machine(NetPeer::join(super::super::Route::Direct(addr)), "Guest");
+    // The host is on the Fleet screen all along, the guest back on the lobby screen after each edit.
+    let step = |host: &mut World, guest: &mut World| {
+        pump_away(host);
+        sync(guest);
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let start = Instant::now();
+    while guest.resource::<Skirmish>().seat.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for the guest's seat");
+        step(&mut host, &mut guest);
+    }
+    let seat = guest.resource::<Skirmish>().seat.unwrap();
+    assert_eq!(seat, 1);
+    let add = |w: &mut World, ship: &str| {
+        let mut sk = w.resource_mut::<Skirmish>();
+        let me = sk.human_mut().expect("a row");
+        me.push_ship(ship);
+        let n = me.fleet.len();
+        (sk.fleet_pick, sk.view_slot) = (n - 1, true);
+        n
+    };
+    for _ in 0..5 {
+        add(&mut host, "Ship_Navy_Frigate");
+    }
+    host.resource_mut::<Skirmish>().arms_open = true;
+    for n in 1..=4 {
+        assert_eq!(add(&mut guest, "Ship_Procyon_Cruiser"), n, "the ship before it was not lost");
+        sync(&mut guest); // a frame before the host answers
+        step(&mut host, &mut guest);
+        assert_eq!(guest.resource::<Skirmish>().fleet_pick, n - 1, "the added ship stays picked");
+    }
+    guest.resource_mut::<Skirmish>().arms_open = true;
+    guest.resource_mut::<Skirmish>().human_mut().unwrap().crew_mut(3)[1] = vec!["captain".into()];
+    for _ in 0..100 {
+        step(&mut host, &mut guest);
+        let (h, g) = (host.resource::<Skirmish>(), guest.resource::<Skirmish>());
+        assert!(h.arms_open && h.fleet_pick == 4, "the guest's edits leave the host's screen alone");
+        assert!(g.arms_open && g.fleet_pick == 3 && g.seat == Some(1), "the guest's own edit leaves its screen open");
+        assert_eq!(g.slots[1].crew[3][1], ["captain"], "the crew edit never flickers away");
+    }
+    let (h, g) = (host.resource::<Skirmish>(), guest.resource::<Skirmish>());
+    assert_eq!(h.slots, g.slots, "both machines hold the same rows");
+    assert_eq!((h.slots[0].fleet.len(), h.slots[1].fleet.len()), (5, 4));
+
+    // An edit made while the guest's Ready is on its way: refused, and the guest sees that at once, not after `ASKED_FOR`.
+    guest.resource_mut::<NetLobby>().peer.ready();
+    add(&mut guest, "Ship_Procyon_Cruiser");
+    let start = Instant::now();
+    while !guest.resource::<NetLobby>().peer.lobby().unwrap().seats[1].ready || guest.resource::<Skirmish>().slots[1].fleet.len() != 4 {
+        assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for the host's row");
+        step(&mut host, &mut guest);
+    }
+
+    // The host launches while an edit is still held: both load the host's rows.
+    add(&mut guest, "Ship_Procyon_Cruiser");
+    sync(&mut guest);
+    assert!(guest.resource::<NetLobby>().asked.is_some(), "held");
+    let rows = host.resource::<NetLobby>().peer.lobby().unwrap().setup.clone();
+    host.resource_mut::<NetLobby>().peer.launch(rows, crate::combat::SimRng::DEFAULT_SEED);
+    let start = Instant::now();
+    while guest.resource::<Skirmish>().map.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for the launch");
+        sync(&mut guest);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(host.resource::<Skirmish>().slots, guest.resource::<Skirmish>().slots, "both play the same rows");
 }

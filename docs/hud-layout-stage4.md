@@ -53,7 +53,7 @@ Spawned by the view, filled in by shared code:
 - **Cutscene bars**: black, 12 % at the top and the bottom, z 140. **Fade cover** (`OP Fade`, not retail): black at
   `Script::fade_alpha`, z 145: above the bars, below every text.
 - **Opening briefing letterbox**: the top strip with Amelia's portrait and the line, a bottom strip with "Space: next line".
-- **Skirmish map speech** (not retail): the gameplay subtitle only, from `SkirmishScript`.
+- **Skirmish map speech** (not retail): the same screen as a mission's, from the map's `BattleScript`: its gameplay subtitle (with the talking head), cutscenes and bars, and `OP Fade`, as every rule action runs on every map (#939 step 7).
 
 Sizes are fixed px, not scaled with the window (PROVISIONAL, measured from the reference video). The state lives in
 `rules::Script` (subtitle, hint, end text, NIS, fade) and `briefing` (the opening's line and portrait), but the shared systems
@@ -143,7 +143,7 @@ check (main's build against the branch, fixed-step shots, all three factions), t
 3. **Mission texts**: `rules::MissionScreen` (shared state in place of node writes), the mission and briefing bindings, `opacity`.
    Removes `classic/mission_ui.rs`, the `Ui`/`BriefingUi`/`Subtitle`/`Portrait` node markers and the node writes in `rules::ui`
    and `briefing::update`. The sizes scale with the window (A3), and the briefing's "Space: next line" goes (A5). The fade order test moves to the layout (cover above the bars, below the texts). Check: mission 1's
-   opening (`--script briefing-skip`), speech (`--script talk`), a cutscene, a hint, the end text; a skirmish map with speech.
+   opening (`--script briefing-skip`), speech (`--script talk`), a cutscene, the end text (the hint was retired by #834); a skirmish map with speech.
 4. **Player names window**: `players`, the row bindings and the two actions, hud.hdt numbers in `@` terms (A4). Removes
    `classic/player_names.rs` and, with it, `classic/panels.rs`'s `Ctx` and `States` (the last users). Check: a four-player skirmish,
    a player out, an alliance change.
@@ -242,7 +242,8 @@ follows the game), `wrap` on a text, and `opacity` bound to a value. The message
 changes (its sprites are the set's). The fade order test is now `the_retail_fade_cover_is_above_the_bars_and_below_the_mission_texts`.
 
 Found on the way: nothing sets `Script::hint` (the rules only clear it), so `mission.hint` never shows; the widget is kept, as the
-classic one was.
+classic one was. #834 then removed the hint from `rules::Script` and `rules::MissionScreen` (the original has no hint line): the
+`mission.hint` flag is always off and its text always empty, kept for format 1.
 
 Checked in game (main's build against this one, fixed step at 1280x720):
 - **The opening** (`--mission 1`, frame 420): the strip, Amelia's frame and portrait on main's pixels; the line's gold up to 2 levels

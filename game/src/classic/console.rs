@@ -2,7 +2,7 @@
 //! line being typed, and a red "CHEATS" tag once a command that changes the game has run. State and input are the shared module's.
 use bevy::prelude::*;
 
-use crate::campaign::Mission;
+use crate::rules::BattleScript;
 use crate::rules::console::{Cheats, Console, DevView, HELP_COLUMN, ShapeKind};
 
 #[derive(Component)]
@@ -13,7 +13,7 @@ struct Tag;
 pub fn plugin(app: &mut App) {
     app.add_systems(Update, fps_overlay.run_if(resource_exists::<crate::rules::console::FrameStats>))
         .add_systems(Update, (build, draw).chain().run_if(in_state(crate::menu::Screen::Battle)).run_if(resource_exists::<Console>))
-        .add_systems(Update, (build_shapes, place_labels).chain().after(crate::camera).run_if(in_state(crate::menu::Screen::Battle)).run_if(resource_exists::<Mission>));
+        .add_systems(Update, (build_shapes, place_labels).chain().after(crate::camera).run_if(in_state(crate::menu::Screen::Battle)).run_if(resource_exists::<BattleScript>));
 }
 
 fn build(mut commands: Commands, existing: Query<(), With<Panel>>) {
@@ -113,7 +113,7 @@ fn colour(kind: ShapeKind) -> Color {
 fn build_shapes(
     mut commands: Commands,
     dev: Res<DevView>,
-    mission: Res<Mission>,
+    mission: Res<BattleScript>,
     player: Query<&Transform, With<crate::PlayerShip>>,
     old: Query<Entity, Or<(With<DebugLine>, With<DebugLabel>)>>,
     mut meshes: ResMut<Assets<Mesh>>,

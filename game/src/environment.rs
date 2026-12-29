@@ -1,21 +1,24 @@
-//! Mission environment: retail nebula mesh/point sets and space-whale placements, paths and calls.
-//! PROVISIONAL: whale bind-pose swimming, nebula energy rates and sensor occlusion; retail skeletal/mesh-shifting animation is not decoded.
-use bevy::math::ops;
+//! Mission environment: retail nebula mesh/point sets and space-whale placements, movement (`swim`) and calls.
+//! PROVISIONAL: nebula energy rates and sensor occlusion.
 use bevy::prelude::*;
 use serde_json::Value;
 
-use crate::{Scenario, Ship, campaign::Mission, game_to_bevy, rules::Unit};
+use crate::{Scenario, Ship, game_to_bevy, rules::BattleScript, rules::Unit};
 
 struct SensorObject {
     at: Vec3,
     sphere: (Vec3, f32),
+    /// Its own scan range (a ship's sight x lookout factor, an armed base's class sight; none: it scans nothing).
     sight: Option<f32>,
-    group: String,
+    /// The owner whose fleet the ship belongs to (none: a lifeboat or no ship). The human's fleet supplies the interface's sight.
+    fleet: Option<crate::Side>,
+    /// Alive and not hidden by a rule (the render flag).
     shown: bool,
-    /// The teams that still see this ship while it is fully cloaked, its knowers' allies included (None: not fully cloaked).
+    /// The teams in this ship's cloak list while it is fully cloaked, the only ones that still see it (None: not fully cloaked).
     cloak: Option<Vec<crate::Side>>,
-    /// The ship's team (bases and scenery: none that any cloak knows).
+    /// Its owner's side: whose cloak knowledge its scan asks (scenery: none that any cloak knows).
     side: crate::Side,
+    /// An island, base, asteroid or dock: the interface lists it by distance from the camera's focus, not by ship sight.
     scenery: bool,
 }
 
@@ -32,10 +35,14 @@ struct Sighting {
 }
 
 /// Frame-boundary snapshot shared by UI and target acquisition; never use camera position as an observer.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct Sensors {
     objects: std::collections::HashMap<Entity, SensorObject>,
     primary: Option<Entity>,
+    /// The object the camera follows (the selected ship, else the primary): scenery is listed by its distance from it.
+    focus: Option<Entity>,
+    /// The draw-distance option, 0..1 (`scenery_range`). The remake has no such option yet: the retail default, 1.
+    pub draw_distance: f32,
     /// The player's view, kept across snapshots: re-tested once a second, faded every frame.
     sightings: std::collections::HashMap<Entity, Sighting>,
     /// Real time of the last re-test (none yet: the next frame re-tests).
@@ -48,80 +55,88 @@ pub struct Sensors {
 
 /// A nebula as sight and the crew see it: its outline, whether it blocks sight, and the crew's hazard word for it.
 struct SensorNebula {
-    outline: Value,
+    outline: crate::rules::Region,
     occludes: bool,
     hazard: Option<&'static str>,
 }
+impl Default for Sensors {
+    fn default() -> Self {
+        Sensors { objects: default(), primary: None, focus: None, draw_distance: 1.0, sightings: default(), retested: None, retest_now: false, nebulae: vec![] }
+    }
+}
+
+/// How far from the camera's focus object the interface lists islands, bases and asteroids (surface distance, strictly less): 500
+/// plus 500 x the draw-distance option (0..1; the retail default 1 gives 1000).
+pub fn scenery_range(draw_distance: f32) -> f32 {
+    500.0 + 500.0 * draw_distance
+}
+
 impl Sensors {
     /// The collision sphere (centre, radius) of a ship or base, as the sight test sees it.
     pub fn sphere(&self, e: Entity) -> Option<(Vec3, f32)> {
         self.objects.get(&e).map(|o| o.sphere)
     }
-    /// Any live member of the observer's group can supply sight, using collision surface distance.
-    pub fn in_sight(&self, observer: Entity, target: Entity, mission: Option<&Mission>) -> bool {
-        self.sight(observer, target, crate::briefing::active(mission) || crate::rules::nis(mission), true)
+    /// Dead or hidden by a rule, as the snapshot has it (an object the snapshot does not hold is not).
+    pub fn hidden(&self, e: Entity) -> bool {
+        self.objects.get(&e).is_some_and(|o| !o.shown)
     }
-    /// The computer captain's scan: `in_sight` without nebulae (the original's target and repair-dock scans have no line test).
+    /// A computer scan (a captain's target and repair-dock scans, a ship's guns): the target is alive, not hidden by a rule, not fully
+    /// cloaked from the observer's side, and within the observer's OWN scan range by surface distance (`geom::in_range`, at most the
+    /// range). No nebula or other line test, and no sharing with fleet mates (#954).
     pub fn in_scan(&self, observer: Entity, target: Entity) -> bool {
-        self.sight(observer, target, false, false)
-    }
-    fn sight(&self, observer: Entity, target: Entity, cinematic: bool, nebulae: bool) -> bool {
         let (Some(from), Some(to)) = (self.objects.get(&observer), self.objects.get(&target)) else { return false };
-        if !to.shown {
-            return false;
-        }
-        // shortcut: cinematics reveal scripted-visible targets; decode native NIS visibility flags before narrowing this exception.
-        if cinematic {
-            return true;
-        }
-        self.objects.iter().any(|(e, member)| {
-            (*e == observer || (!from.group.is_empty() && member.group == from.group))
-                && member.shown
-                && member.sight.is_some_and(|range| {
-                    crate::lifeboats::surface_distance(member.sphere, to.sphere) < range
-                        && to.cloak.as_ref().is_none_or(|knows| knows.contains(&member.side))
-                        && (!nebulae || self.can_see(member.at, to.at))
-                })
-        })
+        to.shown && to.cloak.as_ref().is_none_or(|knows| knows.contains(&from.side)) && from.sight.is_some_and(|range| crate::geom::in_range(from.sphere, to.sphere, range))
     }
     /// Whether the player's view shows the object: seen at the last once-a-second re-test, or still fading out after it was lost
     /// (and not script-hidden or dead). Interface, labels, radar, picking and the ship's own effects follow this.
-    pub fn player_sees(&self, target: Entity, _mission: Option<&Mission>) -> bool {
+    pub fn player_sees(&self, target: Entity, _mission: Option<&BattleScript>) -> bool {
         self.objects.get(&target).is_some_and(|o| o.shown) && self.sightings.get(&target).is_some_and(|s| s.seen || s.fade > 0.0)
     }
     /// A line between two objects (grapple, tow) is drawn only while the view shows both ends.
-    pub fn player_sees_both(&self, a: Entity, b: Entity, mission: Option<&Mission>) -> bool {
+    pub fn player_sees_both(&self, a: Entity, b: Entity, mission: Option<&BattleScript>) -> bool {
         self.player_sees(a, mission) && self.player_sees(b, mission)
     }
-    /// The player's sight test as it stands this frame (what the once-a-second re-test asks).
-    pub fn sees_now(&self, target: Entity, mission: Option<&Mission>) -> bool {
+    /// The interface's sight test as it stands this frame (what the once-a-second re-test asks; Dock and Focus ask it directly). Only
+    /// the interface asks it: it depends on this machine's primary ship and camera, so the simulation never does (lock-step).
+    /// - Islands, bases and asteroids: surface distance from the camera's focus object below `scenery_range` and a clear line
+    ///   (nebulae); with no focus object always.
+    /// - Anything else: with no primary ship always. A ship of another owner fully cloaked from the human's side is not. Otherwise the primary, then
+    ///   each other ship of its fleet, supplies its own scan range: seen when the surface distance is strictly below it and no
+    ///   nebula blocks the line.
+    pub fn sees_now(&self, target: Entity) -> bool {
         let Some(to) = self.objects.get(&target).filter(|o| o.shown) else { return false };
-        let Some(primary) = self.primary else { return true }; // Native no-current-ship case.
-        if crate::briefing::active(mission) || crate::rules::nis(mission) {
-            return true;
-        }
-        let from = &self.objects[&primary];
-        if target == primary || (!from.group.is_empty() && from.group == to.group) {
-            return true;
-        }
-        // Native islands have a separate UI distance policy; do not range-hide scenery on an unverified ship rule.
         if to.scenery {
-            return self.can_see(from.at, to.at);
+            return self
+                .focus
+                .and_then(|f| self.objects.get(&f))
+                .is_none_or(|f| crate::geom::surface_distance(f.sphere, to.sphere) < scenery_range(self.draw_distance) && self.can_see(f.at, to.at));
         }
-        self.in_sight(primary, target, mission)
+        let Some(from) = self.primary.and_then(|p| self.objects.get(&p)) else { return true };
+        let fleet = from.fleet;
+        // PROVISIONAL: the human's own fleet is exempt from the cloak drop. A cloak's list loses its owner's side at the start (until
+        // its first torpedo), so the original's rule would drop the human's own cloaked ship from its menus, picking and camera.
+        let own = Some(target) == self.primary || (fleet.is_some() && to.fleet == fleet);
+        if !own && to.cloak.as_ref().is_some_and(|knows| !knows.contains(&from.side)) {
+            return false;
+        }
+        self.objects.iter().any(|(e, member)| {
+            (Some(*e) == self.primary || (fleet.is_some() && member.fleet == fleet))
+                && member.shown
+                && member.sight.is_some_and(|range| crate::geom::surface_distance(member.sphere, to.sphere) < range && self.can_see(member.at, to.at))
+        })
     }
     /// One frame of the player's view, `now` and `dt` in real seconds. An object new to the snapshot that is in sight is shown at
     /// once at full fade. Otherwise every object is re-tested when more than `SIGHT_RETEST` has passed since the last re-test, and
     /// the fade moves toward 1 while seen and toward 0 while not by `SIGHT_FADE_RATE` x dt. On a re-test frame an object that was
     /// shown or is seen again takes no fade step (the original restarts its fade clock then).
-    pub fn advance_sightings(&mut self, mission: Option<&Mission>, now: f64, dt: f32) {
+    pub fn advance_sightings(&mut self, now: f64, dt: f32) {
         let retest = self.retest_now || self.retested.is_none_or(|t| now - t > SIGHT_RETEST);
         if retest {
             self.retested = Some(now);
             self.retest_now = false;
         }
         self.sightings.retain(|e, _| self.objects.contains_key(e));
-        let tested: Vec<(Entity, bool)> = self.objects.keys().filter(|e| retest || !self.sightings.contains_key(e)).map(|&e| (e, self.sees_now(e, mission))).collect();
+        let tested: Vec<(Entity, bool)> = self.objects.keys().filter(|e| retest || !self.sightings.contains_key(e)).map(|&e| (e, self.sees_now(e))).collect();
         let mut fresh = std::collections::HashSet::new();
         for (e, seen) in tested {
             match self.sightings.entry(e) {
@@ -139,6 +154,11 @@ impl Sensors {
             }
         }
         for (e, s) in &mut self.sightings {
+            // A rule's hide drops the object at once; shown again, it fades in from 0.
+            if !self.objects[e].shown {
+                (s.seen, s.fade) = (false, 0.0);
+                continue;
+            }
             if fresh.contains(e) {
                 continue;
             }
@@ -151,8 +171,8 @@ impl Sensors {
 /// docs/re/visibility.md §5). It is a frame system, not a tick one, and nothing in the simulation reads it. Under `--fixed-step`
 /// Bevy advances real time by one `BATTLE_TICK` per frame too, so a fixed-step run gets the same view whatever the machine's frame
 /// rate (`under_fixed_step_the_view_advances_one_tick_per_frame_whatever_the_frame_rate`).
-fn advance_sightings(mut sensors: ResMut<Sensors>, mission: Option<Res<Mission>>, time: Res<Time<Real>>) {
-    sensors.advance_sightings(mission.as_deref(), time.elapsed_secs_f64(), time.delta_secs());
+fn advance_sightings(mut sensors: ResMut<Sensors>, time: Res<Time<Real>>) {
+    sensors.advance_sightings(time.elapsed_secs_f64(), time.delta_secs());
 }
 
 /// A ship's crew factor on its sight range. Retail saves store each computer ship's scan range as its WOT sight times its crew
@@ -169,7 +189,6 @@ pub fn refresh_sensors(
         &Ship,
         &crate::combat::Health,
         Option<&crate::campaign::MissionShip>,
-        Option<&crate::ship::FleetMember>,
         Option<&crate::cloak::Cloak>,
         Has<crate::PlayerShip>,
         Option<&ScanFactor>,
@@ -185,21 +204,19 @@ pub fn refresh_sensors(
             Option<&SpaceAnimal>,
             Option<&crate::combat::Asteroid>,
             Option<&crate::docking::Dockable>,
+            Option<&Visibility>,
         ),
         (Without<Ship>, Or<(With<crate::combat::ArmedBase>, With<crate::collision::Obstacle>, With<SpaceAnimal>, With<crate::combat::Asteroid>, With<crate::docking::Dockable>)>),
     >,
-    table: crate::alliance::Hostility,
-    active: crate::rules::active::ActiveScript,
+    active: Option<Res<crate::rules::BattleScript>>,
+    orbit: Option<Res<crate::view::Orbit>>,
 ) {
     // ponytail: the few nebula outlines are copied every snapshot; keep them across snapshots if this shows in a profile.
-    sensors.set_nebulae(active.environment(), active.volumes());
-    // Allies share cloak knowledge: a ship is known to every side the table allies with one in its list, read afresh each tick.
-    let mut sides: Vec<crate::Side> = ships.iter().map(|s| s.2.side).collect();
-    sides.sort_by_key(|s| s.0);
-    sides.dedup();
+    sensors.set_nebulae(active.as_ref().map_or(&Value::Null, |a| a.environment()), active.as_ref().map_or(&Value::Null, |a| a.volumes()));
     sensors.objects.clear();
     sensors.primary = None;
-    for (e, tf, ship, health, ms, fleet, cloak, primary, scan) in &ships {
+    let focus = orbit.and_then(|o| o.focus);
+    for (e, tf, ship, health, ms, cloak, primary, scan) in &ships {
         let class = &lib.classes[ship.class];
         let (centre, radius) = class.sphere;
         sensors.objects.insert(
@@ -208,9 +225,11 @@ pub fn refresh_sensors(
                 at: tf.translation,
                 sphere: (tf.transform_point(centre), radius * tf.scale.abs().max_element()),
                 sight: (!class.is_lifeboat).then_some(class.sight * scan.map_or(1.0, |f| f.0)),
-                group: fleet.map(|f| f.0.as_str()).or_else(|| ms.map(|m| m.owner.as_str())).unwrap_or("").into(),
+                // A lifeboat keeps its owner (#940) but is in no fleet and scans nothing.
+                fleet: (!class.is_lifeboat).then_some(ship.side),
                 shown: !health.destroyed && ms.is_none_or(|m| m.visible),
-                cloak: cloak.filter(|c| c.state == crate::cloak::State::Full).map(|c| sides.iter().copied().filter(|s| c.known_to(*s, &table)).collect()),
+                // A fully cloaked ship is seen only by the sides in its list (`cloak::Cloak::known`).
+                cloak: cloak.filter(|c| c.state == crate::cloak::State::Full).map(|c| c.knows.clone()),
                 side: ship.side,
                 scenery: false,
             },
@@ -219,7 +238,7 @@ pub fn refresh_sensors(
             sensors.primary = Some(e);
         }
     }
-    for (e, tf, armed, health, base, obstacle, animal, rock, dock) in &objects {
+    for (e, tf, armed, health, base, obstacle, animal, rock, dock, vis) in &objects {
         let sphere = if let Some(base) = armed {
             let (centre, radius) = lib.classes[base.class].sphere;
             (tf.transform_point(centre), radius * tf.scale.abs().max_element())
@@ -239,14 +258,21 @@ pub fn refresh_sensors(
                 at: tf.translation,
                 sphere,
                 sight: armed.map(|b| lib.classes[b.class].sight),
-                group: base.map_or("", |b| b.owner.as_str()).into(),
-                shown: health.is_none_or(|h| !h.destroyed) && animal.is_none_or(|a| a.visible && !a.dead) && rock.is_none_or(|r| r.hp > 0.0),
+                fleet: None,
+                // A rule hides a base or island by its render flag (`Visibility`), an animal by its own.
+                shown: health.is_none_or(|h| !h.destroyed)
+                    && animal.is_none_or(|a| a.visible)
+                    && rock.is_none_or(|r| r.hp > 0.0)
+                    && (animal.is_some() || vis != Some(&Visibility::Hidden)),
                 cloak: None,
-                side: crate::Side(u8::MAX),
+                side: base.map_or(crate::Side(u8::MAX), |b| b.side),
                 scenery: animal.is_none(),
             },
         );
     }
+    // The camera follows its focus, else the primary ship; a ship or animal focus only while the view shows it (`view::camera`).
+    let followed = |f: &Entity| sensors.objects.get(f).is_some_and(|o| o.scenery || sensors.player_sees(*f, None));
+    sensors.focus = focus.filter(followed).or(sensors.primary);
 }
 
 /// --script sight: exercise the shared contacts (what every view's radar draws) and sight.
@@ -257,15 +283,14 @@ fn sensor_smoke(world: &mut World) {
     }
     let frame = cfg.frame;
     let primary = world.query_filtered::<Entity, With<crate::PlayerShip>>().single(world).expect("sight smoke primary");
-    let ally =
-        world.query::<(Entity, &Ship)>().iter(world).find(|(e, s)| *e != primary && s.side == crate::Side::Player).expect("sight smoke requires --allies Ship_Navy_Cutter").0;
+    // The fleet mate: the other ship not on the enemy side (frame 65 moves it to another owner, frame 85 back).
+    let ally = world.query::<(Entity, &Ship)>().iter(world).find(|(e, s)| *e != primary && s.side != crate::Side::Enemy).expect("sight smoke requires --allies Ship_Navy_Cutter").0;
     // Sorted: query order changes when the smoke adds components (the cloak), and `enemy` must stay the same ship.
     let mut enemies: Vec<Entity> = world.query::<(Entity, &Ship)>().iter(world).filter(|(_, s)| s.side == crate::Side::Enemy).map(|(e, _)| e).collect();
     enemies.sort();
     let enemy = *enemies.first().expect("sight smoke requires an enemy");
-    let group = world.get::<crate::ship::FleetMember>(primary).unwrap().0.clone();
     if frame != 30 {
-        let seen = world.resource::<Sensors>().sees_now(enemy, None);
+        let seen = world.resource::<Sensors>().sees_now(enemy);
         let radar = !world.resource::<crate::panels::Contacts>().hostile.is_empty();
         let expected = matches!(frame, 65 | 125);
         assert_eq!(seen, expected, "sight smoke contact frame {frame}");
@@ -280,14 +305,19 @@ fn sensor_smoke(world: &mut World) {
                 world.get_mut::<Transform>(e).unwrap().translation = Vec3::X * x;
                 let mut ship = world.get_mut::<Ship>(e).unwrap();
                 ship.speed = 0.0;
-                ship.halt();
+                crate::helm::halt(&mut ship);
                 world.entity_mut(e).insert(crate::ship::HoldPosition).remove::<crate::combat::GunStates>();
             }
         }
         45 => world.get_mut::<Transform>(enemy).unwrap().translation = Vec3::X * 1100.0,
-        65 => world.get_mut::<crate::ship::FleetMember>(ally).unwrap().0 = "Unrelated ally".into(),
+        // An allied ship of another owner shares no sight.
+        65 => {
+            let unrelated = crate::Side(7);
+            world.resource_mut::<crate::alliance::Alliances>().set(unrelated, crate::Side::Player, true);
+            world.get_mut::<Ship>(ally).unwrap().side = unrelated;
+        }
         85 => {
-            world.get_mut::<crate::ship::FleetMember>(ally).unwrap().0 = group;
+            world.get_mut::<Ship>(ally).unwrap().side = crate::Side::Player;
             // The rules' 'AI Can Override' FALSE: the cloak AI would drop a cloak on a ship whose guns the smoke removed (#418).
             let mut cloak = crate::cloak::Cloak::new(true);
             cloak.ai_modify = false;
@@ -297,7 +327,7 @@ fn sensor_smoke(world: &mut World) {
             world.entity_mut(enemy).remove::<crate::cloak::Cloak>();
             world.get_mut::<Transform>(enemy).unwrap().translation = Vec3::X * 120.0;
         }
-        125 => info!("sight ECS/UI smoke passed: range loss/reveal, group sharing, unrelated ally, cloak and radar"),
+        125 => info!("sight ECS/UI smoke passed: range loss/reveal, fleet sharing, unrelated ally, cloak and radar"),
         _ => unreachable!(),
     }
     // The steps are a few frames apart, not the once-a-second re-test: show each step's result on the next frame.
@@ -311,22 +341,25 @@ pub struct Clip {
     pub clips: Vec<Handle<AnimationClip>>,
     /// The entity holding the clips' player and the graph nodes playing them, once the model has spawned.
     player: Option<(Entity, Vec<AnimationNodeIndex>)>,
+    /// A whale's clip has been moved to the start phase its first tick drew (`Swim::draw`).
+    phased: bool,
 }
 impl Clip {
     pub fn load(assets: &AssetServer, file: &str) -> Self {
-        Clip { clips: vec![assets.load(GltfAssetLabel::Animation(0).from_asset(crate::data::model(file)))], player: None }
+        Clip { clips: vec![assets.load(GltfAssetLabel::Animation(0).from_asset(crate::data::model(file)))], player: None, phased: false }
     }
     /// Every clip in a scenery model, or None when it has none (all retail scenery: its clips are `data/animations.json`).
     pub fn scenery(assets: &AssetServer, file: &str) -> Option<Self> {
         let path = crate::data::model(file);
         let bytes = std::fs::read(crate::assets_dir().join(&path)).ok()?;
         let n = crate::data::glb_json(&bytes)?.0["animations"].as_array().map_or(0, Vec::len);
-        (n > 0).then(|| Clip { clips: (0..n).map(|i| assets.load(GltfAssetLabel::Animation(i).from_asset(path.clone()))).collect(), player: None })
+        (n > 0).then(|| Clip { clips: (0..n).map(|i| assets.load(GltfAssetLabel::Animation(i).from_asset(path.clone()))).collect(), player: None, phased: false })
     }
 }
 
 /// Starts an animal's clip once its model has spawned (the glTF loader puts the player on the skeleton root): looped, from a
-/// phase of its own (the original draws a random start in [0, duration)). PROVISIONAL: the phase comes from the entity, not a draw.
+/// phase of its own. A whale's clip is then moved to the phase its first tick drew (`clip_rates`); a dragon's phase comes from the
+/// entity (PROVISIONAL: the original draws a random start in [0, duration)).
 fn play_clips(
     mut commands: Commands,
     mut players: Query<(Entity, &mut AnimationPlayer), Added<AnimationPlayer>>,
@@ -350,19 +383,25 @@ fn play_clips(
 }
 
 /// The clip's rate (the original's rules): a dragon beats its wings at 0.2 x its speed, held between 0.8 and 1.3; a whale swims
-/// at 1 while it moves and holds its pose while it does not. PROVISIONAL: the whale's on/off value is read as its speed.
-fn clip_rates(animals: Query<(&Clip, &SpaceAnimal, Has<crate::dragons::Dragon>)>, mut players: Query<&mut AnimationPlayer>) {
-    for (clip, animal, dragon) in &animals {
-        let Some((e, nodes)) = &clip.player else { continue };
-        let Ok(mut player) = players.get_mut(*e) else { continue };
+/// at 1 while its physics runs (|throttle| at least 0.01) and holds its pose while it does not. A whale's clip starts from the phase
+/// its first tick drew, a fraction of the clip's length.
+fn clip_rates(mut animals: Query<(&mut Clip, &SpaceAnimal, Option<&swim::Swim>)>, mut players: Query<&mut AnimationPlayer>, assets: Res<Assets<AnimationClip>>) {
+    for (mut clip, animal, whale) in &mut animals {
+        let Some((e, nodes)) = clip.player.clone() else { continue };
+        let Ok(mut player) = players.get_mut(e) else { continue };
+        if let Some(phase) = whale.and_then(|w| w.phase).filter(|_| !clip.phased) {
+            for (node, h) in nodes.iter().zip(&clip.clips) {
+                let duration = assets.get(h).map_or(0.0, |c| c.duration());
+                if let Some(active) = player.animation_mut(*node) {
+                    active.seek_to(phase * duration);
+                }
+            }
+            clip.phased = true;
+        }
         let Some(active) = player.animation_mut(nodes[0]) else { continue };
-        let speed = animal.velocity.length();
-        let rate = if dragon {
-            (0.2 * speed).clamp(0.8, 1.3)
-        } else if speed >= 0.01 {
-            1.0
-        } else {
-            0.0
+        let rate = match whale {
+            Some(w) => f32::from(u8::from(w.moving())),
+            None => (0.2 * animal.velocity.length()).clamp(0.8, 1.3),
         };
         active.set_speed(rate);
     }
@@ -374,103 +413,24 @@ pub struct SpaceAnimal {
     pub owner: String,
     pub visible: bool,
     pub radius: f32,
+    /// How it moves this tick (a whale's physics velocity while it swims, a dragon's drive): what guns lead it by.
     pub velocity: Vec3,
-    pub speed: f32,
-    path: Vec<Vec3>,
-    next: usize,
-    looping: bool,
-    offset: Vec3,
-    /// Where the leg to `path[next]` began: the line a swerving animal rejoins (`avoid.rs`).
-    line_from: Option<Vec3>,
+    /// 'Report spotting' (`environment.whale` / `.dragon` `report_spotting`, absent = true): whether the lookout announces it (#913).
+    pub report: bool,
     call_in: f32,
     calls: usize,
-    /// Another system (dragons.rs) is steering it: no path following or calls here.
-    pub paused: bool,
-    /// Killed (dragons): gone from the rules' units.
-    pub dead: bool,
 }
 impl SpaceAnimal {
-    pub fn new(home: &str, radius: f32, offset: Vec3, id: u64, visible: bool) -> Self {
-        SpaceAnimal {
-            home: home.into(),
-            owner: home.into(),
-            visible,
-            radius,
-            velocity: Vec3::ZERO,
-            speed: 0.0,
-            path: vec![],
-            next: 0,
-            looping: false,
-            offset,
-            line_from: None,
-            call_in: 3.0 + (id % 7) as f32,
-            calls: id as usize,
-            paused: false,
-            dead: false,
-        }
+    pub fn new(home: &str, radius: f32, id: u64, visible: bool) -> Self {
+        SpaceAnimal { home: home.into(), owner: home.into(), visible, radius, velocity: Vec3::ZERO, report: true, call_in: 3.0 + (id % 7) as f32, calls: id as usize }
     }
     pub fn unit(&self, e: Entity, tf: &Transform) -> Unit {
         Unit {
             name: self.home.as_str().into(),
             owner: self.owner.as_str().into(),
             groups: vec![self.home.as_str().into()],
-            alive: !self.dead,
             visible: self.visible,
             ..Unit::new(e, -1, tf.translation)
-        }
-    }
-    pub fn follow(&mut self, points: &[Vec3], pos: Vec3, closest: bool, looping: bool) {
-        self.path = points.iter().map(|p| *p + self.offset).collect();
-        self.next = if closest { self.path.iter().enumerate().min_by(|a, b| a.1.distance_squared(pos).total_cmp(&b.1.distance_squared(pos))).map_or(0, |(i, _)| i) } else { 0 };
-        self.looping = looping;
-        self.line_from = Some(pos);
-    }
-    #[cfg(test)]
-    fn advance(&mut self, tf: &mut Transform, dt: f32) {
-        self.advance_around(tf, dt, &[]);
-    }
-    /// `advance` that swims round `bodies` (ships' hulls and rocks) near its way and rejoins the path after them (engine-added,
-    /// `avoid.rs`). With none about it is the plain path follower.
-    fn advance_around(&mut self, tf: &mut Transform, dt: f32, bodies: &[avoid::Body]) {
-        if dt <= 0.0 {
-            return;
-        }
-        let before = tf.translation;
-        let mut remaining = self.speed.max(0.0) * dt;
-        // At most one circuit per frame also handles a path made entirely of duplicate points.
-        for _ in 0..=self.path.len() {
-            let Some(point) = self.path.get(self.next) else { break };
-            let delta = *point - tf.translation;
-            let distance = delta.length();
-            if distance > remaining {
-                let mut dir = delta.normalize_or_zero();
-                if !bodies.is_empty() {
-                    if let Some(from) = self.line_from {
-                        dir = avoid::rejoin(tf.translation, from, *point).map_or(dir, |aim| (aim - tf.translation).normalize_or(dir));
-                    }
-                    dir = avoid::steer(tf.translation, dir, self.radius, self.speed.max(0.0) * avoid::LOOKAHEAD, bodies);
-                }
-                tf.translation += dir * remaining;
-                break;
-            }
-            tf.translation = *point;
-            self.line_from = Some(*point);
-            remaining -= distance;
-            self.next += 1;
-            if self.next == self.path.len() && self.looping {
-                self.next = 0;
-            }
-            if remaining <= 0.0 {
-                break;
-            }
-        }
-        if !bodies.is_empty() {
-            tf.translation = avoid::push_out(tf.translation, self.radius, bodies);
-        }
-        self.velocity = (tf.translation - before) / dt.max(0.0001);
-        if self.velocity.length_squared() > 0.001 {
-            let heading = crate::geom::heading_of(self.velocity);
-            tf.rotation = tf.rotation.slerp(Quat::from_rotation_y(heading), 1.0 - ops::exp(-2.0 * dt));
         }
     }
 }
@@ -487,7 +447,7 @@ pub struct Unseen;
 pub fn mark_unseen_ship_effects(
     mut commands: Commands,
     sensors: Res<Sensors>,
-    mission: Option<Res<Mission>>,
+    mission: Option<Res<BattleScript>>,
     dev: Option<Res<crate::rules::console::DevView>>,
     ships: Query<&crate::combat::Health, With<Ship>>,
     mut fx: Query<(Entity, &ChildOf, &mut Visibility, Has<Unseen>), (With<crate::fx::Fx>, Without<crate::combat::Transient>, Without<crate::wake::Wake>)>,
@@ -536,38 +496,48 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (play_clips, clip_rates).chain());
 }
 
-/// `whales_shown`: campaign missions start their whales hidden (the rules show them); skirmish maps' scripts never do.
-pub fn spawn(commands: &mut Commands, assets: &AssetServer, data: &Value, whales_shown: bool) {
-    crate::dragons::spawn(commands, assets, data);
+/// An animal definition's 'Report spotting' (`report_spotting`): false means the lookout never announces it; absent (an import from
+/// before #913, a mod) means true, as on every retail whale and dragon.
+pub(crate) fn report_spotting(def: &Value) -> bool {
+    def["report_spotting"].as_bool().unwrap_or(true)
+}
+
+/// The space whales and dragons a rule file names. They start visible, as every placed object does (#939); a map that hides them does
+/// so with its own world-start rules (missions 1 and 2).
+pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &crate::combat::Library, data: &Value) {
+    crate::dragons::spawn(commands, assets, lib, data);
     let env = &data["environment"];
     let whale = &env["whale"];
     let animals = env["animals"].as_array().cloned().unwrap_or_default();
     // An import from before skirmish maps exported their whale has none: no whales rather than a panic.
     let animals = if whale["scene"].is_string() { animals } else { vec![] };
+    // The hull (an import from before #962 has none: the spec's rounded values) and the collision box, in Bevy axes.
+    let hull = swim::Hull::from_json(&whale["physics"]);
+    let (a, b) = (game_to_bevy(&whale["min"]), game_to_bevy(&whale["max"]));
+    let bounds = [a.min(b), a.max(b)];
+    let report = report_spotting(whale);
     for a in &animals {
         let home = a["group"].as_str().expect("animal group");
         let pos = game_to_bevy(&a["pos"]);
-        let group: Vec<_> = animals.iter().filter(|b| b["group"] == a["group"]).map(|b| game_to_bevy(&b["pos"])).collect();
-        let centre = group.iter().copied().sum::<Vec3>() / group.len() as f32;
         let id = a["id"].as_u64().unwrap_or(0);
         let forward = crate::scenario::game_rotation(&a["rot"]) * Vec3::NEG_Z;
         let heading = crate::geom::heading_of(forward);
-        let min = game_to_bevy(&whale["min"]);
-        let max = game_to_bevy(&whale["max"]);
         commands.spawn((
             Scenario,
-            SpaceAnimal::new(home, (max - min).length() / 2.0, pos - centre, id, whales_shown),
+            SpaceAnimal { report, ..SpaceAnimal::new(home, (bounds[1] - bounds[0]).length() / 2.0, id, true) },
+            swim::Swim::new(hull, bounds, heading),
             crate::data::scene(assets, &format!("{}.glb", whale["scene"].as_str().expect("whale scene"))),
             Clip::load(assets, &format!("{}.glb", whale["scene"].as_str().expect("whale scene"))),
             Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(heading)),
-            if whales_shown { Visibility::Inherited } else { Visibility::Hidden },
+            Visibility::Inherited,
         ));
     }
 }
 
 /// '*State Init* Setup Etherium Current': a stream along a mission path. Constants from `Terrain_Etherium_Current.wot`
-/// (custom info Magnitude 25000, Radius 60). PROVISIONAL: the force is the magnitude along the path's direction within the radius
-/// of the path (planar), applied as force / ship mass; the original's falloff and its use of the magnitude are unknown.
+/// (custom info Magnitude 25000, Radius 60). The push on an object is the path's segments within the radius, each weighted by how
+/// close the object is, summed and normalised, times the magnitude (`push`); `field.rs` applies it to visible ships and torpedoes
+/// through the field routine and turns the hull (docs/re/nebula-landmark.md "Etherium currents").
 #[derive(Component)]
 pub struct Current {
     path: Vec<Vec3>,
@@ -604,23 +574,31 @@ impl Current {
     pub fn is_on(&self) -> bool {
         self.on
     }
-    pub fn force(&self, p: Vec3) -> Vec3 {
-        if !self.on {
-            return Vec3::ZERO;
-        }
-        let flat = |v: Vec3| Vec2::new(v.x, v.z);
-        let q = flat(p);
+    /// The weighted flow at `p`: over every segment of the path (point i-1 to point i, its ends included) whose closest point is
+    /// nearer than the radius (3-D), (point i - point i-1) x (1 - d / radius), summed; the vertical part dropped.
+    pub fn flow(&self, p: Vec3) -> Vec3 {
         self.path
             .windows(2)
             .filter_map(|w| {
-                let (a, b) = (flat(w[0]), flat(w[1]));
-                let ab = b - a;
-                let t = ((q - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
-                let d = q.distance(a + ab * t);
-                (d < self.radius).then_some((d, ab.normalize_or_zero()))
+                let d = crate::geom::segment_distance(p, w[0], w[1]);
+                (d < self.radius).then(|| (w[1] - w[0]) * (1.0 - d / self.radius))
             })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map_or(Vec3::ZERO, |(_, dir)| Vec3::new(dir.x, 0.0, dir.y) * (CURRENT_FORCE * self.strength))
+            .sum::<Vec3>()
+            .with_y(0.0)
+    }
+
+    /// The push at `p`: the unit direction of the [`Current::flow`] and the force's size (Magnitude x the rules' strength); None
+    /// where the current is off or the flow is zero.
+    pub fn push(&self, p: Vec3) -> Option<(Vec3, f32)> {
+        if !self.on {
+            return None;
+        }
+        Some((self.flow(p).try_normalize()?, CURRENT_FORCE * self.strength))
+    }
+
+    /// The push at `p` as one force vector (zero where there is none).
+    pub fn force(&self, p: Vec3) -> Vec3 {
+        self.push(p).map_or(Vec3::ZERO, |(unit, magnitude)| unit * magnitude)
     }
 }
 
@@ -709,35 +687,42 @@ fn flow_currents(time: Res<Time>, mut materials: ResMut<Assets<crate::fx::Effect
     }
 }
 
+/// The whales, each tick in creation order: the draws of a new whale (its clip's phase and its bob's start); then, while it is shown,
+/// its physics step (`swim::Swim::step`), its think when its 0.5 s clock is due (`swim::Swim::think`; the clock starts at its first shown
+/// tick, as a dragon's), and its calls. A hidden whale neither moves nor thinks (PROVISIONAL, as before #962).
 fn update(
     time: Res<Time>,
-    active: crate::rules::active::ActiveScript,
-    mut animals: Query<(&mut SpaceAnimal, &mut Transform, Has<crate::dragons::Dragon>), (Without<Ship>, Without<crate::combat::Asteroid>)>,
-    ships: Query<(&Transform, &Ship, Option<&Visibility>), Without<SpaceAnimal>>,
-    rocks: Query<(&Transform, &crate::combat::Asteroid), Without<SpaceAnimal>>,
-    lib: Option<Res<crate::combat::Library>>,
+    active: Option<Res<crate::rules::BattleScript>>,
+    mut rng: Option<ResMut<crate::combat::SimRng>>,
+    spawn_order: Query<&crate::scenario::SpawnIndex>,
+    mut animals: Query<(Entity, &mut SpaceAnimal, &mut swim::Swim, &mut Transform), (Without<Ship>, Without<crate::combat::Asteroid>)>,
     mut sfx: MessageWriter<crate::audio::Sfx>,
 ) {
     let dt = time.delta_secs();
+    let now = time.elapsed_secs();
     // The mission's or the skirmish map's whale (#707: a skirmish map's whales used to wait for a mission and never swam).
-    let def = &active.environment()["whale"];
-    // What a swimming flock steers round, gathered once a step and only when some flock animal is on its way.
-    let mut bodies = vec![];
-    if animals.iter().any(|(a, _, dragon)| !dragon && a.visible && !a.paused && a.speed > 0.0) {
-        if let Some(lib) = lib {
-            bodies
-                .extend(ships.iter().filter(|(_, _, v)| v.is_none_or(|v| *v != Visibility::Hidden)).map(|(tf, s, _)| avoid::Body::hull(lib.classes[s.class].collision_bounds, tf)));
+    let def = active.as_ref().map_or(&Value::Null, |a| &a.environment()["whale"]);
+    for (e, mut animal, mut swim, mut tf) in crate::scenario::in_spawn_order(&spawn_order, animals.iter_mut(), |a| a.0) {
+        if swim.phase.is_none() {
+            match rng.as_deref_mut() {
+                Some(rng) => swim.draw(rng),
+                None => swim.phase = Some(0.0),
+            }
         }
-        bodies.extend(rocks.iter().filter(|(_, a)| a.radius > 0.0).map(|(tf, a)| avoid::Body::rock(tf.translation, a.radius)));
-    }
-    for (mut animal, mut tf, dragon) in &mut animals {
-        if !animal.visible || animal.paused {
+        if !animal.visible {
             continue;
         }
-        animal.advance_around(&mut tf, dt, if dragon { &[] } else { &bodies });
-        if dragon {
-            continue; // dragons roar in dragons.rs
+        let mut pos = tf.translation;
+        if swim.step(&mut pos, dt) {
+            tf.translation = pos;
+            tf.rotation = swim.rotation();
         }
+        // Its number in the battle's animal creation count (`SpawnIndex`): the think's stagger.
+        if swim.follow.due(now, crate::scenario::SpawnIndex::of(&spawn_order, e).0 as usize) {
+            swim.think(&mut pos);
+            tf.translation = pos;
+        }
+        animal.velocity = swim.velocity();
         animal.call_in -= dt;
         if animal.call_in <= 0.0 {
             if let Some(sounds) = def["sounds"].as_array().filter(|a| !a.is_empty()) {
@@ -763,7 +748,7 @@ impl Sensors {
     }
     /// The crew's hazard words ("nebula", "solar_storm") for the nebulae a point is inside.
     pub fn hazards_at(&self, at: Vec3) -> impl Iterator<Item = &'static str> + '_ {
-        self.nebulae.iter().filter(move |n| crate::rules::in_game_volume(&n.outline, at.x, -at.z)).filter_map(|n| n.hazard)
+        self.nebulae.iter().filter(move |n| n.outline.contains(Vec2::new(at.x, -at.z))).filter_map(|n| n.hazard)
     }
     /// The battle's nebulae from its script's environment and volumes.
     fn set_nebulae(&mut self, environment: &Value, volumes: &Value) {
@@ -772,24 +757,23 @@ impl Sensors {
             .into_iter()
             .flatten()
             .map(|n| SensorNebula {
-                outline: volumes[n["Polygon Name"].as_str().unwrap_or("")].clone(),
+                outline: crate::rules::Region::from_json(&volumes[n["Polygon Name"].as_str().unwrap_or("")]),
                 occludes: crate::data::wot_flag(&n["Nebula Occlusion On/Off"]),
                 hazard: if n["Solar Storm Effect Name"] == "SolarStorm" { Some("solar_storm") } else { (n["Nebula Cloud Effect Name"] == "Nebula").then_some("nebula") },
             })
             .collect();
     }
 }
-fn crosses(polygon: &Value, a: Vec2, b: Vec2) -> bool {
-    let Some(points) = polygon.as_array().filter(|p| p.len() >= 3) else { return false };
-    let inside_a = crate::rules::in_game_volume(polygon, a.x, a.y);
-    let inside_b = crate::rules::in_game_volume(polygon, b.x, b.y);
-    if inside_a != inside_b {
+fn crosses(polygon: &crate::rules::Region, a: Vec2, b: Vec2) -> bool {
+    let points = &polygon.0;
+    if points.len() < 3 {
+        return false;
+    }
+    if polygon.contains(a) != polygon.contains(b) {
         return true;
     }
-    let point = |v: &Value| Vec2::new(v[0].as_f64().unwrap_or(0.0) as f32, v[1].as_f64().unwrap_or(0.0) as f32);
     (0..points.len()).any(|i| {
-        let c = point(&points[i]);
-        let d = point(&points[(i + 1) % points.len()]);
+        let (c, d) = (points[i], points[(i + 1) % points.len()]);
         let ab = b - a;
         let cd = d - c;
         let denominator = ab.perp_dot(cd);
@@ -802,6 +786,6 @@ fn crosses(polygon: &Value, a: Vec2, b: Vec2) -> bool {
     })
 }
 
-mod avoid;
+pub mod swim;
 #[cfg(test)]
 mod tests;

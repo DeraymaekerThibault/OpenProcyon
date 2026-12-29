@@ -24,10 +24,13 @@ pub fn crew_kind(name: &str) -> Option<&'static str> {
 #[derive(Deserialize, JsonSchema)]
 pub(super) struct CrewNodeDoc {
     /// The node's name: `Crew_Walk_<lane>_<k>`, `Crew_Gun_*`, `Crew_Post_*`, `Crew_Work_*`, `Crew_Climb_<shroud>_a` / `_b`, `Crew_Count_<n>` or `Crew_Race_<race>`.
+    #[schemars(title = "Name")]
     pub(in crate::data) name: String,
     /// Ship frame, game axes (x starboard, y forward, z up): the convention of a gun's `pos`.
+    #[schemars(title = "Position")]
     pub(in crate::data) pos: [f64; 3],
     /// Rotation, the convention of a gun's `rot`: the way the figure faces at the place.
+    #[schemars(title = "Rotation")]
     pub(in crate::data) rot: Option<[f64; 3]>,
 }
 
@@ -73,7 +76,8 @@ pub fn load_scenery(root: &std::path::Path) -> HashMap<String, Vec<CrewNode>> {
     let Some(mut file) = load_or_base::<BTreeMap<String, Value>>(&root.join(rel), None, "no crews on scenery from it") else { return HashMap::new() };
     file.remove("$schema"); // an editor hint (`docs/modding.md` "JSON schemas"), not a scenery type
     let mut out = HashMap::new();
-    for (ty, list) in file {
+    // A null entry (a mod's `"Type": null` merged in) is no entry.
+    for (ty, list) in file.into_iter().filter(|(_, l)| !l.is_null()) {
         let docs = match serde_json::from_value::<Vec<CrewNodeDoc>>(list) {
             Ok(d) => d,
             Err(e) => {

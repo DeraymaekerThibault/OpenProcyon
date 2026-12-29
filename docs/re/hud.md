@@ -43,6 +43,25 @@ The manual gives no numbers: speeds, turning, timing and damage come from data a
   talking head, button at `Toggle*_Button_Offset_From_Detail_TopLeft` (checked on a retail 1:1 screenshot). Ship icons use the class's WOT icon name.
 - A selected secondary shows its name on the `ShipName_HUDComponent_Backdrop_*` plate at the top (PROVISIONAL placement).
 
+## Talking heads (#913)
+
+The rule as #290 (second comment) and #913 give it; not checked against play. Each speech event has a 0/1 location value (TWT
+speech list, exported as media `head`); when a line starts it picks the talking head:
+- **0**: the floating talking head at the **top left**, in a cutscene or not. Its text box is hud.hdt's `Floating Speech Event`
+  `TopText*`: 130 px from the left, 7 px from the top, 650 x 108. Showing it closes the star map.
+- **1**: the **docked portal on the main bar**. While the cutscene bars are up it goes to a second floating head at the **bottom
+  right** instead: `BottomText*`, 130 px from the right, 118 px from the bottom, 650 x 108.
+- The data agrees: Jim and Onyx (aboard) are always 1, Amelia mostly 1, every other speaker 0 (535 retail lines: 111 at 0).
+- The numbers are reference px (1/960 of the window height, as the HUD's sprites): the top box then fills the top cutscene bar
+  (7 + 108 = 115 of its 115.2), and, reading 118 as the distance to the box's top edge (PROVISIONAL), the bottom box fills the
+  bottom one (10..118 above the bottom edge).
+- PROVISIONAL: the windows sit at `Left_Floating_Talking_Head_Window_Offset_From_TopLeft` (0, -2) and, read as its bottom-right
+  corner's offset, `Right_Floating_Talking_Head_Window_Offset_From_BottomRight` (10 px from the right, 27 up); inside either window
+  the frame at `Left_TalkingHead_PortalOverlay_From_TopLeft` (-8, -13) and the portrait at `Left_TalkingHead_Character_From_TopLeft`
+  (27, 23), which centres the 80 px portrait in the 152 px frame. How the original composes these points was not read.
+  The windows' open animation and the text's typing, scrolling and fading (`Animation Speed` `Speech Event Text : *`) are not built.
+- A line without a `head` (a mod's) goes to 1.
+
 ## Speed dial
 
 `SpeedControl_CurrActiveN_NextActiveN` sprites, four lever positions: 0 Stop (red), 1 Slow (yellow), 2 Full (light green),
@@ -116,6 +135,8 @@ screen. Not yet read: how a complete or failed task looks in the panel (the rema
 panel just above the bar, centred on it, about 440 x 170 px at 1440x1080 (blue nine-part frame, a scrollbar on its right, the thumb at the bottom while the list is at its end).
 - Content: every text line of the battle so far, one entry per wrapped line, each in the colour of the event that produced it. Sources in the original: crew speech
   (`[ Speaker ] text`), the critical-system-hit message of the primary ship (red), chat and alliance messages, and mission speech that has text.
+  A speech line whose event names a speaker enters the history as `[ ` + speaker + ` ] ` + text (static reading, #290); the subtitle is the
+  text alone. Remake: mission speech (`media.json` `speaker_name`, the speaker string resolved by the importer).
 - A line is added when its speech event starts playing, not when it is queued. Lines are word-wrapped to the panel width and kept for the whole battle (no cap found); a new battle starts empty.
   New lines scroll the list to its end. The panel is empty at battle start.
 - Opening it closes the fleet-commands bar; opening the star map closes it. Pressing the button again closes it.
@@ -130,6 +151,8 @@ panel just above the bar, centred on it, about 440 x 170 px at 1440x1080 (blue n
 A ship's name ribbon is tinted with the colour of the map player that owns it: in a Diablo Strait skirmish our banner is green, the same green as our name in the
 top-right roster (slots 1-3 green, navy blue, teal; `players[].color` in the map file gives all eight). The banner is fully opaque with the camera close to
 the deck. A rule's banner type ('Banner BlueTeam' ...) still overrides in missions. Not observed: enemy and allied banners in a frame.
+A capture retints the ribbon to the capturing team's colour (confirmed on the original by the owner, 2026-12: a blue Procyon banner taking a teal pirate banner).
+The remake copies the roster colour of the fleet the ship joins onto `PlayerColor` (`panels::sync_banner_colour`).
 
 **When a banner shows** (unchecked against play, 2026-11-20). The profile option "Ship Name Banners" has four
 values: 0 off, 1 "On When Close" (the default profile's value), 2 "On When Far", 3 always on. Every frame each ship's banner is opened or closed: with

@@ -22,10 +22,45 @@ fn sail_rules_match_by_name_and_take_shader_numbers_either_way() {
     assert!(s.matches(&name("111front Sail.tga")) && !s.matches(&name("hull.tga")), "default rule: names containing 'sail'");
     assert!(s.is_plain(&name("sails pirate orange.tga")) && !s.is_plain(&name("sail.tga")));
     assert_eq!(s.params.x, 0.04);
+    assert_eq!((s.glow_strength, s.glow_vary, s.line_width, s.crest), (0.0, 0.0, 0.0, 0.0), "the energy line stays off");
+    assert!(s.colors.is_empty() && !s.energy_on());
     let own = parse(&serde_json::json!({"match": ["canvas"], "params": [1, 2, 3]})).unwrap();
     assert!(own.matches(&name("Canvas_01")) && !own.matches(&name("sail.tga")));
     assert_eq!(own.params, Vec4::new(1.0, 2.0, 3.0, 0.0), "a mod's own shader takes raw params");
+    assert_eq!(own.crest, 0.0, "no wave beside params: the crest spacing stays the shader's");
     assert!(parse(&Value::Null).is_none());
+}
+
+#[test]
+fn energy_colour_follows_the_race_and_each_sail_varies_on_its_own() {
+    let wave = parse(&serde_json::json!({"wave": 14.0, "line": 0.04})).unwrap();
+    assert_eq!(wave.params.y, 14.0, "`wave` without a params array stays the bolt alias");
+    assert_eq!(wave.crest, 0.0);
+    let s = parse(&serde_json::json!({
+        "glow": [1.0, 0.8, 0.6],
+        "params": [0.3, 0.55, 0.004, 0.06],
+        "wave": 5.0,
+        "colors": {"Navy": [1.0, 0.58, 0.1], "Pirate": [0.62, 0.02, 0.04]},
+        "glow_strength": 0.08,
+        "glow_vary": 0.25,
+        "line_width": 0.018,
+    }))
+    .unwrap();
+    assert_eq!(s.params, Vec4::new(0.3, 0.55, 0.004, 0.06), "a params array is not rewritten by wave");
+    assert_eq!(s.crest, 5.0);
+    assert!(s.energy_on());
+    assert_eq!(s.glow_for(Some("navy")), Vec3::new(1.0, 0.58, 0.1));
+    assert_eq!(s.glow_for(Some("Pirate")), Vec3::new(0.62, 0.02, 0.04));
+    assert_eq!(s.glow_for(Some("Procyon")), s.glow, "a race with no entry keeps glow");
+    assert_eq!(s.glow_for(None), s.glow);
+    let flat = parse(&serde_json::json!({"glow_strength": 0.08})).unwrap();
+    assert_eq!(glow_strength_for(&flat, 7), 0.08);
+    let varied = glow_strength_for(&s, 3);
+    assert_eq!(varied, glow_strength_for(&s, 3), "the shift is stable");
+    assert!((0.08 * 0.75..=0.08 * 1.25).contains(&varied), "{varied}");
+    assert_ne!(glow_strength_for(&s, 3), glow_strength_for(&s, 4));
+    let capped = parse(&serde_json::json!({"glow_strength": 9.0, "glow_vary": 4.0, "line_width": 1.0, "wave": 80.0, "params": [0]})).unwrap();
+    assert_eq!((capped.glow_strength, capped.glow_vary, capped.line_width, capped.crest), (2.0, 1.0, 0.2, 64.0));
 }
 
 #[test]
@@ -249,9 +284,9 @@ fn a_cut_sail_carries_its_rows_as_vertex_attributes_and_its_numbers_in_the_share
         assert_eq!(v.len(), fine.count_vertices());
         assert_eq!(v[3], rows[3][k].to_array());
     }
-    let [i0, i1] = info(1.5, Some(&b), Vec2::new(4.0, 2.0));
+    let [i0, i1] = info(1.5, Some(&b), Vec2::new(4.0, 2.0), 0.0);
     assert_eq!((i0, i1), (Vec4::new(1.5, b.size, 1.0, 0.0), Vec4::new(4.0, 2.0, b.pleats, b.depth * b.size)));
-    assert_eq!(info(0.0, None, Vec2::ONE)[0].z, 0.0, "an uncut sail is drawn as it is");
+    assert_eq!(info(0.0, None, Vec2::ONE, 0.08)[0], Vec4::new(0.0, 0.0, 0.0, 0.08), "an uncut sail keeps its energy strength");
 }
 
 #[test]
@@ -545,6 +580,231 @@ fn a_triangle_with_no_twin_gets_a_reversed_copy_so_the_sail_shows_from_behind() 
     assert!((0..b.rest.len()).all(|i| b.pin[i] == b.pin[b.leader[i]] && b.normal[i] == b.normal[b.leader[i]]));
 }
 
+/// Two triangles sharing an edge, folded so they are not one plane.
+fn crease() -> Mesh {
+    let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 1.2]]);
+    m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
+    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    m.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+    m
+}
+
+fn float_bits(mesh: &Mesh, position: bool) -> Vec<[u32; 3]> {
+    let attr = if position { Mesh::ATTRIBUTE_POSITION } else { Mesh::ATTRIBUTE_NORMAL };
+    let Some(VertexAttributeValues::Float32x3(v)) = mesh.attribute(attr) else { panic!() };
+    v.iter().map(|c| c.map(f32::to_bits)).collect()
+}
+
+fn vecs(mesh: &Mesh, position: bool) -> Vec<Vec3> {
+    let attr = if position { Mesh::ATTRIBUTE_POSITION } else { Mesh::ATTRIBUTE_NORMAL };
+    let Some(VertexAttributeValues::Float32x3(v)) = mesh.attribute(attr) else { panic!() };
+    v.iter().map(|c| Vec3::from(*c)).collect()
+}
+
+/// `parts` are the layers of one cloth. A cut keeps the welded normal at a vertex shared by adjacent triangles of one layer,
+/// and the other layer faces the opposite way. Shading does not move a vertex.
+fn layers_share_a_normal(parts: &[&Mesh]) {
+    let (meshes, b) = subdivide(parts, None, &[]).unwrap();
+    assert!(b.normal.iter().zip(&b.leader).all(|(n, &l)| *n == b.normal[l]), "the belly direction stays one way for both layers");
+    let (mut at, mut facets_at) = (std::collections::HashMap::<([i64; 3], bool), Vec<Vec3>>::new(), std::collections::HashMap::<([i64; 3], bool), Vec<Vec3>>::new());
+    for (k, mesh) in meshes.iter().enumerate() {
+        let part = b.parts[k].clone();
+        let mut facet = mesh.clone();
+        facet.compute_smooth_normals();
+        let mut shaded = mesh.clone();
+        shade_normals(&mut shaded, &b.leader, part.clone());
+        assert_eq!(float_bits(&shaded, true), float_bits(mesh, true), "shading does not move a vertex");
+        let (pos, nor, was) = (vecs(&shaded, true), vecs(&shaded, false), vecs(mesh, false));
+        let fnor = vecs(&facet, false);
+        for i in 0..pos.len() {
+            let v = part.start + i;
+            let (got, src) = (nor[i], was[i]);
+            if b.leader[v] == v {
+                assert_eq!(got, src, "the leader layer keeps the welded normal");
+            } else {
+                assert_eq!(got, -src, "the back layer faces the other way");
+            }
+            let key = (spot(pos[i].to_array()), b.leader[v] == v);
+            at.entry(key).or_default().push(got);
+            facets_at.entry(key).or_default().push(fnor[i]);
+        }
+    }
+    let (mut welded, mut creased, mut opposed) = (0, 0, 0);
+    for (key, ns) in &at {
+        if ns.len() < 2 {
+            continue;
+        }
+        welded += 1;
+        assert!(ns.iter().all(|n| (*n - ns[0]).length() < 1e-5), "one layer shares a normal at {key:?}: {ns:?}");
+        let facets = &facets_at[key];
+        if facets.iter().any(|n| (*n - facets[0]).length() > 1e-3) {
+            creased += 1;
+        }
+    }
+    for ((p, leader), ns) in &at {
+        if !leader {
+            continue;
+        }
+        let Some(back) = at.get(&(*p, false)) else { continue };
+        assert!((ns[0] + back[0]).length() < 1e-4, "layers face apart at {p:?}: {} vs {}", ns[0], back[0]);
+        opposed += 1;
+    }
+    assert!(welded > 0 && creased > 0 && opposed > 0, "shared {welded}, creased when faceted {creased}, opposed {opposed}");
+}
+
+#[test]
+fn cut_shading_welds_a_layer_and_turns_the_back_around() {
+    let front = crease();
+    let back = back_of(&front);
+    layers_share_a_normal(&[&two_layers(&front)]);
+    layers_share_a_normal(&[&front, &back]);
+    // a fan's hub is where its wedges meet; the weld must not move it
+    let fan = Fan { matching: Default::default(), races: vec![], pleats: 6.0, depth: 0.02 };
+    let (meshes, b) = subdivide(&[&fan_mesh()], Some(&fan), &[]).unwrap();
+    let hub = |m: &Mesh| vecs(m, true).iter().any(|p| p.length() < 1e-5);
+    assert!(hub(&meshes[0]), "the cut keeps the hub");
+    let mut shaded = meshes[0].clone();
+    shade_normals(&mut shaded, &b.leader, b.parts[0].clone());
+    assert_eq!(float_bits(&shaded, true), float_bits(&meshes[0], true), "shading does not move the hub");
+    assert!(hub(&shaded));
+}
+
+/// Two panels sharing a diagonal, with the edge's vertices duplicated so each panel has its own UVs.
+fn seam_panels() -> Mesh {
+    let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [0.0, 4.0, 0.6], [4.0, 0.0, 0.0], [4.0, 4.0, 0.0], [0.0, 4.0, 0.6]]);
+    m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 6]);
+    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.2, 0.8], [0.9, 0.7], [0.3, 0.1]]);
+    m.insert_indices(Indices::U32(vec![0, 1, 2, 3, 4, 5]));
+    m
+}
+
+/// A long panel and a short one sharing an edge, so the long one is cut finer and would leave T-junctions.
+fn stepped_panels() -> Mesh {
+    let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 0.0], [0.0, 2.0, 0.0], [-0.4, 1.0, 0.3]]);
+    m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 6]);
+    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [0.0, 1.0], [0.2, 0.5]]);
+    m.insert_indices(Indices::U32(vec![0, 1, 2, 3, 4, 5]));
+    m
+}
+
+fn bits3(v: Vec3) -> [u32; 3] {
+    v.to_array().map(f32::to_bits)
+}
+
+/// Which output vertices face the same way as the panels above (their triangles' normals have +z).
+fn facing_up(b: &Billow) -> Vec<bool> {
+    let mut z = vec![0.0f32; b.rest.len()];
+    for t in &b.tris {
+        let n = (b.rest[t[1]] - b.rest[t[0]]).cross(b.rest[t[2]] - b.rest[t[0]]);
+        for &i in t {
+            z[i] += n.z;
+        }
+    }
+    z.into_iter().map(|z| z >= 0.0).collect()
+}
+
+fn on_segment(p: Vec3, a: Vec3, c: Vec3) -> bool {
+    let d = c - a;
+    let t = (p - a).dot(d) / d.length_squared();
+    let hit = a + d * t.clamp(0.0, 1.0);
+    (-1e-4..=1.0 + 1e-4).contains(&t) && (p - hit).length() < 1e-4
+}
+
+/// Leader-layer vertices that lie on segment `a`–`c`, grouped by place.
+fn edge_groups(b: &Billow, a: Vec3, c: Vec3) -> std::collections::HashMap<[i64; 3], Vec<usize>> {
+    let up = facing_up(b);
+    let mut g = std::collections::HashMap::<[i64; 3], Vec<usize>>::new();
+    for (i, (&faces_up, rest)) in up.iter().zip(&b.rest).enumerate() {
+        if faces_up && on_segment(*rest, a, c) {
+            g.entry(spot(rest.to_array())).or_default().push(i);
+        }
+    }
+    g
+}
+
+/// Shared-edge copies of one layer, at rest and after the fold the shader applies, are one point. `rows` is what the vertex
+/// stage reads, with the gradients welded across the edge.
+fn assert_edge_shut(b: &Billow, rows: &[[Vec4; FOLD_ROWS]], a: Vec3, c: Vec3) {
+    let groups = edge_groups(b, a, c);
+    let mut mids = 0;
+    for (k, vs) in &groups {
+        assert!(vs.len() >= 2, "a T-junction at {k:?}: only {} vertex on the edge", vs.len());
+        let p0 = bits3(b.rest[vs[0]]);
+        assert!(vs.iter().all(|&i| bits3(b.rest[i]) == p0), "rest positions on the edge differ");
+        assert!(vs.iter().all(|&i| rows[i][0].x.to_bits() == rows[vs[0]][0].x.to_bits()), "pins on the edge differ");
+        assert!(vs.iter().all(|&i| bits3(rows[i][4].truncate()) == bits3(rows[vs[0]][4].truncate())), "fold normals on the edge differ");
+        for &(amp, furl) in &[(0.0, 0.0), (0.45, 0.0), (0.3, 0.6), (0.0, 1.0)] {
+            let q0 = bits3(shaped(b, rows, vs[0], amp, furl));
+            for &i in &vs[1..] {
+                assert_eq!(bits3(shaped(b, rows, i, amp, furl)), q0, "amp {amp} furl {furl} opens the edge");
+            }
+        }
+        if b.rest[vs[0]].distance(a) > 1e-3 && b.rest[vs[0]].distance(c) > 1e-3 {
+            mids += 1;
+        }
+    }
+    assert!(mids > 0, "the shared edge has no sample between its corners");
+    for i in 0..b.rest.len() {
+        let l = b.leader[i];
+        assert_eq!(bits3(b.rest[i]), bits3(b.rest[l]), "the back layer leaves the front");
+        for &(amp, furl) in &[(0.45, 0.0), (0.2, 0.8)] {
+            assert_eq!(bits3(shaped(b, rows, i, amp, furl)), bits3(shaped(b, rows, l, amp, furl)), "the layers part along the edge");
+        }
+    }
+}
+
+fn rows_of(b: &Billow) -> Vec<[Vec4; FOLD_ROWS]> {
+    let mut rows = fold_rows(b);
+    weld_fold_edges(&mut rows, b);
+    rows
+}
+
+#[test]
+fn shared_edges_stay_shut_when_the_cloth_moves() {
+    let diagonal = (Vec3::new(4.0, 0.0, 0.0), Vec3::new(0.0, 4.0, 0.6));
+    let step = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 2.0, 0.0));
+    for (mesh, seg) in [(seam_panels(), diagonal), (stepped_panels(), step)] {
+        let back = back_of(&mesh);
+        for parts in [vec![mesh.clone()], vec![mesh.clone(), back]] {
+            let (_, b) = subdivide(&parts.iter().collect::<Vec<_>>(), None, &[]).unwrap();
+            let rows = rows_of(&b);
+            assert_edge_shut(&b, &rows, seg.0, seg.1);
+            let groups = edge_groups(&b, seg.0, seg.1);
+            for vs in groups.values() {
+                let g0 = (rows[vs[0]][1].truncate(), rows[vs[0]][2].truncate());
+                assert!(vs.iter().all(|&i| (rows[i][1].truncate(), rows[i][2].truncate()) == g0), "the tilt differs across the edge");
+            }
+        }
+    }
+    // a fan's ribs share an edge; the weld must not open it, and the hub stays put
+    let fan = Fan { matching: Default::default(), races: vec![], pleats: 6.0, depth: 0.02 };
+    let (_, b) = subdivide(&[&fan_mesh()], Some(&fan), &[]).unwrap();
+    let rows = rows_of(&b);
+    assert!(b.rest.iter().any(|p| p.length() < 1e-5), "the hub stays");
+    let up = facing_up(&b);
+    let mut at: std::collections::HashMap<[i64; 3], Vec<usize>> = std::collections::HashMap::new();
+    for (i, (&faces_up, rest)) in up.iter().zip(&b.rest).enumerate() {
+        if faces_up {
+            at.entry(spot(rest.to_array())).or_default().push(i);
+        }
+    }
+    let mut shared = 0;
+    for vs in at.values() {
+        if vs.len() < 2 {
+            continue;
+        }
+        shared += 1;
+        for &(amp, furl) in &[(0.4, 0.0), (0.2, 0.7)] {
+            let q0 = bits3(shaped(&b, &rows, vs[0], amp, furl));
+            assert!(vs.iter().all(|&i| bits3(shaped(&b, &rows, i, amp, furl)) == q0), "a fan edge opens");
+        }
+    }
+    assert!(shared > 8, "fan wedges did not meet along an edge");
+}
+
 #[test]
 fn sail_meshes_sharing_triangles_are_one_cloth() {
     let front = quad(10.0, 10.0);
@@ -579,7 +839,8 @@ fn on_every_ship_the_cloth_stays_whole_however_it_bellies_and_folds() {
                 let parts: Vec<&Mesh> = group.iter().map(|&k| all[k]).collect();
                 let Some((_, b)) = subdivide(&parts, fan.as_ref(), mast) else { continue };
                 cloths += 1;
-                let d = fold_rows(&b);
+                let mut d = fold_rows(&b);
+                weld_fold_edges(&mut d, &b);
                 let mut paired = vec![false; b.rest.len()];
                 let mut at: std::collections::HashMap<[i64; 3], Vec<usize>> = Default::default();
                 for i in 0..b.rest.len() {
@@ -636,11 +897,15 @@ fn sails_of_one_texture_share_a_material_and_differ_only_by_their_row() {
     let mat = |e: Entity| w.get::<MeshMaterial3d<SailMaterial>>(e).expect("restyled").0.id();
     assert_eq!(mat(a), mat(b), "one material for both");
     assert_eq!(w.resource::<Assets<SailMaterial>>().len(), 1);
+    let id = mat(a);
+    let styled = w.resource::<Assets<SailMaterial>>().get(id).unwrap();
+    assert_eq!(styled.extension.u.energy, Vec4::new(0.0, 0.0, 0.9, 0.0), "the line is off; furl is stored and unread");
     let (ta, tb) = (w.get::<MeshTag>(a).unwrap().value, w.get::<MeshTag>(b).unwrap().value);
     assert_ne!(ta, tb, "each its own row");
     let rows = w.resource::<Assets<ShaderBuffer>>().get(&INFO).and_then(|t| t.cast_slice::<Vec4>()).expect("the shared table").to_vec();
     for t in [ta, tb] {
         assert_eq!(rows[2 * t as usize].z, 1.0, "row {t}: a cut sail");
+        assert_eq!(rows[2 * t as usize].w, 0.0, "row {t}: no energy unless the profile asks");
         assert!(rows[2 * t as usize + 1].x > 0.0, "row {t}: its pattern scale");
     }
     let meshes = w.resource::<Assets<Mesh>>();

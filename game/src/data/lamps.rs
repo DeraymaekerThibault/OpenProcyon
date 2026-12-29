@@ -16,21 +16,29 @@ pub const SCENERY_LIGHTS: &str = "data/lights.json";
 #[derive(Clone, Deserialize, JsonSchema)]
 pub(crate) struct LampDoc {
     /// Model frame, game axes (x starboard, y forward, z up): the convention of a gun's `pos`.
+    #[schemars(title = "Position")]
     pub(crate) pos: [f64; 3],
     /// Linear RGB, each 0..1 (or above for an over-bright light). Default `[1, 0.6, 0.3]`, a warm lantern.
+    #[schemars(title = "Colour")]
     pub(crate) color: Option<[f64; 3]>,
     /// Intensity in lumens (the unit of the render profile's effect lights). Default 60000.
+    #[schemars(title = "Intensity (lumens)")]
     pub(crate) lumens: Option<f64>,
     /// Distance (world units) past which the light is cut off; it fades to nothing there. Default 25.
+    #[schemars(title = "Range")]
     pub(crate) range: Option<f64>,
     /// Apparent size of the source in world units (broader highlights). Default 0.
+    #[schemars(title = "Source size")]
     pub(crate) radius: Option<f64>,
     /// Share of the intensity that flickers, 0..1 (a flame). Default 0, steady.
+    #[schemars(title = "Flicker")]
     pub(crate) flicker: Option<f64>,
     /// Camera distance (world units) past which the light is off: it fades out over the last fifth of it. Default 350.
+    #[schemars(title = "Visible up to")]
     pub(crate) view: Option<f64>,
     /// Ships only: the layer of the section the light sits on (a section's `layer` in `ship.json`, case ignored). The light goes
     /// out when that section is destroyed. Without it the light burns until the ship is destroyed.
+    #[schemars(title = "Goes out with section")]
     pub(crate) section: Option<String>,
 }
 
@@ -115,7 +123,8 @@ pub fn read_scenery(root: &std::path::Path) -> (HashMap<String, Vec<Lamp>>, Vec<
         Err(e) => return (out, vec![format!("{SCENERY_LIGHTS}: {e}; no scenery lights")]),
     };
     file.remove("$schema"); // an editor hint (`docs/modding.md` "JSON schemas"), not a scenery type
-    for (ty, list) in file {
+    // A null entry (a mod's `"Type": null` merged in) is no entry.
+    for (ty, list) in file.into_iter().filter(|(_, l)| !l.is_null()) {
         let parsed =
             serde_json::from_value::<Vec<LampDoc>>(list).map_err(|e| format!("{SCENERY_LIGHTS}: {ty:?}: {e}")).and_then(|d| lamps(&d, None, &format!("{SCENERY_LIGHTS}: {ty:?}")));
         match parsed {

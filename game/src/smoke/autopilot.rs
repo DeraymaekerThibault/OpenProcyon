@@ -1,9 +1,10 @@
 //! Dev autopilot for `--script mission` (tools/autoplay.py): steers the human's ship through a campaign mission from what its rules
 //! wait for. A test driver for unattended runs, not game behaviour; all its tuning is PROVISIONAL.
 use crate::EngineOrder;
-use crate::campaign::{Mission, MissionBase, MissionShip};
+use crate::campaign::{MissionBase, MissionShip};
 use crate::combat::{ArmedBase, Asteroid, Health, Library};
 use crate::docking::DockMsg;
+use crate::rules::BattleScript;
 use crate::rules::{RuleShip, RuleWorld, Script, Unit, Want, live_tasks, player_hits};
 use crate::{Config, Nearest, PlayerShip, Ship, game_to_bevy};
 use bevy::math::ops;
@@ -22,7 +23,7 @@ pub struct Extra<'w, 's> {
     /// Non-empty while the player's ship is sailing to pick up a tow.
     towing_player: Query<'w, 's, (), (With<PlayerShip>, With<crate::docking::Tower>)>,
     /// Spawned lifeboats (pre-placed ones carry a `MissionShip` and are rule units).
-    lifeboats: Query<'w, 's, (&'static Transform, &'static crate::lifeboats::Lifeboat), (With<Ship>, Without<MissionShip>)>,
+    lifeboats: Query<'w, 's, (&'static Transform, &'static Ship), (With<crate::lifeboats::Lifeboat>, Without<MissionShip>)>,
     /// The player's guns (the dev autopilot fires mission 9's Star Mortar).
     player_guns: Query<'w, 's, &'static crate::combat::GunStates, With<PlayerShip>>,
     /// Island and base collision: the dev autopilot's line-of-sight test for a firing position.
@@ -50,7 +51,7 @@ type Rocks<'w, 's> = Query<'w, 's, (Entity, &'static Transform, &'static Asteroi
 pub fn drive(
     cfg: Res<Config>,
     lib: Res<Library>,
-    mission: Option<ResMut<Mission>>,
+    mission: Option<ResMut<BattleScript>>,
     snapshot: Res<RuleWorld>,
     mut commands: Commands,
     mut ships: Query<RuleShip>,
@@ -79,7 +80,7 @@ pub fn drive(
 #[expect(clippy::too_many_arguments, reason = "a step of the autopilot system: takes the system's queries and resources")]
 fn drive_lent(
     lib: &Library,
-    mission: &mut Mission,
+    mission: &mut BattleScript,
     snapshot: &RuleWorld,
     commands: &mut Commands,
     ships: &mut Query<RuleShip>,
@@ -100,31 +101,33 @@ fn drive_lent(
     if std::env::var_os("PROCYON_AUTOINVULN").is_some()
         && let Some(owner) = world.iter().find(|u| u.primary).map(|u| u.owner.clone())
     {
-        for s in ships.iter().filter(|s| s.mission.owner == owner.as_str()) {
+        let side = mission.script.alliances.side_or_neutral(&owner);
+        for s in ships.iter().filter(|s| s.ship.side == side && !s.boat) {
             extra.board.write(crate::boarding::BoardMsg::Boardable(s.entity, false));
         }
     }
     autopilot_dock(&mission.script, world, &mission.data, extra);
-    autopilot_tow(&mission.script, world, &mission.data, extra);
+    autopilot_tow(&mission.script, world, extra);
     // While running, the fleet follows in formation with cease fire, as a player would order from the fleet bar: left to their
     // own captains the escorts stay and fight a battle they cannot win (mission 3's ambush). Released when the run ends.
     let flee = fleeing(&mission.script);
     if flee != *extra.fleet_fleeing {
         *extra.fleet_fleeing = flee;
         commands.queue(move |w: &mut World| {
-            let owner = w.resource::<crate::ship::Fleets>().local.clone();
+            let owner = w.resource::<crate::ship::Fleets>().local;
             let Some(fleet) = w.resource::<crate::ship::Fleets>().groups.get(&owner).cloned() else { return };
             let kind = if fleet.formation == crate::ship::Formation::None { crate::ship::Formation::Column } else { fleet.formation };
-            crate::ship::set_formation(w, &owner, Some(kind), flee);
+            crate::ship::set_formation(w, owner, Some(kind), flee);
             if fleet.cease_fire != flee {
-                crate::ship::fleet_help(w, &owner, false); // toggles cease fire
+                crate::ship::fleet_help(w, owner, false); // toggles cease fire
             }
         });
     }
     // A ship that is docking or sailing to a tow steers itself (docking.rs); steering it as well would fight the approach.
     if extra.docking_player.is_empty() && extra.towing_player.is_empty() {
         let from = world.iter().find(|u| u.primary).map_or(Vec3::ZERO, |u| u.pos);
-        let boats: Vec<(Vec3, &str)> = extra.lifeboats.iter().map(|(tf, b)| (tf.translation, b.owner.as_str())).collect();
+        let owners: Vec<(Vec3, crate::names::Owner)> = extra.lifeboats.iter().map(|(tf, b)| (tf.translation, mission.script.alliances.owner(b.side))).collect();
+        let boats: Vec<(Vec3, &str)> = owners.iter().map(|(at, o)| (*at, o.as_str())).collect();
         // The player's mortar mounts (mission 9's StarHammer carries Star and Nova mortars on different arcs).
         let mortars: Vec<Mortar> = ships
             .iter()
@@ -171,7 +174,17 @@ fn drive_lent(
                 Some((e, p, tf.to_matrix().inverse().transform_point3(p)))
             })
             .collect();
-        autopilot(&mission.script, world, &mission.data, rocks, &base_ids, &boats, ships, target, &mortars, &sight, lib, &mut extra.pilot);
+        let course = |ships: &Query<RuleShip>| ships.iter().find(|s| s.primary).map(|s| (s.entity, s.ship.waypoints.clone()));
+        let before = course(ships);
+        autopilot(&mission.script, world, rocks, &base_ids, &boats, ships, target, &mortars, &sight, lib, &mut extra.pilot);
+        // A new course from the autopilot is a move order, as a player's click: it ends a hold (mission 1 holds the player's ship at
+        // its tender cutscene and never releases it; a player clicks on the water).
+        if let Some((e, now)) = course(ships)
+            && !now.is_empty()
+            && before.is_none_or(|b| b.1 != now)
+        {
+            crate::ship::release_hold(commands, e);
+        }
     }
     // A new target, the fleet bar's attack order, as a player would give it: the escorts join the fight instead of trailing in formation
     // (`ship::fleet_help` ignores a target their captains may not attack). Not while running (cease fire above).
@@ -190,8 +203,8 @@ fn drive_lent(
         extra.pilot.helped = aim;
         if aim.is_some() {
             commands.queue(|w: &mut World| {
-                let owner = w.resource::<crate::ship::Fleets>().local.clone();
-                crate::ship::fleet_help(w, &owner, true);
+                let owner = w.resource::<crate::ship::Fleets>().local;
+                crate::ship::fleet_help(w, owner, true);
             });
         }
     }
@@ -310,9 +323,9 @@ fn defend_task(text: &str) -> bool {
     ["defend", "protect", "keep the pirates from"].iter().any(|w| t.contains(w))
 }
 
-/// Where the objective marker is: a ship it follows ('Set Current Objective Point On Ship', mission 9's St Roch), else the point.
-fn objective_at(sc: &Script, data: &Value) -> Option<Vec3> {
-    sc.point_pos.or_else(|| sc.point.map(|i| game_to_bevy(&data["points"][i]["Position"])))
+/// Where the objective marker is (a point 'Set Current Objective Point On Ship' placed included, mission 9's St Roch).
+fn objective_at(sc: &Script) -> Option<Vec3> {
+    sc.objective().map(|(_, at)| at)
 }
 
 /// A task to dock, by its name or its text (mission 9's "M09E - Return To Ship" reads "Return to and dock with Command Ship").
@@ -322,7 +335,7 @@ fn is_dock_task(name: &str, text: &str) -> bool {
 
 /// The dev autopilot is running for the objective point instead of fighting (see `flee_task`).
 fn fleeing(sc: &Script) -> bool {
-    (sc.point.is_some() || sc.point_pos.is_some()) && live_tasks(sc).any(|(_, text)| flee_task(text))
+    sc.point.is_some() && live_tasks(sc).any(|(_, text)| flee_task(text))
 }
 
 /// True for an objective text that tells the player to get away rather than fight (dev autopilot heuristic, PROVISIONAL: English task texts).
@@ -591,7 +604,7 @@ fn task_towee<'a>(name: &str, text: &str, w: &'a [Unit], player: Entity) -> Opti
     name.and_then(|n| candidates().find(|u| u.name.ends_with(n))).or_else(|| candidates().find(|u| text.contains(u.name.as_str()))).or_else(|| candidates().find(stem))
 }
 
-fn autopilot_tow(sc: &Script, w: &[Unit], data: &Value, extra: &mut Extra) {
+fn autopilot_tow(sc: &Script, w: &[Unit], extra: &mut Extra) {
     let Some(p) = w.iter().find(|u| u.primary && u.alive) else { return };
     if sc.nis || !extra.towing_player.is_empty() || !extra.docking_player.is_empty() || sc.tows().iter().any(|t| t.0 == p.e) {
         return;
@@ -603,7 +616,7 @@ fn autopilot_tow(sc: &Script, w: &[Unit], data: &Value, extra: &mut Extra) {
     // Otherwise a visible ship an unfired rule waits for the player to tow (mission 11's SS Harvester at the black hole), once the
     // objective point is reached or there is none: like `wants`, it never outranks the point. Mission 11's tow rule has no gate, and
     // sailing for the Harvester straight after Cydonia skipped the pirate trap that starts the ambush.
-    if objective_at(sc, data).is_some_and(|at| at.distance(p.pos) > POINT_REACHED) {
+    if objective_at(sc).is_some_and(|at| at.distance(p.pos) > POINT_REACHED) {
         return;
     }
     let towee = sc
@@ -643,7 +656,7 @@ fn autopilot_dock(sc: &Script, w: &[Unit], data: &Value, extra: &mut Extra) {
     }
     // Otherwise whatever an unfired rule waits for the player to dock with, once the player is near it: while a task says to dock, or
     // when the target sits at the objective point (mission 5's "Deliver Supplies to Alamein" is a dock at Alamein).
-    let point = objective_at(sc, data);
+    let point = objective_at(sc);
     if let Some((dockee, at)) = dock_target(sc, w, p.pos).filter(|(_, at)| at.distance(p.pos) < NEAR)
         && (live_tasks(sc).any(|(name, text)| is_dock_task(name, text)) || point.is_some_and(|q| q.distance(at) < BASE_RANGE))
     {
@@ -660,7 +673,6 @@ fn dock_target(sc: &Script, w: &[Unit], from: Vec3) -> Option<(Entity, Vec3)> {
 fn autopilot(
     sc: &Script,
     w: &[Unit],
-    data: &Value,
     rocks: &Query<(Entity, &Transform, &Asteroid), (Without<Ship>, Without<crate::environment::SpaceAnimal>)>,
     bases: &[(Entity, Vec3, Vec3)],
     lifeboats: &[(Vec3, &str)],
@@ -691,7 +703,7 @@ fn autopilot(
     });
     // A task to defend what sits at the objective point (mission 12's "Defend Her Majesty Aboard Parliament"): the enemy closest to that
     // point comes before whatever attacks the player, or the boarders capture it while the bot duels submarines.
-    let raider = objective_at(sc, data).filter(|_| live_tasks(sc).any(|(_, text)| defend_task(text))).and_then(|at| {
+    let raider = objective_at(sc).filter(|_| live_tasks(sc).any(|(_, text)| defend_task(text))).and_then(|at| {
         w.iter().filter(|u| u.alive && u.visible && sc.hostile(&u.owner, &p.owner) && ships.contains(u.e)).nearest_to(at, |u| u.pos).filter(|u| u.pos.distance(at) < DEFEND_RADIUS)
     });
     // What the unfired rules wait for (`Script::wants`): a volume to enter or a unit to shoot (mission 5's blockaders) is where to sail
@@ -849,7 +861,7 @@ fn autopilot(
         // No objective point (mission 8's "Dock with Mining Camp"): sail for what the rules wait for the player to dock with.
         // An objective point already reached that nothing answers (mission 5's "Dock @ Elzrand" waits for a warning shot) gives way
         // to what the rules want.
-        objective_at(sc, data)
+        objective_at(sc)
             .filter(|at| at.distance(p.pos) > POINT_REACHED || wanted_at.is_none())
             .or_else(|| live_tasks(sc).any(|(name, text)| is_dock_task(name, text)).then(|| dock_target(sc, w, p.pos).map(|t| t.1)).flatten())
             .or(wanted_at)
@@ -905,7 +917,7 @@ fn autopilot(
     // exercised. Re-applied every tick, overriding the rules' own vulnerability changes for those ships; a "lost" outcome then only
     // comes from rules that do not need a player ship to sink.
     if std::env::var_os("PROCYON_AUTOINVULN").is_some() {
-        for mut s in ships.iter_mut().filter(|s| s.mission.owner == p.owner.as_str()) {
+        for mut s in ships.iter_mut().filter(|s| !s.boat && s.ship.side == sc.alliances.side_or_neutral(&p.owner)) {
             s.mission.invuln = 1.0;
         }
     }
@@ -932,7 +944,7 @@ fn autopilot(
             s.ship.throttle = None;
         } else if g.distance(p.pos) > 60.0 || unrouted.is_some_and(|u| u.distance(p.pos) > 60.0) || foe.is_none() {
             // Near the goal itself (not a route point on the way, mission 6's shore) the bot creeps instead (order 1).
-            s.ship.waypoints = vec![g];
+            s.ship.set_course(p.pos, [g]);
             // Emergency Speed while the goal is far (a human's "+"; the computer captains run in at it too), Ahead Full for the last stretch
             // so the slower Emergency turn does not overshoot it.
             s.ship.order = if unrouted.is_some_and(|u| u.distance(p.pos) > EMERGENCY_DIST) { EngineOrder::Emergency } else { EngineOrder::Full };

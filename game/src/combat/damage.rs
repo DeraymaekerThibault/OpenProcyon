@@ -72,8 +72,8 @@ pub fn fire_fighting(posts: &[Vec<f32>; 8]) -> f32 {
 }
 
 /// The 0..1 `skill` of every slot of post `role`: named crew first, then generic hands up to the class capacity.
-/// Every ship uses its own crew, computer or not: `posts` is its named crew, or its level's generic crew for a placed ship
-/// (`crew_arms::fallback_posts`); an empty slot is a rating-1 hand (0.1). Every slot but the captain's and first mate's gains the
+/// Every ship uses its own crew, computer or not: `posts` is what its crew and arms record seats (`crew_arms::CrewArms`: named crew,
+/// or its level's generic crew for a placed computer ship); an empty slot is a rating-1 hand (0.1). Every slot but the captain's and first mate's gains the
 /// ship's leadership bonus (`crew_arms::leadership_bonus`, 0 for a ship without crew).
 pub fn crew_slots(key: crate::scenario::SpawnIndex, class: &Class, posts: Option<&crate::crew_arms::CrewPosts>, role: usize, skill: &str) -> Vec<f32> {
     const GENERIC: f32 = 0.1;
@@ -224,23 +224,30 @@ pub fn damage_fx(
     mut rng: Local<Rng>,
     mut sfx: MessageWriter<Sfx>,
     mut ships: Query<(Entity, &Transform, &Ship, &Health, &mut DamageFx)>,
-    mut bases: Query<(Entity, &Transform, &super::ArmedBase, &Health, &mut DamageFx), Without<Ship>>,
+    mut bases: Query<(Entity, &Transform, &super::ArmedBase, &Health, &mut DamageFx, Has<super::Sinking>), Without<Ship>>,
 ) {
-    for (e, tf, ship, h, mut d) in &mut ships {
-        // A destroyed ship's smoke goes at once: it would otherwise ride on the tumbling breakup pieces (owner's call).
-        if h.destroyed {
-            for (_, effect) in &mut d.0 {
-                if let Some(effect) = effect.take() {
-                    commands.entity(effect).try_despawn();
-                }
+    // A destroyed ship's (or a breaking island's) smoke goes at once: it would otherwise ride on the tumbling breakup pieces (owner's call).
+    let clear = |commands: &mut Commands, d: &mut DamageFx| {
+        for (_, effect) in &mut d.0 {
+            if let Some(effect) = effect.take() {
+                commands.entity(effect).try_despawn();
             }
+        }
+    };
+    for (e, tf, ship, h, mut d) in &mut ships {
+        if h.destroyed {
+            clear(&mut commands, &mut d);
             continue;
         }
         let vel = tf.rotation * Vec3::NEG_Z * ship.speed;
         section_smoke(&mut commands, (&assets, &fxl), &mut rng, &mut sfx, (e, tf, &lib.classes[ship.class], vel), true, h, &mut d);
     }
     // Bases lose sections the same way; no sight test gates it (decoded: only the effect manager's distance cull).
-    for (e, tf, base, h, mut d) in &mut bases {
+    for (e, tf, base, h, mut d, sinking) in &mut bases {
+        if sinking {
+            clear(&mut commands, &mut d);
+            continue;
+        }
         section_smoke(&mut commands, (&assets, &fxl), &mut rng, &mut sfx, (e, tf, &lib.classes[base.class], Vec3::ZERO), false, h, &mut d);
     }
 }
@@ -249,12 +256,18 @@ pub fn damage_fx(
 /// round(its current hit points x `fraction`) through the normal hit routine (spill into neighbours of a section left at 0, core bleed
 /// through dead vital sections). `scale` is the difficulty factor (`combat::difficulty`): the hit carries no attacker, so only a human
 /// player's ships take it. The core is never scaled directly: a fraction below 1 leaves it whole unless vital sections die.
-pub fn fraction_hit(class: &Class, hp: &mut Health, fraction: f32, invuln: f32, scale: f32) {
+/// `ship`: the struck ship, for its crew's critical factor (None for an island or a dragon).
+/// Returns the whole core hit points the hits took (the battle statistics' damage taken).
+pub fn fraction_hit(class: &Class, hp: &mut Health, fraction: f32, invuln: f32, scale: f32, ship: Option<&Ship>) -> f32 {
+    // PROVISIONAL: a generator of its own, so a critical's pick here is the same every time (nothing in play reads it yet).
     let mut rng = Rng::default();
+    let kind = ship.map_or(super::shells::Profile::UNCREWED, super::shells::Profile::ship);
+    let mut core = 0.0;
     for k in 0..hp.sections.len() {
         let d = (hp.sections[k].round_ties_even() * fraction * scale).round_ties_even();
-        super::shells::apply_ship_hit(class, hp, k, [d, d, 0.0, 0.0, 0.0], invuln, false, &mut rng);
+        core += super::shells::apply_hit(class, hp, k, &|_| [d, d, 0.0, 0.0, 0.0], invuln, kind, &mut rng).core;
     }
+    core
 }
 
 /// What a burning fire takes from its section on a fire tick. In the original a fire hurts its section through the ordinary hit
@@ -283,15 +296,14 @@ pub fn fires(
         Option<&crate::crew_arms::CrewPosts>,
         Option<&crate::campaign::MissionShip>,
         Option<&crate::ship::FleetMember>,
-        Option<&crate::boarding::Boardable>,
     )>,
     mut fxq: Query<&mut fx::Fx>,
-    (fleets, players): (Option<Res<crate::ship::Fleets>>, Option<Res<crate::commands::Players>>),
+    (fleets, players, mut tally): (Option<Res<crate::ship::Fleets>>, Option<Res<crate::commands::Players>>, crate::stats::Tallies),
 ) {
     let dt = time.delta_secs();
-    for (me, _, ship, mut hp, mut fires, posts, mission, member, boarding) in &mut ships {
+    for (me, _, ship, mut hp, mut fires, posts, mission, member) in &mut ships {
         let factors = super::difficulty::Factors::new(difficulty.0, players.as_deref(), fleets.as_deref());
-        let scale = factors.scale(None, factors.human(mission.map(|m| &m.owner), member, ship.side), false);
+        let scale = factors.scale(None, factors.human(member, ship.side));
         let fires = &mut *fires;
         if hp.destroyed {
             for f in fires.list.drain(..) {
@@ -308,9 +320,6 @@ pub fn fires(
         if tick {
             fires.tick = 0.0;
             let class = &lib.classes[ship.class];
-            let human = factors.human(mission.map(|m| &m.owner), member, ship.side);
-            let generic = posts.is_none().then(|| crate::crew_arms::fallback_posts(human, boarding, class)).flatten();
-            let posts = posts.or(generic.as_ref());
             let mut crew = fire_fighting(&std::array::from_fn(|role| crew_slots(crate::scenario::SpawnIndex::of(&spawn_order, me), class, posts, role, "leadership")));
             while crew > 0.0 {
                 let Some(f) = fires.list.iter_mut().filter(|f| f.state == FireState::Burning && f.intensity > 0.0).max_by(|a, b| a.intensity.total_cmp(&b.intensity)) else {
@@ -320,25 +329,34 @@ pub fn fires(
                 f.intensity -= used;
                 crew -= used;
             }
-            let (core, secs) = (hp.core, hp.sections.clone());
+            // Each burning fire hits its section through the one hit routine (#950): a damage potential of its intensity, no
+            // criticals but the one a section reaching 0 always yields, the spill of a section left at 0, the core bleed and the
+            // script floor ('Invulnerable Percent', which drops a burn whole when it would cross it). The tick does not look at the
+            // result: a fire goes out only when its section is at 0, so one whose burn the floor drops burns on and doubles, and lands
+            // its built-up intensity once the floor is lifted, or lowered far enough for the burn to fit above it (#982; read, not yet checked in play).
+            // The burn is fixed and a fire's critical chance 0, so its rolls only fill the spill (of the same value) and the pick of a
+            // critical: a generator of its own keeps the battle stream and the order the ships are walked in out of it. PROVISIONAL:
+            // so that pick is the same every time (nothing in play reads it yet). A fire on a section already at 0 does nothing: it
+            // goes out below.
+            let (kind, mut rng) = (super::shells::Profile::ship(ship), Rng::default());
+            let (before, mut guns) = (hp.core, 0);
             for f in fires.list.iter().filter(|f| f.state == FireState::Burning) {
-                let burn = fire_damage(f.intensity, scale);
-                let was = hp.sections[f.sec];
-                hp.sections[f.sec] = (was - burn).max(0.0);
-                if was > 0.0 && hp.sections[f.sec] == 0.0 {
-                    let sec = &class.sections[f.sec];
-                    if sec.vital {
-                        hp.core -= core_bleed(class, &hp, burn); // fire goes through the same damage path
-                    }
-                    info!("{} of {} burnt out", sec.label, class.name);
+                if hp.sections[f.sec] <= 0.0 {
+                    continue;
                 }
+                let burn = fire_damage(f.intensity, scale);
+                let hit = super::shells::apply_hit(class, &mut hp, f.sec, &|_| [burn, burn, 0.0, 0.0, 0.0], mission.map_or(0.0, |m| m.invuln), kind, &mut rng);
+                if hit.fallen.contains(&f.sec) {
+                    info!("{} of {} burnt out", class.sections[f.sec].label, class.name);
+                }
+                guns += hit.guns;
             }
-            // A section burnt to nothing puts its fire out even if the hull floor ('Invulnerable Percent') then props it back up.
             let burnt: Vec<bool> = hp.sections.iter().map(|&s| s <= 0.0).collect();
-            super::shells::floor_hull(class, &mut hp, (core, &secs), mission.map_or(0.0, |m| m.invuln));
+            // A fire has no attacker: the core it takes counts only as the owner's damage taken.
+            tally.hit(None, me, super::shells::core_lost(before, hp.core), guns);
             // Decoded: a fire changes state only on these ticks. One that is out (no strength, or its section gone) stops emitting
             // on the tick that finds it, is cut loose from the ship on the next and deleted on the one after; a burning fire doubles.
-            for f in &mut fires.list {
+            for f in fires.list.iter_mut() {
                 match f.state {
                     FireState::Loose => f.state = FireState::Done,
                     FireState::Out => {
@@ -360,7 +378,9 @@ pub fn fires(
                         }
                     }
                     _ => {
-                        f.intensity *= FIRE_GROWTH;
+                        // Not retail: held at the largest finite value, so a fire doubling under a floor for over 12 minutes never
+                        // turns its burn's rolls into NaN.
+                        f.intensity = (f.intensity * FIRE_GROWTH).min(f32::MAX);
                         if let Some(Ok(mut x)) = f.fx.map(|e| fxq.get_mut(e)) {
                             x.rate_scale = fire_scale(f.intensity);
                         }
@@ -397,7 +417,7 @@ pub fn swap_meshes(
     mut commands: Commands,
     lib: Res<Library>,
     mut ships: Query<(Entity, &Ship, &Health, Option<&super::GunStates>, Option<&mut SwapCache>), Without<super::Sinking>>,
-    mut bases: Query<(Entity, &super::ArmedBase, &Health, Option<&super::GunStates>, Option<&mut SwapCache>), Without<Ship>>,
+    mut bases: Query<(Entity, &super::ArmedBase, &Health, Option<&super::GunStates>, Option<&mut SwapCache>), (Without<Ship>, Without<super::Sinking>)>,
     children: Query<&Children>,
     mut nodes: Query<(&Name, &mut Visibility)>,
     mut gun_roots: Query<&mut Visibility, (With<super::gunnery::GunPart>, Without<Name>)>,
@@ -538,19 +558,11 @@ pub fn crew_repair(
     time: Res<Time>,
     lib: Res<Library>,
     mut rng: ResMut<SimRng>,
-    mut ships: Query<(
-        Entity,
-        &Ship,
-        &mut Health,
-        Option<&crate::crew_arms::CrewPosts>,
-        Option<&crate::boarding::Boardable>,
-        Option<&crate::campaign::MissionShip>,
-        Option<&crate::ship::FleetMember>,
-    )>,
-    (mut acc, players, mut start): (Local<f32>, Option<Res<crate::commands::Players>>, crate::scenario::BattleStart),
+    mut ships: Query<(Entity, &Ship, &mut Health, Option<&crate::crew_arms::CrewPosts>)>,
+    (mut acc, mut start): (Local<f32>, crate::scenario::BattleStart),
 ) {
-    // The period counts from the battle's start: these systems also run in the menus and a network lobby, and time banked there
-    // differs per machine, which put the rolls on other ticks on each machine of a match (#792).
+    // The period counts from the battle's start. The tick does not run before it (`commands::battle_running`, #840), but a restart
+    // keeps this system's state: the last battle's remainder would move the rolls (#792).
     if start.is_new() {
         *acc = 0.0;
     }
@@ -559,15 +571,11 @@ pub fn crew_repair(
         return;
     }
     *acc -= CREW_REPAIR_TICK;
-    let factors = super::difficulty::Factors::new(0, players.as_deref(), None);
-    for (e, ship, mut h, posts, boarding, mission, member) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
+    for (e, ship, mut h, posts) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
         if h.destroyed {
             continue;
         }
         let class = &lib.classes[ship.class];
-        let human = factors.human(mission.map(|m| &m.owner), member, ship.side);
-        let generic = posts.is_none().then(|| crate::crew_arms::fallback_posts(human, boarding, class)).flatten();
-        let posts = posts.or(generic.as_ref());
         let (engineers, riggers) = (
             crew_slots(crate::scenario::SpawnIndex::of(&spawn_order, e), class, posts, 4, "engineering"),
             crew_slots(crate::scenario::SpawnIndex::of(&spawn_order, e), class, posts, 5, "rigging"),

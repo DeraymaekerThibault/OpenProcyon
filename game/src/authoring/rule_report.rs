@@ -2,7 +2,6 @@
 //! "Authoring missions"). The editor and other tools read it with these types; the game builds it from the interpreter's own state
 //! (`Script::rule_report`), so the file and the autoplay log's never-fired list cannot disagree.
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The layout version of the `--rule-report` file, its `version` field. Raised when a field is renamed or removed or changes meaning;
@@ -14,7 +13,7 @@ fn first_version() -> u32 {
 }
 
 /// How the play the report describes ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RuleReportOutcome {
     /// The mission's rules ended it as won.
@@ -26,7 +25,7 @@ pub enum RuleReportOutcome {
 }
 
 /// One rule of the mission, in script order.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RuleReportEntry {
     /// The rule's `name`, without surrounding spaces.
     pub name: String,
@@ -46,7 +45,7 @@ pub struct RuleReportEntry {
 }
 
 /// The `--rule-report` file: the mission's rules and what each did.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RuleReport {
     /// The layout version of this file ([`RULE_REPORT_VERSION`]); a report written before the field existed has the layout of 1.
     #[serde(default = "first_version")]
@@ -58,9 +57,4 @@ pub struct RuleReport {
     pub play_time: f32,
     /// Every rule of the mission, in script order.
     pub rules: Vec<RuleReportEntry>,
-}
-
-/// The JSON Schema (draft 2020-12) of [`RuleReport`]. Needs no assets.
-pub fn rule_report_schema() -> serde_json::Value {
-    serde_json::to_value(schemars::SchemaGenerator::default().into_root_schema_for::<RuleReport>()).expect("schema is JSON")
 }

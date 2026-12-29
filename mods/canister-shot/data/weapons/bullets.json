@@ -1,0 +1,8 @@
+{
+  "Bullet_Canister": {
+    "extends": "Bullet_CannonBall_Heavy",
+    "cluster": [
+      {"bullet": "Bullet_CannonBall_Light", "count": 7, "shape": "fan", "angle": 0.12, "at": {"time": 1.0}, "sound": ""}
+    ]
+  }
+}

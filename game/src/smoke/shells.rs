@@ -28,6 +28,7 @@ pub(super) fn shells(cfg: Res<crate::Config>, lib: Res<Library>, player: Query<&
             gravity: 0.0,
             aim: None,
             ricochet: 0.0,
+            tether: None,
         });
     }
 }

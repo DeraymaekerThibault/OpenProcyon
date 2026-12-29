@@ -1,0 +1,26 @@
+{
+  "id": "survive",
+  "title": "Survive a time to win",
+  "kind": "mission",
+  "description": "A required task that is done when a timer started with the mission passes a number of seconds, and failed when the player's group is destroyed. It starts with the mission.",
+  "parameters": [
+    {"name": "name", "kind": "text", "label": "Task name", "default": "Hold out"},
+    {"name": "task_text", "kind": "text", "label": "Task text", "default": "Stay afloat until help arrives."},
+    {"name": "timer", "kind": "text", "label": "Timer name", "default": "Hold Out Timer"},
+    {"name": "seconds", "kind": "number", "label": "Seconds to survive", "default": "300"},
+    {"name": "group", "kind": "group", "label": "Player's group (the mission is lost with it)"}
+  ],
+  "mission": {"victory": "objectives"},
+  "tasks": [
+    {"Name": "{name}", "text": "{task_text}", "Active": false, "required": true,
+     "complete_when": [{"Type": "Timer Condition", "Timer Name": "{timer}", "Equivalence": "Greater Than", "Time in seconds": "{seconds}"}],
+     "fail_when": [{"Type": "Group Destroyed", "Group Name": "{group}"}]}
+  ],
+  "rules": [
+    {"name": "{name} Start", "Run Once": true, "Is Active": true, "conditions": [{"Type": "World Initialize"}],
+     "actions": [
+       {"Type": "Set Objective Task Active State", "Objective Task": "{name}", "Active State": "TRUE"},
+       {"Type": "Start Timer", "Timer Name": "{timer}"}
+     ]}
+  ]
+}
