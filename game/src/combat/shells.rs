@@ -417,8 +417,9 @@ fn ricochet(s: &mut Shell, tf: &mut Transform, bd: &BulletDef, key: &str, at: Ve
     true
 }
 
-/// What a shell struck, for the `EffectStarted` message of its impact effect: the ship or base and the outward surface normal where
-/// the hit routine found one (a rock, a dragon or the ground have none: the effect then keeps facing back along the flight).
+/// What a shell struck, for the `EffectStarted` message of its impact effect: the body and the outward surface normal where
+/// the hit routine found one (a dragon or the ground have none: the effect then keeps facing back along the flight).
+/// Not retail: a rock hit fills this too, so the optional asteroid dressing can place cracks at the impact.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Surface {
     pub body: Option<Entity>,
@@ -708,7 +709,8 @@ pub(super) fn shells(
             // PROVISIONAL: the shell's impact sound for the Stone material stands for its sound on a rock.
             sfx.write_batch(bd.impact_sound("Stone", at, &mut rng));
             sfx.write(damage_sfx("Stone", at, &mut rng));
-            hit_fx(&mut commands, &fxl, bd, at, s.vel, None, Surface::default());
+            // Presentation only: the impact effect keeps its world pose, and the message carries the rock and the outward normal.
+            hit_fx(&mut commands, &fxl, bd, at, s.vel, None, Surface { body: Some(re), normal: Some(n), material: Some("Stone") });
             crate::queue_removal(&mut commands, e);
             continue;
         }
