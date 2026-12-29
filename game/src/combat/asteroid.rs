@@ -1,6 +1,18 @@
 //! Asteroids: scripted path motion, breakup on destruction and the demo field.
 use super::*;
 
+/// A breakup child, for drawing only. `slot` is its place in the parent's child list. `at` is where the parent broke.
+/// The simulation does not read it: fragment count, colliders, motion, damage and timing are unchanged.
+#[derive(Component, Copy, Clone, Debug)]
+pub struct BreakShard {
+    pub slot: u8,
+    /// Where the parent broke.
+    pub at: Vec3,
+    /// The parent's full size (twice its radius), so chips can be a fraction of it.
+    pub extent: f32,
+    pub parent: Entity,
+}
+
 /// Ordinary asteroid state; authored strength, breakup and rule-driven physics (docs/re/asteroids.md).
 #[derive(Component)]
 #[require(crate::collision::Drift, crate::field::FieldVelocity)]
@@ -265,6 +277,8 @@ pub fn asteroid_deaths(
             if let Some(body) = shapes.obstacle(kind, &child_tf) {
                 entity.insert(body);
             }
+            // Visual only: which slice of the parent this child is, and where the rock broke. Nothing in the simulation reads it.
+            entity.insert(BreakShard { slot: slot as u8, at: tf.translation, extent: (parent.radius * 2.0).max(1.0), parent: death.victim });
         }
         // A command ship's attack click on the rock ends with it.
         for mut slot in &mut commanders {
@@ -277,29 +291,58 @@ pub fn asteroid_deaths(
 }
 
 /// `--script asteroid`: frame a belt rock, then destroy it to smoke-test breakup and effects.
+/// `--script asteroid-damage`: same framing, then take half the rock's hit points and leave it intact so crack drawing can be checked.
 pub fn asteroid_demo(
     cfg: Res<crate::Config>,
     mut commands: Commands,
     mut orbit: ResMut<crate::Orbit>,
     player: Single<Entity, With<crate::PlayerShip>>,
-    mut rocks: Query<(Entity, &mut Asteroid, &Transform)>,
+    mut rocks: Query<(Entity, &mut Asteroid, &Transform, Option<&BreakShard>)>,
     mut selected: Local<Option<Entity>>,
+    mut child: Local<Option<Entity>>,
     mut killed: MessageWriter<Destroyed>,
 ) {
-    if cfg.script != Some(crate::smoke::Script::Asteroid) {
+    let damage_only = cfg.script == Some(crate::smoke::Script::AsteroidDamage);
+    if cfg.script != Some(crate::smoke::Script::Asteroid) && !damage_only {
         return;
     }
     if cfg.frame == 90
-        && let Some((e, _, tf)) = rocks.iter().find(|(_, a, _)| a.group == "Asteroid Belt" && a.kind == "Asteroid_Large")
+        && let Some((e, _, tf, _)) = rocks.iter().find(|(_, a, _, _)| a.group == "Asteroid Belt" && a.kind == "Asteroid_Large")
     {
         *selected = Some(e);
         orbit.focus = Some(commands.spawn((crate::Scenario, *tf)).id());
         orbit.dist = 95.0;
         orbit.pitch = 0.35;
     }
-    if cfg.frame == 180
+    // After the break, frame one child rock so a later shot can show cracks on the split-off piece.
+    if !damage_only
+        && cfg.frame == 210
+        && let Some((e, _, tf, _)) = rocks.iter().find(|(_, a, _, shard)| shard.is_some() && a.hp > 0.0)
+    {
+        *child = Some(e);
+        orbit.focus = Some(commands.spawn((crate::Scenario, *tf)).id());
+        orbit.dist = 55.0;
+    }
+    if !damage_only
+        && cfg.frame == 230
+        && let Some(e) = *child
+        && let Ok((_, mut rock, _, _)) = rocks.get_mut(e)
+    {
+        let half = (rock.hp * 0.5).max(0.0);
+        let _ = rock.strike(half, *player, Some(Side::Player), e);
+    }
+    if damage_only
+        && cfg.frame == 120
         && let Some(e) = *selected
-        && let Ok((_, mut rock, _)) = rocks.get_mut(e)
+        && let Ok((_, mut rock, _, _)) = rocks.get_mut(e)
+    {
+        let half = (rock.hp * 0.5).max(0.0);
+        let _ = rock.strike(half, *player, Some(Side::Player), e);
+    }
+    if !damage_only
+        && cfg.frame == 180
+        && let Some(e) = *selected
+        && let Ok((_, mut rock, _, _)) = rocks.get_mut(e)
         && let Some(d) = rock.strike(f32::MAX, *player, Some(Side::Player), e)
     {
         killed.write(d);

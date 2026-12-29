@@ -100,7 +100,7 @@ pub(crate) fn halt_arrival(mission: Option<Res<BattleScript>>, mut ships: Query<
 fn scripted_skip(cfg: &crate::Config) -> bool {
     cfg.script.is_some_and(|s| {
         use crate::smoke::Script as S;
-        matches!(s, S::BriefingSkip | S::Mission | S::Asteroid | S::Dock | S::DockClick | S::DockMenu) || s.is_lifeboat()
+        matches!(s, S::BriefingSkip | S::Mission | S::Asteroid | S::AsteroidDamage | S::Dock | S::DockClick | S::DockMenu) || s.is_lifeboat()
     })
 }
 
@@ -242,6 +242,14 @@ mod tests {
             "landmarks": {"Montressor Archipelago": [0, 0, 0]},
             "ships": ships,
         })
+    }
+
+    #[test]
+    fn asteroid_scripts_skip_the_mission_1_opening() {
+        let skip = |script| scripted_skip(&crate::Config { script: Some(script), ..default() });
+        assert!(skip(crate::smoke::Script::Asteroid));
+        assert!(skip(crate::smoke::Script::AsteroidDamage), "asteroid-damage frames the same rock, so it must skip the opening too");
+        assert!(!skip(crate::smoke::Script::Pause), "an unrelated script still plays the opening");
     }
 
     #[test]
