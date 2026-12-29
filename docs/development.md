@@ -150,6 +150,7 @@ cargo run --profile fast --manifest-path game/Cargo.toml -- --mission 1   # fast
 python3 -m unittest discover -s tests -p 'test_export_hud.py'
 cargo test --manifest-path game/Cargo.toml panels::tests -- --include-ignored  # shared HUD; sprites::tests for the retail art
 tools/shot.sh local/mission01.png --mission 1 --script briefing-skip --shot-frame 180   # --shot-frame 100,200 saves local/mission01_100.png, _200.png in one run; 1280x720; no late shot unless --late-frame N
+tools/shot.sh local/asteroid-cracks.png --mod mods/remaster --mission 1 --script asteroid-damage --seed 1 --shot-frame 150   # frames a large belt rock, takes half its hit points at frame 120, leaves it intact
 tools/shot.sh local/paused.png --map red_rover --script pause --shot-frame 50 --late-frame 0
 tools/shot.sh local/pause-restart.png --map red_rover --script pause-restart --shot-frame 90 --late-frame 0
 ```

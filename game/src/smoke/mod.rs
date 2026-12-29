@@ -53,7 +53,7 @@ macro_rules! scripts {
 }
 
 scripts! {
-    Animals => "animals", Asteroid => "asteroid", Board => "board", BriefingSkip => "briefing-skip",
+    Animals => "animals", Asteroid => "asteroid", AsteroidDamage => "asteroid-damage", Board => "board", BriefingSkip => "briefing-skip",
     Cloak => "cloak", Commands => "commands", Detonate => "detonate", Console => "console", ConsoleView => "console-view", Course => "course", CurrentM3 => "current-m3", Damage => "damage", Defeat => "defeat", EndToMenu => "end-to-menu", ReportOffer => "report-offer",
     Dock => "dock", DockClick => "dock-click", DockMenu => "dock-menu",
     Fleet => "fleet", FleetPrimary => "fleet-primary", FleetCrew => "fleet-crew", FleetArms => "fleet-arms", FleetProfile => "fleet-profile", FleetProfileCrew => "fleet-profile-crew", FleetProfileArms => "fleet-profile-arms", FleetShips => "fleet-ships",
