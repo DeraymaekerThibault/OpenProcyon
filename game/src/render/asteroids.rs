@@ -79,6 +79,8 @@ pub struct Asteroids {
     pub crack_glow: f32,
     /// Not retail: Damage fraction (0 intact, 1 destroyed) before cracks appear.
     pub crack_onset: f32,
+    /// Not retail: Seconds for a crack to cool from hot orange to a dark fissure. The fissure stays.
+    pub crack_cool_secs: f32,
     /// Not retail: Spark quads at a weapon hit. 0 = none.
     pub spark_count: u32,
     /// Not retail: How long those sparks last.
@@ -179,6 +181,7 @@ pub fn parse(v: &Value) -> Option<Asteroids> {
         crack_color: rgb(&v["crack_color"]).unwrap_or(Vec3::new(1.0, 0.34, 0.08)).max(Vec3::ZERO),
         crack_glow: num(&v["crack_glow"], 0.0).clamp(0.0, 4.0),
         crack_onset: num(&v["crack_onset"], 0.2).clamp(0.0, 0.9),
+        crack_cool_secs: num(&v["crack_cool_secs"], 15.0).clamp(1.0, 60.0),
         spark_count: count(&v["spark_count"], 0, 0, 24),
         spark_seconds: num(&v["spark_seconds"], 0.4).clamp(0.05, 3.0),
         scorch_seconds: num(&v["scorch_seconds"], 5.0).clamp(0.2, 20.0),
@@ -674,6 +677,8 @@ struct ImpactSite {
     dir: Vec3,
     weight: f32,
     seed: u32,
+    /// Seconds since this site was last hit. Reset on a new hit or a merge. Cooling uses game time.
+    age: f32,
 }
 
 #[derive(Component)]
@@ -692,6 +697,12 @@ struct CrackMem {
     /// Bumped when a site is added or merged, so the mesh rebuilds even if overall strength barely moved.
     revision: u32,
     drawn_revision: u32,
+    /// Which impact site each crack vertex belongs to, so cooling can recolour one site without rebuilding the mesh.
+    site_of: Vec<u8>,
+    /// Position of each crack vertex along its arm, 0 at the core and 1 at the tip.
+    along: Vec<f32>,
+    /// Game seconds since the crack colours were last written.
+    cool_wait: f32,
 }
 
 const IMPACT_CAP: usize = 8;
@@ -725,6 +736,9 @@ fn empty_cracks(max_hp: f32) -> CrackMem {
         pending: Vec::new(),
         revision: 0,
         drawn_revision: 0,
+        site_of: Vec::new(),
+        along: Vec::new(),
+        cool_wait: 0.0,
     }
 }
 
@@ -733,6 +747,7 @@ fn note_impact(sites: &mut Vec<ImpactSite>, dir: Vec3, seed: u32) {
     let dir = dir.normalize_or(Vec3::Y);
     if let Some(site) = sites.iter_mut().find(|s| s.dir.dot(dir) > IMPACT_MERGE) {
         site.weight = (site.weight + 1.0).min(6.0);
+        site.age = 0.0;
         return;
     }
     if sites.len() >= IMPACT_CAP
@@ -740,7 +755,23 @@ fn note_impact(sites: &mut Vec<ImpactSite>, dir: Vec3, seed: u32) {
     {
         sites.swap_remove(i);
     }
-    sites.push(ImpactSite { dir, weight: 1.0, seed });
+    sites.push(ImpactSite { dir, weight: 1.0, seed, age: 0.0 });
+}
+
+/// Heat left on a site: 1 just hit, 0 once `cool` seconds of game time have passed.
+fn site_heat(age: f32, cool: f32) -> f32 {
+    (1.0 - age / cool.max(0.2)).clamp(0.0, 1.0)
+}
+
+/// Rewrite crack vertex colours from each site's age. Geometry stays put.
+fn paint_crack_heat(mesh: &mut Mesh, sites: &[ImpactSite], site_of: &[u8], along: &[f32], tint: Vec3, cool: f32) {
+    let Some(bevy::mesh::VertexAttributeValues::Float32x4(cols)) = mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR) else { return };
+    for (i, col) in cols.iter_mut().enumerate() {
+        let site = site_of.get(i).copied().unwrap_or(0) as usize;
+        let heat = sites.get(site).map(|s| site_heat(s.age, cool)).unwrap_or(0.0);
+        let t = along.get(i).copied().unwrap_or(1.0);
+        *col = crack_tint(tint, t, heat);
+    }
 }
 
 fn crack_bounds(mesh: &Mesh) -> Option<bevy::camera::primitives::Aabb> {
@@ -766,7 +797,7 @@ fn spawn_crack_mesh(
     sites: &[ImpactSite],
     tint: Vec3,
 ) -> (Entity, Handle<Mesh>, Handle<StandardMaterial>) {
-    let built = crack_mesh(strength, surface, sites, tint);
+    let (built, _, _) = crack_mesh(strength, surface, sites, tint, rock.crack_cool_secs);
     let bounds = crack_bounds(&built);
     let mesh = meshes.add(built);
     let mat = mats.add(crack_material(rock, strength));
@@ -982,6 +1013,7 @@ fn damage_cracks(
     skip: Query<(), Or<(With<FractureHot>, With<Billboard>, With<Glint>, With<Scorch>, With<Debris>)>>,
     poses: Query<&GlobalTransform>,
     cams: Query<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>,
+    time: Res<Time>,
 ) {
     let Some(rock) = look.asteroids.as_ref().filter(|a| a.crack_glow > 0.0) else {
         started.read().for_each(|_| {});
@@ -1028,6 +1060,11 @@ fn damage_cracks(
             None => owned.as_mut().expect("crack record"),
         };
         mem.max_hp = max_hp;
+        let dt = time.delta_secs();
+        for site in &mut mem.impacts {
+            site.age += dt;
+        }
+        mem.cool_wait += dt;
         let before = mem.impacts.len();
         let weight_before: f32 = mem.impacts.iter().map(|s| s.weight).sum();
         if let Some(gt) = host_gt {
@@ -1064,12 +1101,16 @@ fn damage_cracks(
         if !spawned {
             if drawn > 0.0 {
                 let (crack, mesh, mat) = spawn_crack_mesh(&mut commands, &mut meshes, &mut mats, rock, host_e, drawn, &rock_mesh, &mem.impacts, rock.crack_color);
+                let (_, site_of, along) = crack_mesh(drawn, &rock_mesh, &mem.impacts, rock.crack_color, rock.crack_cool_secs);
                 mem.shown = drawn;
                 mem.mesh = mesh;
                 mem.mat = mat;
                 mem.host = Some(host_e);
                 mem.crack = Some(crack);
                 mem.drawn_revision = mem.revision;
+                mem.site_of = site_of;
+                mem.along = along;
+                mem.cool_wait = 0.0;
             }
             if insert {
                 commands.entity(e).try_insert(owned.take().expect("crack record"));
@@ -1081,8 +1122,11 @@ fn damage_cracks(
             mem.shown = drawn;
             mem.host = Some(host_e);
             mem.drawn_revision = mem.revision;
-            let built = crack_mesh(drawn, &rock_mesh, &mem.impacts, rock.crack_color);
+            let (built, site_of, along) = crack_mesh(drawn, &rock_mesh, &mem.impacts, rock.crack_color, rock.crack_cool_secs);
             let bounds = crack_bounds(&built);
+            mem.site_of = site_of;
+            mem.along = along;
+            mem.cool_wait = 0.0;
             if let Some(mut mesh) = meshes.get_mut(&mem.mesh) {
                 *mesh = built;
             }
@@ -1100,6 +1144,24 @@ fn damage_cracks(
         {
             paint_crack(&mut mat, rock, drawn.max(strength));
         }
+        // Recolour a few times a second while anything is still cooling. Once every site is cool, leave the mesh alone.
+        let cooling = mem.impacts.iter().any(|s| s.age < rock.crack_cool_secs);
+        if spawned
+            && !rebuild
+            && cooling
+            && mem.cool_wait >= 0.25
+            && let Some(mut mesh) = meshes.get_mut(&mem.mesh)
+        {
+            paint_crack_heat(&mut mesh, &mem.impacts, &mem.site_of, &mem.along, rock.crack_color, rock.crack_cool_secs);
+            mem.cool_wait = 0.0;
+        } else if spawned
+            && !cooling
+            && mem.cool_wait > 0.0
+            && let Some(mut mesh) = meshes.get_mut(&mem.mesh)
+        {
+            paint_crack_heat(&mut mesh, &mem.impacts, &mem.site_of, &mem.along, rock.crack_color, rock.crack_cool_secs);
+            mem.cool_wait = 0.0;
+        }
         if insert {
             commands.entity(e).try_insert(owned.take().expect("crack record"));
         }
@@ -1107,53 +1169,83 @@ fn damage_cracks(
 }
 
 /// Not retail: jagged cracks grown from impact sites, each vertex on the drawn surface.
-fn crack_mesh(strength: f32, rock: &DrawnRock, sites: &[ImpactSite], tint: Vec3) -> Mesh {
+fn crack_mesh(strength: f32, rock: &DrawnRock, sites: &[ImpactSite], tint: Vec3, cool: f32) -> (Mesh, Vec<u8>, Vec<f32>) {
     let mut pos = Vec::new();
     let mut col = Vec::new();
     let mut nrm = Vec::new();
     let mut ix = Vec::new();
+    let mut site_of = Vec::new();
+    let mut along = Vec::new();
     let centre = mesh_centre(&rock.pos);
     let extent = mesh_extent(&rock.pos, centre);
     let lift = (extent * 0.008).max(0.01);
-    for site in sites {
+    for (si, site) in sites.iter().enumerate() {
         let arms = (3.0 + site.weight + strength * 1.5).clamp(3.0, 5.0) as u32;
         let width = extent * (0.010 + 0.008 * strength) * (0.75 + 0.15 * site.weight);
+        let heat = site_heat(site.age, cool);
         for arm in 0..arms {
             let yaw = super::beams::hash(site.seed, arm.wrapping_mul(3).wrapping_add(1)) * std::f32::consts::TAU;
             let vary = 0.62 + 0.7 * super::beams::hash(site.seed, arm ^ 0x2b);
             // One or two arms run farther across the face so the mark is not a star of equal spokes.
             let long = if arm < 2 { 1.55 } else { 1.0 };
             let reach = (0.14 + 0.20 * strength + 0.04 * site.weight) * vary * long;
-            let segs = (3.0 + strength * 2.0 + vary * 2.0 + if arm < 2 { 1.0 } else { 0.0 }).clamp(3.0, 6.0) as u32;
-            push_crack_arm(&mut pos, &mut col, &mut nrm, &mut ix, rock, centre, site.dir, yaw, segs, reach, width, lift, tint, site.seed, arm);
-            if arm < 2 {
-                let fork_at = 1 + (super::beams::hash(site.seed, arm ^ 3) * (segs.saturating_sub(2) as f32)) as u32;
-                let fork_yaw = yaw + 0.7 + super::beams::hash(site.seed, arm ^ 5) * 0.8;
+            let segs = (6.0 + strength * 2.0 + vary * 2.0 + if arm < 2 { 1.0 } else { 0.0 }).clamp(6.0, 10.0) as u32;
+            push_crack_arm(
+                &mut pos,
+                &mut col,
+                &mut nrm,
+                &mut ix,
+                &mut site_of,
+                &mut along,
+                rock,
+                centre,
+                site.dir,
+                yaw,
+                segs,
+                reach,
+                width,
+                lift,
+                tint,
+                heat,
+                site.seed,
+                arm,
+                si as u8,
+            );
+            // Short micro-forks off the arm, plus the longer forks on the first two arms.
+            let forks = if arm < 2 { 2 } else { 1 };
+            for fork in 0..forks {
+                let fork_yaw = yaw + (if fork == 0 { 0.85 } else { -0.7 }) + super::beams::hash(site.seed, arm ^ (5 + fork)) * 0.6;
+                let short = if fork == 0 && arm < 2 { 0.42 } else { 0.22 };
                 push_crack_arm(
                     &mut pos,
                     &mut col,
                     &mut nrm,
                     &mut ix,
+                    &mut site_of,
+                    &mut along,
                     rock,
                     centre,
                     site.dir,
                     fork_yaw,
-                    (segs / 2).max(2),
-                    reach * 0.55,
-                    width * 0.65,
+                    2 + fork,
+                    reach * short,
+                    width * 0.55,
                     lift,
                     tint,
+                    heat,
                     site.seed ^ 0x9e37,
-                    arm.wrapping_add(fork_at),
+                    arm.wrapping_add(fork + 3),
+                    si as u8,
                 );
             }
         }
     }
-    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default())
+    let mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, col)
-        .with_inserted_indices(bevy::mesh::Indices::U32(ix))
+        .with_inserted_indices(bevy::mesh::Indices::U32(ix));
+    (mesh, site_of, along)
 }
 
 /// One jagged arm. Width tapers to a point, and the colour cools from the core to the tip.
@@ -1163,6 +1255,8 @@ fn push_crack_arm(
     col: &mut Vec<[f32; 4]>,
     nrm: &mut Vec<[f32; 3]>,
     ix: &mut Vec<u32>,
+    site_of: &mut Vec<u8>,
+    along: &mut Vec<f32>,
     rock: &DrawnRock,
     centre: Vec3,
     origin: Vec3,
@@ -1172,8 +1266,10 @@ fn push_crack_arm(
     width: f32,
     lift: f32,
     tint: Vec3,
+    heat: f32,
     seed: u32,
     salt: u32,
+    site: u8,
 ) {
     let side0 = origin.cross(Vec3::Y).normalize_or(Vec3::X);
     let bitan = origin.cross(side0).normalize_or(Vec3::Z);
@@ -1183,13 +1279,16 @@ fn push_crack_arm(
     for s in 0..=segs {
         let t = s as f32 / segs.max(1) as f32;
         if s > 0 {
-            let jitter = (super::beams::hash(seed, salt.wrapping_mul(17).wrapping_add(s)) - 0.5) * 0.55;
+            // Alternate the bend so the arm zig-zags instead of bowing one way.
+            let wobble = (super::beams::hash(seed, salt.wrapping_mul(17).wrapping_add(s)) - 0.5) * 1.15;
+            let jitter = if s % 2 == 0 { wobble.abs() } else { -wobble.abs() };
             let step = reach / segs.max(1) as f32;
             let turn = (heading * bevy::math::ops::cos(jitter) + origin.cross(heading).normalize_or(bitan) * bevy::math::ops::sin(jitter)).normalize_or(heading);
             dir = (dir + turn * step).normalize_or(dir);
         }
         let (point, normal) = surface_point(rock, centre, dir, lift);
-        let w = width * (1.0 - t).max(0.04);
+        let thick = 0.72 + 0.55 * super::beams::hash(seed, salt.wrapping_mul(9).wrapping_add(s ^ 4));
+        let w = width * thick * (1.0 - t).max(0.04);
         if let Some((prev_p, prev_n, prev_side, prev_w)) = prev {
             let tangent = (point - prev_p).normalize_or(heading);
             let n = (prev_n + normal).normalize_or(normal);
@@ -1199,13 +1298,15 @@ fn push_crack_arm(
             let (b0, _) = surface_point(rock, centre, (point - centre - side * w).normalize_or(dir), lift);
             let (b1, nb) = surface_point(rock, centre, (point - centre + side * w).normalize_or(dir), lift);
             let t0 = (s - 1) as f32 / segs.max(1) as f32;
-            let c0 = crack_tint(tint, t0);
-            let c1 = crack_tint(tint, t);
+            let c0 = crack_tint(tint, t0, heat);
+            let c1 = crack_tint(tint, t, heat);
             let base = pos.len() as u32;
-            for (p, c, nn) in [(a0, c0, na), (a1, c0, na), (b1, c1, nb), (b0, c1, nb)] {
+            for (p, c, nn, u) in [(a0, c0, na, t0), (a1, c0, na, t0), (b1, c1, nb, t), (b0, c1, nb, t)] {
                 pos.push(p.to_array());
                 col.push(c);
                 nrm.push(nn.to_array());
+                site_of.push(site);
+                along.push(u);
             }
             ix.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
             prev = Some((point, normal, side, w));
@@ -1215,11 +1316,15 @@ fn push_crack_arm(
     }
 }
 
-fn crack_tint(tint: Vec3, t: f32) -> [f32; 4] {
+fn crack_tint(tint: Vec3, t: f32, heat: f32) -> [f32; 4] {
     let core = Vec3::new(1.0, 0.78, 0.28);
     let tip = Vec3::new(0.45, 0.12, 0.04);
-    let rgb = (core.lerp(tip, t) * tint.max(Vec3::splat(0.15))).min(Vec3::splat(1.4));
-    [rgb.x, rgb.y, rgb.z, 0.95 - 0.55 * t]
+    let hot = (core.lerp(tip, t) * tint.max(Vec3::splat(0.15))).min(Vec3::splat(1.4));
+    // Cooled fissure: dark rock-brown, still drawn, with almost no glow.
+    let cold = Vec3::new(0.07, 0.045, 0.03).lerp(Vec3::new(0.04, 0.03, 0.025), t);
+    let rgb = cold.lerp(hot, heat);
+    let alpha = (0.72 - 0.18 * t) + heat * (0.23 - 0.37 * t);
+    [rgb.x, rgb.y, rgb.z, alpha.clamp(0.45, 0.95)]
 }
 
 /// Not retail: pull a fallback site onto the camera-facing half, once, when the site is created.
@@ -1891,7 +1996,7 @@ mod tests {
         assert!((mesh.crease - 55.0).abs() < 1e-3);
         assert!((a.break_speed - 1.0).abs() < 1e-4 && (a.puff_scale - 0.4).abs() < 1e-4 && (a.puff_opacity - 0.4).abs() < 1e-4);
         assert!((a.fracture_roughness - 0.12).abs() < 1e-4 && (a.fracture_glow - 1.4).abs() < 1e-4 && (a.fracture_cool_seconds - 6.0).abs() < 1e-3);
-        assert!((a.crack_glow - 0.7).abs() < 1e-4 && (a.crack_onset - 0.05).abs() < 1e-4 && a.spark_count == 6);
+        assert!((a.crack_glow - 0.7).abs() < 1e-4 && (a.crack_onset - 0.05).abs() < 1e-4 && (a.crack_cool_secs - 15.0).abs() < 1e-4 && a.spark_count == 6);
         assert!((a.scorch_dark - 0.5).abs() < 1e-4 && (a.trail_alpha - 0.14).abs() < 1e-4 && (a.glint_chance - 0.15).abs() < 1e-4);
         assert!((a.glint_glow - 0.5).abs() < 1e-4 && (a.fracture_tint - 0.08).abs() < 1e-4);
         assert!(crack_strength(0.1, 0.2) == 0.0);
@@ -2498,6 +2603,71 @@ mod tests {
         app.update();
         let after = app.world().get::<CrackMem>(root).unwrap().impacts[0].dir;
         assert!(before.abs_diff_eq(after, 1e-4), "sites stay in the rock's local frame: {before:?} vs {after:?}");
+    }
+
+    fn crack_red(app: &App, root: Entity, site: u8) -> f32 {
+        let mem = app.world().get::<CrackMem>(root).unwrap();
+        let mesh = app.world().resource::<Assets<Mesh>>().get(&mem.mesh).unwrap();
+        let Some(bevy::mesh::VertexAttributeValues::Float32x4(cols)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else { panic!("crack colours") };
+        cols.iter().enumerate().filter(|(i, _)| mem.site_of.get(*i) == Some(&site)).map(|(_, c)| c[0]).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn cracks_cool_to_a_dark_fissure_and_a_rehit_reheats_only_that_site() {
+        let mut app = app(serde_json::json!({"asteroids": {"crack_glow": 0.7, "crack_onset": 0.05, "crack_cool_secs": 2.0}}));
+        app.add_plugins(bevy::transform::TransformPlugin);
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f32(0.5)));
+        app.add_systems(Update, damage_cracks);
+        let root = app.world_mut().spawn((crate::combat::Asteroid::new_for_test(), Transform::default(), GlobalTransform::IDENTITY)).id();
+        app.world_mut().get_mut::<crate::combat::Asteroid>(root).unwrap().hp = 50.0;
+        app.update();
+        app.world_mut().get_mut::<crate::combat::Asteroid>(root).unwrap().hp = 48.0;
+        hit_rock(&mut app, root, Vec3::X * 4.0);
+        app.update();
+        app.world_mut().get_mut::<crate::combat::Asteroid>(root).unwrap().hp = 46.0;
+        hit_rock(&mut app, root, Vec3::NEG_X * 4.0);
+        app.update();
+        assert_eq!(app.world().get::<CrackMem>(root).unwrap().impacts.len(), 2);
+        let hot = crack_red(&app, root, 0);
+        assert!(hot > 0.4, "a fresh crack is hot, got {hot}");
+        for _ in 0..12 {
+            app.update();
+        }
+        let ages: Vec<f32> = app.world().get::<CrackMem>(root).unwrap().impacts.iter().map(|s| s.age).collect();
+        let cool = crack_red(&app, root, 0);
+        assert!(ages.iter().all(|age| *age >= 2.0), "sites reach the cool time, ages {ages:?}");
+        assert!(cool < 0.15, "by crack_cool_secs the crack is a dark fissure, got {cool}");
+        assert!(cool > 0.02, "the cooled fissure stays drawn, got {cool}");
+        // Re-hit only the first site.
+        app.world_mut().get_mut::<crate::combat::Asteroid>(root).unwrap().hp = 44.0;
+        hit_rock(&mut app, root, Vec3::X * 4.0);
+        app.update();
+        let reheated = crack_red(&app, root, 0);
+        let stayed = crack_red(&app, root, 1);
+        assert!(reheated > 0.4, "a re-hit reheats its own site, got {reheated}");
+        assert!(stayed < 0.15, "the other site stays cool, got {stayed}");
+    }
+
+    #[test]
+    fn pause_freezes_crack_cooling() {
+        let mut app = app(serde_json::json!({"asteroids": {"crack_glow": 0.7, "crack_onset": 0.05, "crack_cool_secs": 15.0}}));
+        app.add_plugins(bevy::transform::TransformPlugin);
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f32(0.5)));
+        app.add_systems(Update, damage_cracks);
+        let root = app.world_mut().spawn((crate::combat::Asteroid::new_for_test(), Transform::default(), GlobalTransform::IDENTITY)).id();
+        app.world_mut().get_mut::<crate::combat::Asteroid>(root).unwrap().hp = 50.0;
+        app.update();
+        app.world_mut().get_mut::<crate::combat::Asteroid>(root).unwrap().hp = 47.0;
+        hit_rock(&mut app, root, Vec3::Y * 4.0);
+        app.update();
+        app.update();
+        let age = app.world().get::<CrackMem>(root).unwrap().impacts[0].age;
+        assert!(age > 0.0, "cooling advances with game time");
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
+        app.update();
+        app.update();
+        let paused = app.world().get::<CrackMem>(root).unwrap().impacts[0].age;
+        assert!((paused - age).abs() < 1e-4, "pause freezes cooling: {age} vs {paused}");
     }
 
     #[test]
