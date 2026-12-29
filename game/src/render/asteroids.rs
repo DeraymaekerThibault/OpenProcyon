@@ -607,13 +607,22 @@ fn spawn_fracture_glow(
     library: &RockLibrary,
     glow: Glow,
     mats: &mut Assets<StandardMaterial>,
+    meshes: &mut Assets<Mesh>,
+    bake: Option<(Vec3, Vec3)>,
 ) {
     if !applied || glow.strength <= 0.0 {
         return;
     }
     let Some(s) = broken else { return };
     let slot = s.slot as usize;
-    let Some(gmesh) = library.glows.get(index).and_then(|row| row.get(slot % row.len().max(1))).cloned() else { return };
+    let Some(src) = library.glows.get(index).and_then(|row| row.get(slot % row.len().max(1))).cloned() else { return };
+    // A mesh on the asteroid entity is baked into the retail bounds. The glow sheet has to use that same map or it sits inside the rock.
+    let gmesh = if let Some((min, max)) = bake {
+        let Some(sheet) = meshes.get(&src).cloned() else { return };
+        meshes.add(super::asteroid_mesh::bake_into(&sheet, min, max))
+    } else {
+        src
+    };
     let mat = mats.add(StandardMaterial {
         base_color: unlit_glow(glow.color, glow.strength, 1.0),
         emissive: LinearRgba::rgb(glow.color.x * glow.strength, glow.color.y * glow.strength, glow.color.z * glow.strength),
@@ -693,16 +702,31 @@ fn spawn_crack_mesh(
     host: Entity,
     seed: u32,
     strength: f32,
-    surface: &[Vec3],
+    surface: &DrawnRock,
+    face: Option<Vec3>,
 ) -> (Entity, Handle<Mesh>, Handle<StandardMaterial>) {
-    let mesh = meshes.add(crack_mesh(strength, seed, surface));
+    let mesh = meshes.add(crack_mesh(strength, seed, surface, face));
     let mat = mats.add(crack_material(rock, strength));
     let crack = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), RockLook, Transform::IDENTITY, bevy::light::NotShadowCaster, ChildOf(host))).id();
     (crack, mesh, mat)
 }
 
-/// The entity whose mesh is the drawn rock, and that mesh's vertices in its own local space.
-/// Cracks are parented to this entity so the fit transform, scene node and asteroid tumble all apply to them.
+/// Drawn rock mesh in its own local space. Cracks are parented to `entity` so fit, scene node and tumble apply.
+struct DrawnRock {
+    entity: Entity,
+    pos: Vec<Vec3>,
+    idx: Vec<u32>,
+}
+
+fn mesh_indices(mesh: &Mesh) -> Vec<u32> {
+    match mesh.indices() {
+        Some(bevy::mesh::Indices::U32(ix)) => ix.clone(),
+        Some(bevy::mesh::Indices::U16(ix)) => ix.iter().copied().map(u32::from).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// The entity whose mesh is the drawn rock. Dressing meshes are left out.
 fn drawn_host(
     root: Entity,
     crack: Option<&Handle<Mesh>>,
@@ -711,8 +735,8 @@ fn drawn_host(
     styled: &Query<(), With<RockLook>>,
     skip: &Query<(), Or<(With<FractureHot>, With<Billboard>, With<Glint>, With<Scorch>, With<Debris>)>>,
     assets: &Assets<Mesh>,
-) -> Option<(Entity, Vec<Vec3>)> {
-    let mut best: Option<(Entity, usize, bool, Vec<Vec3>)> = None;
+) -> Option<DrawnRock> {
+    let mut best: Option<(DrawnRock, bool)> = None;
     let mut stack = vec![root];
     while let Some(e) = stack.pop() {
         if let Ok(kids) = children.get(e) {
@@ -727,29 +751,148 @@ fn drawn_host(
         }
         let Some(asset) = assets.get(&mesh.0) else { continue };
         let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) = asset.attribute(Mesh::ATTRIBUTE_POSITION) else { continue };
-        let points: Vec<Vec3> = pos.iter().map(|p| Vec3::from_array(*p)).collect();
+        let rock = DrawnRock { entity: e, pos: pos.iter().map(|p| Vec3::from_array(*p)).collect(), idx: mesh_indices(asset) };
         let styled_mesh = styled.contains(e);
         let better = match &best {
             None => true,
-            Some((_, n, was_styled, _)) => (styled_mesh && !*was_styled) || (styled_mesh == *was_styled && points.len() > *n),
+            Some((prev, was_styled)) => (styled_mesh && !*was_styled) || (styled_mesh == *was_styled && rock.pos.len() > prev.pos.len()),
         };
         if better {
-            best = Some((e, points.len(), styled_mesh, points));
+            best = Some((rock, styled_mesh));
         }
     }
-    best.map(|(e, _, _, points)| (e, points))
+    best.map(|(rock, _)| rock)
 }
 
-fn support_radius(points: &[Vec3], dir: Vec3) -> f32 {
-    points.iter().map(|p| p.dot(dir)).fold(f32::NEG_INFINITY, f32::max)
+fn mesh_centre(pos: &[Vec3]) -> Vec3 {
+    if pos.is_empty() {
+        return Vec3::ZERO;
+    }
+    pos.iter().copied().sum::<Vec3>() / pos.len() as f32
 }
 
-fn mesh_extent(surface: &[Vec3]) -> f32 {
-    surface.iter().map(|p| p.length()).fold(0.2, f32::max)
+fn mesh_extent(pos: &[Vec3], centre: Vec3) -> f32 {
+    pos.iter().map(|p| (*p - centre).length()).fold(0.2, f32::max)
 }
 
-fn on_drawn_surface(surface: &[Vec3], dir: Vec3, lift: f32) -> Vec3 {
-    dir * (support_radius(surface, dir).max(0.05) + lift)
+/// Outermost hit of the ray `origin + t * dir` against the drawn triangles, with that triangle's outward normal.
+fn ray_surface(pos: &[Vec3], idx: &[u32], origin: Vec3, dir: Vec3) -> Option<(Vec3, Vec3)> {
+    let dir = dir.normalize_or(Vec3::Y);
+    let mut best_t = f32::NEG_INFINITY;
+    let mut best = None;
+    let mut i = 0;
+    while i + 2 < idx.len() {
+        let (ia, ib, ic) = (idx[i] as usize, idx[i + 1] as usize, idx[i + 2] as usize);
+        i += 3;
+        let (Some(&a), Some(&b), Some(&c)) = (pos.get(ia), pos.get(ib), pos.get(ic)) else { continue };
+        let Some(t) = ray_triangle(origin, dir, a, b, c) else { continue };
+        if t > best_t {
+            best_t = t;
+            let mut n = (b - a).cross(c - a).normalize_or(dir);
+            if n.dot(dir) < 0.0 {
+                n = -n;
+            }
+            best = Some((origin + dir * t, n));
+        }
+    }
+    best
+}
+
+fn ray_triangle(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+    let e1 = b - a;
+    let e2 = c - a;
+    let p = dir.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-8 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let tvec = origin - a;
+    let u = tvec.dot(p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = tvec.cross(e1);
+    let v = dir.dot(q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = e2.dot(q) * inv;
+    (t > 1e-5).then_some(t)
+}
+
+fn surface_point(rock: &DrawnRock, centre: Vec3, dir: Vec3, lift: f32) -> (Vec3, Vec3) {
+    let dir = dir.normalize_or(Vec3::Y);
+    if let Some((hit, normal)) = ray_surface(&rock.pos, &rock.idx, centre, dir) {
+        return (hit + normal * lift, normal);
+    }
+    // A missed ray still lands on the nearest triangle, never on the convex-hull support plane.
+    let probe = centre + dir;
+    if let Some((hit, normal)) = nearest_surface(&rock.pos, &rock.idx, probe) {
+        return (hit + normal * lift, normal);
+    }
+    let fallback = rock.pos.iter().copied().max_by(|a, b| (*a - centre).dot(dir).total_cmp(&(*b - centre).dot(dir))).unwrap_or(centre + dir);
+    let normal = (fallback - centre).normalize_or(dir);
+    (fallback + normal * lift, normal)
+}
+
+fn nearest_surface(pos: &[Vec3], idx: &[u32], point: Vec3) -> Option<(Vec3, Vec3)> {
+    let mut best = None;
+    let mut best_d = f32::MAX;
+    let mut i = 0;
+    while i + 2 < idx.len() {
+        let (ia, ib, ic) = (idx[i] as usize, idx[i + 1] as usize, idx[i + 2] as usize);
+        i += 3;
+        let (Some(&a), Some(&b), Some(&c)) = (pos.get(ia), pos.get(ib), pos.get(ic)) else { continue };
+        let hit = closest_on_triangle(point, a, b, c);
+        let d = hit.distance_squared(point);
+        if d < best_d {
+            best_d = d;
+            let mut n = (b - a).cross(c - a).normalize_or(Vec3::Y);
+            if n.dot(hit) < 0.0 {
+                n = -n;
+            }
+            best = Some((hit, n));
+        }
+    }
+    best
+}
+
+fn closest_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return a + ab * (d1 / (d1 - d3));
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return a + ac * (d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    }
+    let denom = 1.0 / (va + vb + vc);
+    a + ab * (vb * denom) + ac * (vc * denom)
 }
 
 fn paint_crack(mat: &mut StandardMaterial, rock: &Asteroids, strength: f32) {
@@ -770,9 +913,12 @@ fn damage_cracks(
     mesh_ids: Query<&Mesh3d>,
     styled: Query<(), With<RockLook>>,
     skip: Query<(), Or<(With<FractureHot>, With<Billboard>, With<Glint>, With<Scorch>, With<Debris>)>>,
+    cams: Query<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>,
+    poses: Query<&GlobalTransform>,
 ) {
     let Some(rock) = look.asteroids.as_ref().filter(|a| a.crack_glow > 0.0) else { return };
     let wants_mesh = rock.mesh.as_ref().is_some_and(|m| m.enable);
+    let cam = cams.iter().next().map(|c| c.translation());
     for (e, body, mem) in &mut rocks {
         let max_hp = mem.as_ref().map(|m| m.max_hp).unwrap_or(body.hp).max(body.hp).max(1e-3);
         let damage = (1.0 - body.hp / max_hp).clamp(0.0, 1.0);
@@ -781,21 +927,24 @@ fn damage_cracks(
         let crack_handle = mem.as_ref().map(|m| &m.mesh);
         let host = drawn_host(e, crack_handle, &children, &mesh_ids, &styled, &skip, &meshes);
         // The Remaster mesh is swapped in after the first frames. Wait for it so cracks are built in that mesh's local space.
-        if wants_mesh && host.as_ref().is_none_or(|(_, surface)| surface.is_empty()) {
+        if wants_mesh && host.as_ref().is_none_or(|rock| rock.pos.is_empty() || rock.idx.len() < 3) {
             if mem.is_none() {
                 commands.entity(e).try_insert(CrackMem { max_hp, shown: 0.0, mesh: Handle::default(), mat: Handle::default(), host: None, crack: None });
             }
             continue;
         }
-        let (host_e, mut surface) = host.unwrap_or_else(|| (e, Vec::new()));
-        if surface.is_empty() {
-            surface = (0..48).map(|i| hash_dir(0xC0FFEE, i) * body.radius.max(0.2)).collect();
-        }
+        let rock_mesh = host.unwrap_or_else(|| DrawnRock { entity: e, pos: (0..48).map(|i| hash_dir(0xC0FFEE, i) * body.radius.max(0.2)).collect(), idx: Vec::new() });
+        let host_e = rock_mesh.entity;
+        let face = cam.and_then(|cam| {
+            let gt = poses.get(host_e).ok()?;
+            let local = gt.affine().inverse().transform_point3(cam) - mesh_centre(&rock_mesh.pos);
+            (local.length_squared() > 1e-6).then(|| local.normalize())
+        });
         if let Some(mut mem) = mem {
             mem.max_hp = max_hp;
             if !spawned {
                 if strength > 0.0 {
-                    let (crack, mesh, mat) = spawn_crack_mesh(&mut commands, &mut meshes, &mut mats, rock, host_e, e.to_bits() as u32, strength, &surface);
+                    let (crack, mesh, mat) = spawn_crack_mesh(&mut commands, &mut meshes, &mut mats, rock, host_e, e.to_bits() as u32, strength, &rock_mesh, face);
                     mem.shown = strength;
                     mem.mesh = mesh;
                     mem.mat = mat;
@@ -809,7 +958,7 @@ fn damage_cracks(
                 mem.shown = strength;
                 mem.host = Some(host_e);
                 if let Some(mut mesh) = meshes.get_mut(&mem.mesh) {
-                    *mesh = crack_mesh(strength, e.to_bits() as u32, &surface);
+                    *mesh = crack_mesh(strength, e.to_bits() as u32, &rock_mesh, face);
                 }
                 if let Some(crack) = mem.crack {
                     commands.entity(crack).try_insert(ChildOf(host_e));
@@ -821,7 +970,7 @@ fn damage_cracks(
                 paint_crack(&mut mat, rock, strength);
             }
         } else if strength > 0.0 {
-            let (crack, mesh, mat) = spawn_crack_mesh(&mut commands, &mut meshes, &mut mats, rock, host_e, e.to_bits() as u32, strength, &surface);
+            let (crack, mesh, mat) = spawn_crack_mesh(&mut commands, &mut meshes, &mut mats, rock, host_e, e.to_bits() as u32, strength, &rock_mesh, face);
             commands.entity(e).try_insert(CrackMem { max_hp, shown: strength, mesh, mat, host: Some(host_e), crack: Some(crack) });
         } else {
             commands.entity(e).try_insert(CrackMem { max_hp, shown: 0.0, mesh: Handle::default(), mat: Handle::default(), host: None, crack: None });
@@ -829,44 +978,54 @@ fn damage_cracks(
     }
 }
 
-fn push_ribbon(pos: &mut Vec<[f32; 3]>, ix: &mut Vec<u32>, a: Vec3, b: Vec3, side: Vec3, width: f32) {
-    let w = side * width;
-    let base = pos.len() as u32;
-    for p in [a - w, a + w, b + w, b - w] {
-        pos.push(p.to_array());
-    }
-    ix.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-}
-
-fn crack_mesh(strength: f32, seed: u32, surface: &[Vec3]) -> Mesh {
-    let n = 8 + (strength * 16.0) as u32;
+fn crack_mesh(strength: f32, seed: u32, rock: &DrawnRock, face: Option<Vec3>) -> Mesh {
+    let n = 7 + (strength * 12.0) as u32;
     let mut pos = Vec::new();
     let mut ix = Vec::new();
-    let extent = mesh_extent(surface);
-    let width = extent * 0.038 * (0.75 + strength);
-    // Wider than the old hairline, and lifted past that width so the ribbon edges stay outside the hull.
-    let lift = width + extent * 0.02;
+    let centre = mesh_centre(&rock.pos);
+    let extent = mesh_extent(&rock.pos, centre);
+    let width = extent * 0.018 * (0.8 + strength);
+    let lift = (extent * 0.008).max(0.01);
     for i in 0..n {
-        let dir = hash_dir(seed, i);
-        let side = dir.cross(Vec3::Y).normalize_or(Vec3::X);
-        let bend = 0.25 + 0.45 * super::beams::hash(seed, i.wrapping_add(9));
-        let b_dir = (dir + side * bend).normalize_or(dir);
-        let a = on_drawn_surface(surface, dir, lift);
-        let b = on_drawn_surface(surface, b_dir, lift);
-        push_ribbon(&mut pos, &mut ix, a, b, side, width);
-        // A short branch off the middle, so the face reads as a crack rather than one scratch.
-        let mid_dir = (dir + b_dir).normalize_or(dir);
-        let branch = (mid_dir + side.cross(mid_dir).normalize_or(Vec3::Y) * 0.35).normalize_or(mid_dir);
-        let mid = on_drawn_surface(surface, mid_dir, lift);
-        let tip = on_drawn_surface(surface, branch, lift);
-        let branch_side = mid_dir.cross(branch).normalize_or(side);
-        push_ribbon(&mut pos, &mut ix, mid, tip, branch_side, width * 0.7);
+        let mut dir = hash_dir(seed, i);
+        // Prefer the camera-facing hemisphere so the framed face gets cracks, not only the silhouette.
+        if let Some(face) = face
+            && dir.dot(face) < 0.2
+        {
+            dir = (dir + face * 1.6).normalize_or(face);
+        }
+        let side_hint = dir.cross(Vec3::Y).normalize_or(Vec3::X);
+        let bend = 0.18 + 0.28 * super::beams::hash(seed, i.wrapping_add(9));
+        let end = (dir + side_hint * bend).normalize_or(dir);
+        push_surface_ribbon(&mut pos, &mut ix, rock, centre, dir, end, width, lift);
+        let mid = (dir + end).normalize_or(dir);
+        let branch = (mid + side_hint.cross(mid).normalize_or(Vec3::Y) * 0.22).normalize_or(mid);
+        push_surface_ribbon(&mut pos, &mut ix, rock, centre, mid, branch, width * 0.7, lift);
     }
     let verts = pos.len();
     Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; verts])
         .with_inserted_indices(bevy::mesh::Indices::U32(ix))
+}
+
+/// A ribbon whose corners are raycast onto the drawn triangles and lifted along the surface normal.
+fn push_surface_ribbon(pos: &mut Vec<[f32; 3]>, ix: &mut Vec<u32>, rock: &DrawnRock, centre: Vec3, start: Vec3, end: Vec3, width: f32, lift: f32) {
+    let (a, na) = surface_point(rock, centre, start, lift);
+    let (b, nb) = surface_point(rock, centre, end, lift);
+    let tangent = (b - a).normalize_or(Vec3::X);
+    let normal = (na + nb).normalize_or(na);
+    let side = tangent.cross(normal).normalize_or(Vec3::Y);
+    // Reproject the side offsets so the ribbon edges stay on the face instead of cutting through it.
+    let (a0, _) = surface_point(rock, centre, (a - centre - side * width).normalize_or(start), lift);
+    let (a1, _) = surface_point(rock, centre, (a - centre + side * width).normalize_or(start), lift);
+    let (b0, _) = surface_point(rock, centre, (b - centre - side * width).normalize_or(end), lift);
+    let (b1, _) = surface_point(rock, centre, (b - centre + side * width).normalize_or(end), lift);
+    let base = pos.len() as u32;
+    for p in [a0, a1, b1, b0] {
+        pos.push(p.to_array());
+    }
+    ix.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
 }
 
 fn hash_dir(seed: u32, i: u32) -> Vec3 {
@@ -1320,10 +1479,11 @@ fn finish_style(
     library: Option<&RockLibrary>,
     glow_mats: &mut Assets<StandardMaterial>,
 ) {
-    if let (Some(spec), Some(library)) = (rock.mesh.as_ref().filter(|m| m.enable), library)
-        && let Some((applied, index)) = replace_mesh(commands, e, mesh, tf, visit.physics_root, visit.root, visit.id, spec, mesh_assets, library, shards)
-    {
-        spawn_fracture_glow(commands, e, applied, shards.get(visit.root).ok(), index, library, glow, glow_mats);
+    if let (Some(spec), Some(library)) = (rock.mesh.as_ref().filter(|m| m.enable), library) {
+        let bake = visit.physics_root.then(|| mesh_assets.get(&mesh.0).and_then(super::asteroid_mesh::bounds)).flatten();
+        if let Some((applied, index)) = replace_mesh(commands, e, mesh, tf, visit.physics_root, visit.root, visit.id, spec, mesh_assets, library, shards) {
+            spawn_fracture_glow(commands, e, applied, shards.get(visit.root).ok(), index, library, glow, glow_mats, mesh_assets, bake);
+        }
     }
     scale_child(tf, rock.vary, visit.seed, visit.physics_root);
 }
@@ -1364,6 +1524,7 @@ fn style_surfaces(
     parents: Query<&ChildOf>,
     rocks: Query<&crate::combat::Asteroid>,
     shards: Query<&crate::combat::BreakShard>,
+    hot: Query<(), With<FractureHot>>,
     mut materials: ResMut<Assets<SurfaceMaterial>>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
     library: Option<Res<RockLibrary>>,
@@ -1372,6 +1533,9 @@ fn style_surfaces(
     let Some(rock) = look.asteroids.clone().filter(|a| a.active()) else { return };
     let glow = glow_of(&rock);
     for (e, mat, mesh, mut tf) in &mut meshes {
+        if hot.contains(e) {
+            continue;
+        }
         restyle(
             &mut commands,
             &rock,
@@ -1406,6 +1570,7 @@ fn style_classic(
     parents: Query<&ChildOf>,
     rocks: Query<&crate::combat::Asteroid>,
     shards: Query<&crate::combat::BreakShard>,
+    hot: Query<(), With<FractureHot>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
     library: Option<Res<RockLibrary>>,
@@ -1413,6 +1578,10 @@ fn style_classic(
     let Some(rock) = look.asteroids.clone().filter(|a| a.active()) else { return };
     let glow = glow_of(&rock);
     for (e, mat, mesh, mut tf) in &mut meshes {
+        // The fracture sheet is unlit, so a restyle would hide it as a retail cut. Keep it even if the query filter misses.
+        if hot.contains(e) {
+            continue;
+        }
         // The glow material is this same store, so the steps run one after another instead of through `restyle`.
         let Some(current) = materials.get(&mat.0).cloned() else { continue };
         let Some(visit) = open_style(&mut commands, &rock, e, paintable(&current), &parents, &rocks, &shards) else { continue };
@@ -1992,6 +2161,7 @@ mod tests {
             puff_mat: mat_handle,
         });
         let mat = textured(app.world_mut(), false, AlphaMode::Opaque);
+        app.world_mut().spawn((crate::MainCamera, Camera3d::default(), Transform::from_xyz(4.0, 18.0, 48.0)));
         // Retail-sized hull, then a scene node so the drawn mesh is not on the asteroid entity.
         let hull = Mesh::from(Cuboid::from_size(Vec3::splat(30.0)));
         let (root, node, child) = {
@@ -2025,25 +2195,89 @@ mod tests {
         let drawn = w.get::<Mesh3d>(child).unwrap().0.clone();
         let mesh_gt = *w.get::<GlobalTransform>(child).expect("drawn mesh world pose");
         let crack_gt = *w.get::<GlobalTransform>(crack_ent).expect("crack world pose");
+        let asset = w.resource::<Assets<Mesh>>().get(&drawn).unwrap();
         let mut surface = Vec::new();
-        if let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) = w.resource::<Assets<Mesh>>().get(&drawn).unwrap().attribute(Mesh::ATTRIBUTE_POSITION) {
+        if let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) = asset.attribute(Mesh::ATTRIBUTE_POSITION) {
             for p in pos {
                 surface.push(mesh_gt.transform_point(Vec3::from_array(*p)));
             }
         }
-        let centre = mesh_gt.translation();
+        let idx = mesh_indices(asset);
+        assert!(idx.len() >= 3, "drawn mesh has triangles");
         let crack = w.resource::<Assets<Mesh>>().get(&mem.mesh).unwrap();
         let Some(bevy::mesh::VertexAttributeValues::Float32x3(cpos)) = crack.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("crack positions") };
         assert!(cpos.len() >= 16, "several crack ribbons, got {}", cpos.len());
+        let limit = 15.0 * 0.02;
+        let mut worst = 0.0f32;
         for p in cpos {
             let world = crack_gt.transform_point(Vec3::from_array(*p));
-            let dir = (world - centre).normalize_or(Vec3::Y);
-            let env = surface.iter().map(|q| (*q - centre).dot(dir)).fold(f32::NEG_INFINITY, f32::max);
-            assert!((world - centre).dot(dir) + 1e-2 >= env, "world crack vertex {world:?} is inside the drawn surface ({env})");
+            let mut nearest = f32::MAX;
+            let mut i = 0;
+            while i + 2 < idx.len() {
+                let a = surface[idx[i] as usize];
+                let b = surface[idx[i + 1] as usize];
+                let c = surface[idx[i + 2] as usize];
+                nearest = nearest.min(point_triangle_distance(world, a, b, c));
+                i += 3;
+            }
+            worst = worst.max(nearest);
+            assert!(nearest <= limit, "crack vertex {world:?} is {nearest} from the drawn surface (limit {limit})");
         }
+        assert!(worst <= limit, "worst crack-to-surface distance {worst}");
+        let cam = Vec3::new(4.0, 18.0, 48.0);
+        let facing = cpos
+            .iter()
+            .filter(|p| {
+                let world = crack_gt.transform_point(Vec3::from_array(**p));
+                (world - mesh_gt.translation()).dot(cam - mesh_gt.translation()) > 0.0
+            })
+            .count();
+        assert!(facing * 2 >= cpos.len(), "most crack vertices should sit on the camera-facing side, {facing} of {}", cpos.len());
         let mat = w.resource::<Assets<StandardMaterial>>().get(&mem.mat).unwrap();
         assert!(mat.unlit && mat.depth_bias >= 2.0 && mat.base_color.to_linear().alpha > 0.8);
         let _ = node;
+    }
+
+    fn point_triangle_distance(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f32 {
+        let ab = b - a;
+        let ac = c - a;
+        let ap = p - a;
+        let d1 = ab.dot(ap);
+        let d2 = ac.dot(ap);
+        if d1 <= 0.0 && d2 <= 0.0 {
+            return ap.length();
+        }
+        let bp = p - b;
+        let d3 = ab.dot(bp);
+        let d4 = ac.dot(bp);
+        if d3 >= 0.0 && d4 <= d3 {
+            return bp.length();
+        }
+        let vc = d1 * d4 - d3 * d2;
+        if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+            let v = d1 / (d1 - d3);
+            return (a + ab * v - p).length();
+        }
+        let cp = p - c;
+        let d5 = ab.dot(cp);
+        let d6 = ac.dot(cp);
+        if d6 >= 0.0 && d5 <= d6 {
+            return cp.length();
+        }
+        let vb = d5 * d2 - d1 * d6;
+        if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+            let w = d2 / (d2 - d6);
+            return (a + ac * w - p).length();
+        }
+        let va = d3 * d6 - d5 * d4;
+        if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+            let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+            return (b + (c - b) * w - p).length();
+        }
+        let denom = 1.0 / (va + vb + vc);
+        let v = vb * denom;
+        let w = vc * denom;
+        (a + ab * v + ac * w - p).length()
     }
 
     #[test]
@@ -2060,9 +2294,12 @@ mod tests {
             fracture_tint: 0.0,
         };
         let mut app = app(serde_json::json!({
-            "asteroids": {"fracture_glow": 1.4, "fracture_cool_seconds": 6.0, "mesh": {"enable": true, "variants": 1, "seed": 11, "subdiv": 2, "shards": true}}
+            "surfaces": {"default": {"roughness": 0.8}},
+            "asteroids": {"fracture_glow": 1.4, "fracture_cool_seconds": 6.0, "crack_glow": 0.7, "mesh": {"enable": true, "variants": 1, "seed": 11, "subdiv": 2, "shards": true}}
         }));
-        app.add_systems(Update, cool_fractures.after(style_classic));
+        app.add_plugins(bevy::transform::TransformPlugin);
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f32(0.2)));
+        app.add_systems(Update, (cool_fractures, damage_cracks).after(style_classic));
         let (rock, shard, glow) = {
             let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
             let rock = meshes.add(super::super::asteroid_mesh::build_rock(carve, 0));
@@ -2095,11 +2332,104 @@ mod tests {
         let glow_ent = w.get::<Children>(child).into_iter().flatten().copied().find(|&e| w.get::<FractureHot>(e).is_some()).expect("the break spawns a glow sheet");
         assert_ne!(w.get::<Visibility>(glow_ent).copied(), Some(Visibility::Hidden), "hide_retail_cut must not hide the fracture glow");
         assert!(w.get::<RockLook>(glow_ent).is_some());
-        assert_eq!(w.get::<Mesh3d>(glow_ent).map(|m| m.0.clone()), Some(glow));
+        assert_eq!(w.get::<Mesh3d>(glow_ent).map(|m| m.0.clone()), Some(glow.clone()));
         let hot = w.get::<FractureHot>(glow_ent).unwrap();
         let drawn = w.resource::<Assets<StandardMaterial>>().get(&hot.mat).unwrap().base_color.to_linear();
         assert!(drawn.red > 1.0, "fracture_glow 1.4 lifts the unlit base colour, got {drawn:?}");
+        assert!(drawn.red > drawn.green + 0.3 && drawn.alpha > 0.5, "the glow stays orange, not the rock colour: {drawn:?}");
+        let glow_mat = w.resource::<Assets<StandardMaterial>>().get(&hot.mat).unwrap();
+        assert!(glow_mat.unlit, "the fracture sheet stays unlit so the glow colour is what is drawn");
+        let rock_mat = w.get::<MeshMaterial3d<super::super::surfaces::SurfaceMaterial>>(child);
+        assert!(rock_mat.is_some(), "the remaster path draws the shard with the surfaces material");
+        // The sheet has to sit on the drawn cut, in world space, after the fit transform.
+        let shard_gt = *w.get::<GlobalTransform>(child).expect("shard world pose");
+        let glow_gt = *w.get::<GlobalTransform>(glow_ent).expect("glow world pose");
+        let shard_mesh = w.get::<Mesh3d>(child).unwrap().0.clone();
+        let shard_asset = w.resource::<Assets<Mesh>>().get(&shard_mesh).unwrap();
+        let glow_asset = w.resource::<Assets<Mesh>>().get(&glow).unwrap();
+        let mut shard_pts = Vec::new();
+        if let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) = shard_asset.attribute(Mesh::ATTRIBUTE_POSITION) {
+            shard_pts.extend(pos.iter().map(|p| shard_gt.transform_point(Vec3::from_array(*p))));
+        }
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(gpos)) = glow_asset.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("glow positions") };
+        assert!(gpos.len() >= 3, "the fracture sheet has triangles");
+        let extent = shard_pts.iter().map(|p| p.distance(shard_gt.translation())).fold(0.2, f32::max);
+        for p in gpos {
+            let world = glow_gt.transform_point(Vec3::from_array(*p));
+            let nearest = shard_pts.iter().map(|q| q.distance(world)).fold(f32::MAX, f32::min);
+            assert!(nearest <= extent * 0.08, "glow vertex {world:?} is {nearest} from the shard (extent {extent})");
+        }
         let _ = root;
+    }
+
+    #[test]
+    fn a_physics_root_break_bakes_the_glow_onto_the_shard() {
+        let carve = super::super::asteroid_mesh::RockCarve {
+            seed: 11,
+            lumpiness: 0.2,
+            craters: 1,
+            crater_depth: 0.1,
+            subdiv: 2,
+            crease: 55.0,
+            fracture_roughness: 0.0,
+            fracture_scale: 1.0,
+            fracture_tint: 0.0,
+        };
+        let mut app = app(serde_json::json!({
+            "asteroids": {"fracture_glow": 1.4, "mesh": {"enable": true, "variants": 1, "seed": 11, "subdiv": 2, "shards": true}}
+        }));
+        app.add_plugins(bevy::transform::TransformPlugin);
+        let (rock, shard, glow) = {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            let rock = meshes.add(super::super::asteroid_mesh::build_rock(carve, 0));
+            let (piece, caps, glow_mesh) = super::super::asteroid_mesh::build_shard(carve, 0, 0);
+            assert!(caps > 0);
+            (rock, meshes.add(piece), meshes.add(glow_mesh))
+        };
+        let mat_handle = {
+            let image = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+            app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { base_color_texture: Some(image), unlit: true, ..default() })
+        };
+        app.insert_resource(RockLibrary {
+            handles: vec![rock],
+            shards: vec![vec![shard.clone()]],
+            glows: vec![vec![glow.clone()]],
+            chunk: shard.clone(),
+            puff: shard.clone(),
+            puff_mat: mat_handle,
+        });
+        let mat = textured(app.world_mut(), false, AlphaMode::Opaque);
+        let hull = Mesh::from(Cuboid::from_size(Vec3::splat(8.0)));
+        let root = {
+            let w = app.world_mut();
+            let mesh = w.resource_mut::<Assets<Mesh>>().add(hull);
+            w.spawn((
+                crate::combat::Asteroid::new_for_test(),
+                crate::combat::BreakShard { slot: 0, at: Vec3::ZERO, extent: 8.0, parent: Entity::PLACEHOLDER },
+                Mesh3d(mesh),
+                MeshMaterial3d(mat),
+                GltfMaterialName("rock.tga".into()),
+                Transform::default(),
+            ))
+            .id()
+        };
+        app.update();
+        app.update();
+        let w = app.world();
+        let glow_ent = w.get::<Children>(root).into_iter().flatten().copied().find(|&e| w.get::<FractureHot>(e).is_some()).expect("physics-root break spawns a glow sheet");
+        assert_ne!(w.get::<Visibility>(glow_ent).copied(), Some(Visibility::Hidden));
+        let baked = w.get::<Mesh3d>(glow_ent).unwrap().0.clone();
+        assert_ne!(baked, glow, "a mesh on the collider is baked, so the glow sheet is baked too");
+        let shard_drawn = w.get::<Mesh3d>(root).unwrap().0.clone();
+        assert_ne!(shard_drawn, shard);
+        let (smin, smax) = super::super::asteroid_mesh::bounds(w.resource::<Assets<Mesh>>().get(&shard_drawn).unwrap()).unwrap();
+        let (gmin, gmax) = super::super::asteroid_mesh::bounds(w.resource::<Assets<Mesh>>().get(&baked).unwrap()).unwrap();
+        let shard_span = (smax - smin).max_element();
+        let glow_span = (gmax - gmin).max_element();
+        assert!(glow_span > shard_span * 0.4, "baked glow span {glow_span} should follow the shard span {shard_span}");
+        let hot = w.get::<FractureHot>(glow_ent).unwrap();
+        let drawn = w.resource::<Assets<StandardMaterial>>().get(&hot.mat).unwrap().base_color.to_linear();
+        assert!(drawn.red > 1.0 && drawn.alpha > 0.5, "baked glow stays orange, got {drawn:?}");
     }
 
     #[test]
