@@ -431,10 +431,10 @@ fn cosmetic_debris(
             let debris = Debris { velocity: dir * shard.extent * (0.55 + frac) * speed, spin, life, age: 0.0, start: scale, puff: false };
             match &rock {
                 Some(Copied::Surface(mat)) => {
-                    commands.spawn((Mesh3d(library.chunk.clone()), MeshMaterial3d(mat.clone()), tf, debris));
+                    commands.spawn((Mesh3d(library.chunk.clone()), MeshMaterial3d(mat.clone()), tf, debris, crate::combat::Transient));
                 }
                 Some(Copied::Plain(mat)) => {
-                    commands.spawn((Mesh3d(library.chunk.clone()), MeshMaterial3d(mat.clone()), tf, debris));
+                    commands.spawn((Mesh3d(library.chunk.clone()), MeshMaterial3d(mat.clone()), tf, debris, crate::combat::Transient));
                 }
                 None => {}
             }
@@ -446,6 +446,7 @@ fn cosmetic_debris(
             MeshMaterial3d(library.puff_mat.clone()),
             Transform::from_translation(shard.at + Vec3::Y * shard.extent * 0.35).with_scale(Vec3::splat(puff_scale)),
             Debris { velocity: Vec3::Y * shard.extent * 0.12 * speed, spin: Vec3::ZERO, life, age: 0.0, start: puff_scale, puff: true },
+            crate::combat::Transient,
             bevy::light::NotShadowCaster,
         ));
     }
@@ -571,6 +572,7 @@ struct Glow {
 }
 
 /// Fresh cap overlay. Vertex colour is hottest on the rim. The material cools in `cool_fractures`.
+/// `RockLook` keeps `style_classic` from treating this unlit sheet as a retail cut and hiding it.
 #[derive(Component)]
 struct FractureHot {
     strength: f32,
@@ -578,6 +580,11 @@ struct FractureHot {
     life: f32,
     age: f32,
     mat: Handle<StandardMaterial>,
+}
+
+/// Unlit materials draw only `base_color`. Strength therefore scales the rgb, not `emissive`.
+fn unlit_glow(color: Vec3, strength: f32, alpha: f32) -> Color {
+    Color::linear_rgba(color.x * strength, color.y * strength, color.z * strength, alpha)
 }
 
 /// Parent `bundle` only if `parent` is still alive when the command runs. A rock that broke this frame
@@ -608,7 +615,7 @@ fn spawn_fracture_glow(
     let slot = s.slot as usize;
     let Some(gmesh) = library.glows.get(index).and_then(|row| row.get(slot % row.len().max(1))).cloned() else { return };
     let mat = mats.add(StandardMaterial {
-        base_color: Color::linear_rgba(glow.color.x, glow.color.y, glow.color.z, 1.0),
+        base_color: unlit_glow(glow.color, glow.strength, 1.0),
         emissive: LinearRgba::rgb(glow.color.x * glow.strength, glow.color.y * glow.strength, glow.color.z * glow.strength),
         unlit: true,
         alpha_mode: AlphaMode::Blend,
@@ -624,6 +631,7 @@ fn spawn_fracture_glow(
             Mesh3d(gmesh),
             MeshMaterial3d(mat.clone()),
             FractureHot { strength: glow.strength, color: glow.color, life: glow.seconds, age: 0.0, mat },
+            RockLook,
             Transform::IDENTITY,
             bevy::light::NotShadowCaster,
         ),
@@ -637,7 +645,7 @@ fn cool_fractures(mut commands: Commands, time: Res<Time>, mut hot: Query<(Entit
         let u = (1.0 - h.age / h.life.max(0.05)).clamp(0.0, 1.0);
         if let Some(mut m) = mats.get_mut(&h.mat) {
             m.emissive = LinearRgba::rgb(h.color.x * h.strength * u, h.color.y * h.strength * u, h.color.z * h.strength * u);
-            m.base_color = Color::linear_rgba(h.color.x, h.color.y, h.color.z, u);
+            m.base_color = unlit_glow(h.color, h.strength * u, u);
         }
         if h.age >= h.life {
             commands.entity(e).try_despawn();
@@ -659,7 +667,40 @@ struct CrackMem {
     mat: Handle<StandardMaterial>,
 }
 
+fn crack_material(rock: &Asteroids, strength: f32) -> StandardMaterial {
+    StandardMaterial {
+        base_color: unlit_glow(rock.crack_color, rock.crack_glow, strength),
+        emissive: LinearRgba::rgb(rock.crack_color.x * rock.crack_glow, rock.crack_color.y * rock.crack_glow, rock.crack_color.z * rock.crack_glow),
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    }
+}
+
+fn spawn_crack_mesh(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    mats: &mut Assets<StandardMaterial>,
+    rock: &Asteroids,
+    entity: Entity,
+    radius: f32,
+    strength: f32,
+) -> (Handle<Mesh>, Handle<StandardMaterial>) {
+    let mesh = meshes.add(crack_mesh(radius, strength, entity.to_bits() as u32));
+    let mat = mats.add(crack_material(rock, strength));
+    attach(commands, entity, (Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), RockLook, Transform::IDENTITY, bevy::light::NotShadowCaster));
+    (mesh, mat)
+}
+
+fn paint_crack(mat: &mut StandardMaterial, rock: &Asteroids, strength: f32) {
+    mat.emissive = LinearRgba::rgb(rock.crack_color.x * rock.crack_glow, rock.crack_color.y * rock.crack_glow, rock.crack_color.z * rock.crack_glow);
+    mat.base_color = unlit_glow(rock.crack_color, rock.crack_glow, strength);
+}
+
 /// Emissive cracks in the rock's local frame. Reads hit points and does not write them.
+/// A rock first seen intact keeps `CrackMem` so later damage can still spawn the mesh.
 fn damage_cracks(
     mut commands: Commands,
     look: Res<Look>,
@@ -672,32 +713,32 @@ fn damage_cracks(
         let max_hp = mem.as_ref().map(|m| m.max_hp).unwrap_or(body.hp).max(body.hp).max(1e-3);
         let damage = (1.0 - body.hp / max_hp).clamp(0.0, 1.0);
         let strength = crack_strength(damage, rock.crack_onset);
-        let rebuild = mem.as_ref().is_none_or(|m| (m.shown - strength).abs() > 0.08);
+        let spawned = mem.as_ref().is_some_and(|m| m.mesh != Handle::default());
         if let Some(mut mem) = mem {
             mem.max_hp = max_hp;
+            if !spawned {
+                if strength > 0.0 {
+                    let (mesh, mat) = spawn_crack_mesh(&mut commands, &mut meshes, &mut mats, rock, e, body.radius, strength);
+                    mem.shown = strength;
+                    mem.mesh = mesh;
+                    mem.mat = mat;
+                }
+                continue;
+            }
+            let rebuild = (mem.shown - strength).abs() > 0.08;
             if rebuild {
                 mem.shown = strength;
                 if let Some(mut mesh) = meshes.get_mut(&mem.mesh) {
                     *mesh = crack_mesh(body.radius, strength, e.to_bits() as u32);
                 }
             }
-            if let Some(mut mat) = mats.get_mut(&mem.mat) {
-                let u = strength * rock.crack_glow;
-                mat.emissive = LinearRgba::rgb(rock.crack_color.x * u, rock.crack_color.y * u, rock.crack_color.z * u);
-                mat.base_color = Color::linear_rgba(rock.crack_color.x, rock.crack_color.y, rock.crack_color.z, strength);
+            if mem.mat != Handle::default()
+                && let Some(mut mat) = mats.get_mut(&mem.mat)
+            {
+                paint_crack(&mut mat, rock, strength);
             }
         } else if strength > 0.0 {
-            let mesh = meshes.add(crack_mesh(body.radius, strength, e.to_bits() as u32));
-            let mat = mats.add(StandardMaterial {
-                base_color: Color::linear_rgba(rock.crack_color.x, rock.crack_color.y, rock.crack_color.z, strength),
-                emissive: LinearRgba::rgb(rock.crack_color.x * rock.crack_glow, rock.crack_color.y * rock.crack_glow, rock.crack_color.z * rock.crack_glow),
-                unlit: true,
-                alpha_mode: AlphaMode::Blend,
-                cull_mode: None,
-                double_sided: true,
-                ..default()
-            });
-            attach(&mut commands, e, (Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::IDENTITY, bevy::light::NotShadowCaster));
+            let (mesh, mat) = spawn_crack_mesh(&mut commands, &mut meshes, &mut mats, rock, e, body.radius, strength);
             commands.entity(e).try_insert(CrackMem { max_hp, shown: strength, mesh, mat });
         } else {
             commands.entity(e).try_insert(CrackMem { max_hp, shown: 0.0, mesh: Handle::default(), mat: Handle::default() });
@@ -837,6 +878,7 @@ fn impact_marks(
                         alpha,
                         mat,
                     },
+                    crate::combat::Transient,
                     bevy::light::NotShadowCaster,
                 ));
             }
@@ -861,6 +903,7 @@ fn impact_marks(
                     MeshMaterial3d(mat.clone()),
                     Transform::from_translation(local).with_scale(Vec3::splat((body.radius * 0.22).max(0.35))),
                     Scorch { age: 0.0, life: rock.scorch_seconds, dark: rock.scorch_dark, mat },
+                    RockLook,
                     bevy::light::NotShadowCaster,
                 ),
             );
@@ -943,6 +986,7 @@ fn dust_trails(
             MeshMaterial3d(mat.clone()),
             Transform::from_translation(at).with_scale(Vec3::splat(size)),
             Billboard { drift: None, age: 0.0, life, start: size, scale: BillboardScale::Trail, alpha, roll, mat },
+            crate::combat::Transient,
             bevy::light::NotShadowCaster,
         ));
     };
@@ -1035,6 +1079,7 @@ fn mineral_glints(
                     MeshMaterial3d(mat.clone()),
                     Transform::from_translation(dir * body.radius * 1.01).with_scale(Vec3::splat(size)),
                     Glint { phase: i as f32 * 1.7, mat, color: Vec3::new(0.75, 0.82, 0.95), glow: rock.glint_glow, dir },
+                    RockLook,
                     bevy::light::NotShadowCaster,
                 ),
             );
@@ -1049,7 +1094,7 @@ fn mineral_glints(
         let tw = tw * tw * lit;
         if let Some(mut m) = mats.get_mut(&g.mat) {
             m.emissive = LinearRgba::rgb(g.color.x * g.glow * tw, g.color.y * g.glow * tw, g.color.z * g.glow * tw);
-            m.base_color = Color::linear_rgba(g.color.x, g.color.y, g.color.z, tw.min(0.65));
+            m.base_color = unlit_glow(g.color, g.glow * tw, tw.min(0.65));
         }
     }
 }
@@ -1213,7 +1258,10 @@ fn restyle<M: Material>(
 fn style_surfaces(
     mut commands: Commands,
     look: Res<Look>,
-    mut meshes: Query<(Entity, &MeshMaterial3d<SurfaceMaterial>, &Mesh3d, &mut Transform), (Added<MeshMaterial3d<SurfaceMaterial>>, Without<RockLook>, Without<Debris>)>,
+    mut meshes: Query<
+        (Entity, &MeshMaterial3d<SurfaceMaterial>, &Mesh3d, &mut Transform),
+        (Added<MeshMaterial3d<SurfaceMaterial>>, Without<RockLook>, Without<Debris>, Without<FractureHot>),
+    >,
     parents: Query<&ChildOf>,
     rocks: Query<&crate::combat::Asteroid>,
     shards: Query<&crate::combat::BreakShard>,
@@ -1254,7 +1302,7 @@ fn style_classic(
     look: Res<Look>,
     mut meshes: Query<
         (Entity, &MeshMaterial3d<StandardMaterial>, &Mesh3d, &mut Transform),
-        (Added<MeshMaterial3d<StandardMaterial>>, Without<MeshMaterial3d<SurfaceMaterial>>, Without<RockLook>, Without<Debris>),
+        (Added<MeshMaterial3d<StandardMaterial>>, Without<MeshMaterial3d<SurfaceMaterial>>, Without<RockLook>, Without<Debris>, Without<FractureHot>),
     >,
     parents: Query<&ChildOf>,
     rocks: Query<&crate::combat::Asteroid>,
@@ -1630,6 +1678,7 @@ mod tests {
         for e in ids {
             assert!(app.world().get::<crate::collision::Obstacle>(e).is_none());
             assert!(app.world().get::<crate::combat::Asteroid>(e).is_none());
+            assert!(app.world().get::<crate::combat::Transient>(e).is_some(), "a restart must despawn chips and puffs");
             let bit = app.world().get::<Debris>(e).unwrap();
             if !bit.puff {
                 let share = bit.start * 2.0 / 20.0;
@@ -1769,6 +1818,161 @@ mod tests {
         let tf = w.get::<Transform>(root).unwrap();
         assert_eq!((body.hp, body.velocity, body.tumble), (12.0, Vec3::X * 4.0, 0.3));
         assert_eq!(tf.translation, Vec3::new(3.0, 4.0, 5.0));
+    }
+
+    #[test]
+    fn damaging_an_intact_rock_spawns_cracks_with_their_own_material() {
+        let mut app = app(serde_json::json!({"asteroids": {"crack_glow": 0.7, "crack_onset": 0.2}}));
+        app.add_systems(Update, damage_cracks);
+        let fallback = Handle::<StandardMaterial>::default();
+        let before = app.world().resource::<Assets<StandardMaterial>>().get(&fallback).cloned();
+        let root = app.world_mut().spawn((crate::combat::Asteroid::new_for_test(), Transform::default())).id();
+        app.update();
+        {
+            let mem = app.world().get::<CrackMem>(root).expect("an intact rock still records its hit points");
+            assert_eq!(mem.shown, 0.0);
+            assert_eq!(mem.mesh, Handle::default());
+            assert!(app.world().get::<Children>(root).is_none(), "an intact rock has no crack mesh yet");
+        }
+        app.world_mut().get_mut::<crate::combat::Asteroid>(root).unwrap().hp = 10.0;
+        app.update();
+        let w = app.world();
+        let mem = w.get::<CrackMem>(root).expect("damage keeps the crack record");
+        assert_ne!(mem.mesh, Handle::<Mesh>::default(), "later damage spawns a crack mesh");
+        assert_ne!(mem.mat, fallback, "the crack keeps its own material, not the shared default");
+        assert!(mem.shown > 0.0);
+        let kids: Vec<_> = w.get::<Children>(root).map(|c| c.iter().collect()).unwrap_or_default();
+        assert!(kids.iter().any(|&c| w.get::<Mesh3d>(c).is_some_and(|m| m.0 == mem.mesh)), "the crack mesh is a child of the rock");
+        let crack = w.resource::<Assets<StandardMaterial>>().get(&mem.mat).expect("crack material");
+        assert!(crack.unlit);
+        let drawn = crack.base_color.to_linear();
+        assert!((drawn.red - 1.0 * 0.7).abs() < 1e-4, "crack_glow scales the unlit base colour, got {drawn:?}");
+        if let Some(shared) = w.resource::<Assets<StandardMaterial>>().get(&fallback) {
+            let now = shared.base_color.to_linear();
+            if let Some(was) = before.as_ref() {
+                assert_eq!(now, was.base_color.to_linear(), "the shared default material is left alone");
+            } else {
+                assert_eq!(now.to_vec3(), Vec3::ONE);
+            }
+        }
+        assert_eq!(w.get::<crate::combat::Asteroid>(root).unwrap().hp, 10.0, "cracks only read hit points");
+    }
+
+    #[test]
+    fn fracture_glow_stays_visible_after_two_frames() {
+        let carve = super::super::asteroid_mesh::RockCarve {
+            seed: 11,
+            lumpiness: 0.2,
+            craters: 1,
+            crater_depth: 0.1,
+            subdiv: 2,
+            crease: 55.0,
+            fracture_roughness: 0.0,
+            fracture_scale: 1.0,
+            fracture_tint: 0.0,
+        };
+        let mut app = app(serde_json::json!({
+            "asteroids": {"fracture_glow": 1.4, "fracture_cool_seconds": 6.0, "mesh": {"enable": true, "variants": 1, "seed": 11, "subdiv": 2, "shards": true}}
+        }));
+        app.add_systems(Update, cool_fractures.after(style_classic));
+        let (rock, shard, glow) = {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            let rock = meshes.add(super::super::asteroid_mesh::build_rock(carve, 0));
+            let (piece, caps, glow_mesh) = super::super::asteroid_mesh::build_shard(carve, 0, 0);
+            assert!(caps > 0);
+            (rock, meshes.add(piece), meshes.add(glow_mesh))
+        };
+        let mat_handle = {
+            let image = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+            app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { base_color_texture: Some(image), unlit: true, ..default() })
+        };
+        app.insert_resource(RockLibrary {
+            handles: vec![rock],
+            shards: vec![vec![shard.clone()]],
+            glows: vec![vec![glow.clone()]],
+            chunk: shard.clone(),
+            puff: shard,
+            puff_mat: mat_handle,
+        });
+        let mat = textured(app.world_mut(), false, AlphaMode::Opaque);
+        let (root, child) = {
+            let w = app.world_mut();
+            let (root, child) = mesh(w, &mat, "rock.tga", true);
+            w.entity_mut(root).insert(crate::combat::BreakShard { slot: 0, at: Vec3::ZERO, extent: 4.0, parent: root });
+            (root, child)
+        };
+        app.update();
+        app.update();
+        let w = app.world();
+        let glow_ent = w.get::<Children>(child).into_iter().flatten().copied().find(|&e| w.get::<FractureHot>(e).is_some()).expect("the break spawns a glow sheet");
+        assert_ne!(w.get::<Visibility>(glow_ent).copied(), Some(Visibility::Hidden), "hide_retail_cut must not hide the fracture glow");
+        assert!(w.get::<RockLook>(glow_ent).is_some());
+        assert_eq!(w.get::<Mesh3d>(glow_ent).map(|m| m.0.clone()), Some(glow));
+        let hot = w.get::<FractureHot>(glow_ent).unwrap();
+        let drawn = w.resource::<Assets<StandardMaterial>>().get(&hot.mat).unwrap().base_color.to_linear();
+        assert!(drawn.red > 1.0, "fracture_glow 1.4 lifts the unlit base colour, got {drawn:?}");
+        let _ = root;
+    }
+
+    #[test]
+    fn glow_strength_keys_change_the_unlit_base_colour() {
+        let drawn = |glow: f32| {
+            let mut app = app(serde_json::json!({"asteroids": {"crack_glow": glow, "crack_onset": 0.2}}));
+            app.add_systems(Update, damage_cracks);
+            let root = app.world_mut().spawn((crate::combat::Asteroid::new_for_test(), Transform::default())).id();
+            app.update();
+            app.world_mut().get_mut::<crate::combat::Asteroid>(root).unwrap().hp = 8.0;
+            app.update();
+            let mat = app.world().get::<CrackMem>(root).unwrap().mat.clone();
+            app.world().resource::<Assets<StandardMaterial>>().get(&mat).unwrap().base_color.to_linear().red
+        };
+        let dim = drawn(0.5);
+        let bright = drawn(2.0);
+        assert!((dim - 0.5).abs() < 1e-4 && (bright - 2.0).abs() < 1e-4, "crack_glow scales rgb: {dim} vs {bright}");
+        assert!(bright > dim);
+
+        let mut app = app(serde_json::json!({"asteroids": {"glint_chance": 1.0, "glint_glow": 2.0}}));
+        app.add_systems(Update, mineral_glints);
+        let mat = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { unlit: true, ..default() });
+        let rock = app.world_mut().spawn((crate::combat::Asteroid::new_for_test(), Transform::default())).id();
+        let glint = app
+            .world_mut()
+            .spawn((
+                MeshMaterial3d(mat.clone()),
+                Glint { phase: 1.2, mat: mat.clone(), color: Vec3::new(0.75, 0.82, 0.95), glow: 2.0, dir: Vec3::Y },
+                Transform::default(),
+                ChildOf(rock),
+            ))
+            .id();
+        app.world_mut().entity_mut(rock).insert(GlintChecked);
+        app.update();
+        let lit = app.world().resource::<Assets<StandardMaterial>>().get(&mat).unwrap().base_color.to_linear();
+        assert!(lit.red > 0.75, "glint_glow scales the unlit base colour, got {lit:?} on {glint:?}");
+
+        assert!((unlit_glow(Vec3::new(1.0, 0.42, 0.12), 1.4, 1.0).to_linear().red - 1.4).abs() < 1e-4);
+        assert!((unlit_glow(Vec3::new(1.0, 0.42, 0.12), 0.5, 1.0).to_linear().green - 0.21).abs() < 1e-4);
+    }
+
+    #[test]
+    fn trail_motes_are_transient() {
+        let mut app = app(serde_json::json!({"asteroids": {"trail_alpha": 0.14, "trail_seconds": 0.55}}));
+        app.add_plugins(bevy::transform::TransformPlugin)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::ZERO))
+            .add_systems(Update, dust_trails);
+        app.world_mut().spawn((
+            crate::combat::Asteroid::new_for_test(),
+            crate::combat::BreakShard { slot: 0, at: Vec3::ZERO, extent: 8.0, parent: Entity::PLACEHOLDER },
+            Transform::from_xyz(1.0, 2.0, 3.0),
+            GlobalTransform::from_xyz(1.0, 2.0, 3.0),
+        ));
+        app.update();
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f32(0.3)));
+        app.update();
+        let motes: Vec<_> = app.world_mut().query::<(Entity, &Billboard)>().iter(app.world()).map(|(e, _)| e).collect();
+        assert!(!motes.is_empty(), "a moving fragment leaves a trail mote");
+        for e in motes {
+            assert!(app.world().get::<crate::combat::Transient>(e).is_some(), "a restart must despawn trail motes");
+        }
     }
 
     #[test]
