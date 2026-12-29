@@ -427,21 +427,6 @@ impl ModList {
             None => self.bake = SkyBake::Failed("The baker finished but no HD skies mod is installed.".into()),
         }
     }
-    /// Whether the mod `id` is installed and switched on.
-    pub fn enabled(&self, id: &str) -> bool {
-        self.mods.iter().any(|m| m.id == id && m.enabled)
-    }
-    /// Sets mod `id` and saves `mods.json` when that changes it. A mod that is not installed is left for the next launch.
-    pub fn set_enabled(&mut self, id: &str, on: bool) {
-        let Some(m) = self.mods.iter_mut().find(|m| m.id == id) else { return };
-        if m.enabled == on {
-            return;
-        }
-        m.enabled = on;
-        if let Some(dir) = crate::campaign::user_dir() {
-            crate::modding::save_enabled_in(&dir, &self.mods);
-        }
-    }
     /// The name the Graphics page shows for the look that loads: Classic, or the last enabled mod that ships a render profile.
     pub fn look_name(&self) -> String {
         active_look(&self.mods).map(|m| m.name.clone()).unwrap_or_else(|| "Classic".into())
