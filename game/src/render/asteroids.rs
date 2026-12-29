@@ -569,13 +569,22 @@ fn spawn_fracture_glow(
     library: &RockLibrary,
     glow: Glow,
     mats: &mut Assets<StandardMaterial>,
+    meshes: &mut Assets<Mesh>,
+    bake: Option<(Vec3, Vec3)>,
 ) {
     if !applied || glow.strength <= 0.0 {
         return;
     }
     let Some(s) = broken else { return };
     let slot = s.slot as usize;
-    let Some(gmesh) = library.glows.get(index).and_then(|row| row.get(slot % row.len().max(1))).cloned() else { return };
+    let Some(src) = library.glows.get(index).and_then(|row| row.get(slot % row.len().max(1))).cloned() else { return };
+    // A mesh on the asteroid entity is baked into the retail bounds. The glow sheet has to use that same map or it sits inside the rock.
+    let gmesh = if let Some((min, max)) = bake {
+        let Some(sheet) = meshes.get(&src).cloned() else { return };
+        meshes.add(super::asteroid_mesh::bake_into(&sheet, min, max))
+    } else {
+        src
+    };
     let mat = mats.add(StandardMaterial {
         base_color: unlit_glow(glow.color, glow.strength, 1.0),
         emissive: LinearRgba::rgb(glow.color.x * glow.strength, glow.color.y * glow.strength, glow.color.z * glow.strength),
@@ -737,10 +746,11 @@ fn finish_style(
     library: Option<&RockLibrary>,
     glow_mats: &mut Assets<StandardMaterial>,
 ) {
-    if let (Some(spec), Some(library)) = (rock.mesh.as_ref().filter(|m| m.enable), library)
-        && let Some((applied, index)) = replace_mesh(commands, e, mesh, tf, visit.physics_root, visit.root, visit.id, spec, mesh_assets, library, shards)
-    {
-        spawn_fracture_glow(commands, e, applied, shards.get(visit.root).ok(), index, library, glow, glow_mats);
+    if let (Some(spec), Some(library)) = (rock.mesh.as_ref().filter(|m| m.enable), library) {
+        let bake = visit.physics_root.then(|| mesh_assets.get(&mesh.0).and_then(super::asteroid_mesh::bounds)).flatten();
+        if let Some((applied, index)) = replace_mesh(commands, e, mesh, tf, visit.physics_root, visit.root, visit.id, spec, mesh_assets, library, shards) {
+            spawn_fracture_glow(commands, e, applied, shards.get(visit.root).ok(), index, library, glow, glow_mats, mesh_assets, bake);
+        }
     }
     scale_child(tf, rock.vary, visit.seed, visit.physics_root);
 }
@@ -781,6 +791,7 @@ fn style_surfaces(
     parents: Query<&ChildOf>,
     rocks: Query<&crate::combat::Asteroid>,
     shards: Query<&crate::combat::BreakShard>,
+    hot: Query<(), With<FractureHot>>,
     mut materials: ResMut<Assets<SurfaceMaterial>>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
     library: Option<Res<RockLibrary>>,
@@ -789,6 +800,9 @@ fn style_surfaces(
     let Some(rock) = look.asteroids.clone().filter(|a| a.active()) else { return };
     let glow = glow_of(&rock);
     for (e, mat, mesh, mut tf) in &mut meshes {
+        if hot.contains(e) {
+            continue;
+        }
         restyle(
             &mut commands,
             &rock,
@@ -823,6 +837,7 @@ fn style_classic(
     parents: Query<&ChildOf>,
     rocks: Query<&crate::combat::Asteroid>,
     shards: Query<&crate::combat::BreakShard>,
+    hot: Query<(), With<FractureHot>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
     library: Option<Res<RockLibrary>>,
@@ -830,6 +845,10 @@ fn style_classic(
     let Some(rock) = look.asteroids.clone().filter(|a| a.active()) else { return };
     let glow = glow_of(&rock);
     for (e, mat, mesh, mut tf) in &mut meshes {
+        // The fracture sheet is unlit, so a restyle would hide it as a retail cut. Keep it even if the query filter misses.
+        if hot.contains(e) {
+            continue;
+        }
         // The glow material is this same store, so the steps run one after another instead of through `restyle`.
         let Some(current) = materials.get(&mat.0).cloned() else { continue };
         let Some(visit) = open_style(&mut commands, &rock, e, paintable(&current), &parents, &rocks, &shards) else { continue };
@@ -1323,8 +1342,11 @@ mod tests {
             fracture_tint: 0.0,
         };
         let mut app = app(serde_json::json!({
+            "surfaces": {"default": {"roughness": 0.8}},
             "asteroids": {"fracture_glow": 1.4, "fracture_cool_seconds": 6.0, "mesh": {"enable": true, "variants": 1, "seed": 11, "subdiv": 2, "shards": true}}
         }));
+        app.add_plugins(bevy::transform::TransformPlugin);
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f32(0.2)));
         app.add_systems(Update, cool_fractures.after(style_classic));
         let (rock, shard, glow) = {
             let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
@@ -1358,11 +1380,102 @@ mod tests {
         let glow_ent = w.get::<Children>(child).into_iter().flatten().copied().find(|&e| w.get::<FractureHot>(e).is_some()).expect("the break spawns a glow sheet");
         assert_ne!(w.get::<Visibility>(glow_ent).copied(), Some(Visibility::Hidden), "hide_retail_cut must not hide the fracture glow");
         assert!(w.get::<RockLook>(glow_ent).is_some());
-        assert_eq!(w.get::<Mesh3d>(glow_ent).map(|m| m.0.clone()), Some(glow));
+        assert_eq!(w.get::<Mesh3d>(glow_ent).map(|m| m.0.clone()), Some(glow.clone()));
         let hot = w.get::<FractureHot>(glow_ent).unwrap();
         let drawn = w.resource::<Assets<StandardMaterial>>().get(&hot.mat).unwrap().base_color.to_linear();
         assert!(drawn.red > 1.0, "fracture_glow 1.4 lifts the unlit base colour, got {drawn:?}");
+        assert!(drawn.red > drawn.green + 0.3 && drawn.alpha > 0.5, "the glow stays orange, not the rock colour: {drawn:?}");
+        let glow_mat = w.resource::<Assets<StandardMaterial>>().get(&hot.mat).unwrap();
+        assert!(glow_mat.unlit, "the fracture sheet stays unlit so the glow colour is what is drawn");
+        assert!(w.get::<MeshMaterial3d<super::super::surfaces::SurfaceMaterial>>(child).is_some(), "the remaster path draws the shard with the surfaces material");
+        let shard_gt = *w.get::<GlobalTransform>(child).expect("shard world pose");
+        let glow_gt = *w.get::<GlobalTransform>(glow_ent).expect("glow world pose");
+        let shard_mesh = w.get::<Mesh3d>(child).unwrap().0.clone();
+        let shard_asset = w.resource::<Assets<Mesh>>().get(&shard_mesh).unwrap();
+        let glow_asset = w.resource::<Assets<Mesh>>().get(&glow).unwrap();
+        let mut shard_pts = Vec::new();
+        if let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) = shard_asset.attribute(Mesh::ATTRIBUTE_POSITION) {
+            shard_pts.extend(pos.iter().map(|p| shard_gt.transform_point(Vec3::from_array(*p))));
+        }
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(gpos)) = glow_asset.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("glow positions") };
+        assert!(gpos.len() >= 3, "the fracture sheet has triangles");
+        let extent = shard_pts.iter().map(|p| p.distance(shard_gt.translation())).fold(0.2, f32::max);
+        for p in gpos {
+            let world = glow_gt.transform_point(Vec3::from_array(*p));
+            let nearest = shard_pts.iter().map(|q| q.distance(world)).fold(f32::MAX, f32::min);
+            assert!(nearest <= extent * 0.08, "glow vertex {world:?} is {nearest} from the shard (extent {extent})");
+        }
         let _ = root;
+    }
+
+    #[test]
+    fn a_physics_root_break_bakes_the_glow_onto_the_shard() {
+        let carve = super::super::asteroid_mesh::RockCarve {
+            seed: 11,
+            lumpiness: 0.2,
+            craters: 1,
+            crater_depth: 0.1,
+            subdiv: 2,
+            crease: 55.0,
+            fracture_roughness: 0.0,
+            fracture_scale: 1.0,
+            fracture_tint: 0.0,
+        };
+        let mut app = app(serde_json::json!({
+            "asteroids": {"fracture_glow": 1.4, "mesh": {"enable": true, "variants": 1, "seed": 11, "subdiv": 2, "shards": true}}
+        }));
+        app.add_plugins(bevy::transform::TransformPlugin);
+        let (rock, shard, glow) = {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            let rock = meshes.add(super::super::asteroid_mesh::build_rock(carve, 0));
+            let (piece, caps, glow_mesh) = super::super::asteroid_mesh::build_shard(carve, 0, 0);
+            assert!(caps > 0);
+            (rock, meshes.add(piece), meshes.add(glow_mesh))
+        };
+        let mat_handle = {
+            let image = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+            app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { base_color_texture: Some(image), unlit: true, ..default() })
+        };
+        app.insert_resource(RockLibrary {
+            handles: vec![rock],
+            shards: vec![vec![shard.clone()]],
+            glows: vec![vec![glow.clone()]],
+            chunk: shard.clone(),
+            puff: shard.clone(),
+            puff_mat: mat_handle,
+        });
+        let mat = textured(app.world_mut(), false, AlphaMode::Opaque);
+        let hull = Mesh::from(Cuboid::from_size(Vec3::splat(8.0)));
+        let root = {
+            let w = app.world_mut();
+            let mesh = w.resource_mut::<Assets<Mesh>>().add(hull);
+            w.spawn((
+                crate::combat::Asteroid::new_for_test(),
+                crate::combat::BreakShard { slot: 0, at: Vec3::ZERO, extent: 8.0, parent: Entity::PLACEHOLDER },
+                Mesh3d(mesh),
+                MeshMaterial3d(mat),
+                GltfMaterialName("rock.tga".into()),
+                Transform::default(),
+            ))
+            .id()
+        };
+        app.update();
+        app.update();
+        let w = app.world();
+        let glow_ent = w.get::<Children>(root).into_iter().flatten().copied().find(|&e| w.get::<FractureHot>(e).is_some()).expect("physics-root break spawns a glow sheet");
+        assert_ne!(w.get::<Visibility>(glow_ent).copied(), Some(Visibility::Hidden));
+        let baked = w.get::<Mesh3d>(glow_ent).unwrap().0.clone();
+        assert_ne!(baked, glow, "a mesh on the collider is baked, so the glow sheet is baked too");
+        let shard_drawn = w.get::<Mesh3d>(root).unwrap().0.clone();
+        assert_ne!(shard_drawn, shard);
+        let (smin, smax) = super::super::asteroid_mesh::bounds(w.resource::<Assets<Mesh>>().get(&shard_drawn).unwrap()).unwrap();
+        let (gmin, gmax) = super::super::asteroid_mesh::bounds(w.resource::<Assets<Mesh>>().get(&baked).unwrap()).unwrap();
+        let shard_span = (smax - smin).max_element();
+        let glow_span = (gmax - gmin).max_element();
+        assert!(glow_span > shard_span * 0.4, "baked glow span {glow_span} should follow the shard span {shard_span}");
+        let hot = w.get::<FractureHot>(glow_ent).unwrap();
+        let drawn = w.resource::<Assets<StandardMaterial>>().get(&hot.mat).unwrap().base_color.to_linear();
+        assert!(drawn.red > 1.0 && drawn.alpha > 0.5, "baked glow stays orange, got {drawn:?}");
     }
 
     #[test]
