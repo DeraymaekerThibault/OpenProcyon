@@ -12,6 +12,8 @@ pub struct SaveUi {
     pub scroll: usize,
     pub name: String,
     pub status: Option<&'static str>, // string id (or plain text) shown above the list
+    /// Not retail: the list is sorted oldest first (the Saved heading flips it); newest first otherwise.
+    pub oldest_first: bool,
 }
 impl SaveUi {
     pub(super) fn open(&mut self) {
@@ -53,7 +55,7 @@ pub(super) fn save_actions(
     (mut ui, ig, mut points, mut sk): (ResMut<SaveUi>, InGame, ResMut<CampaignPoints>, ResMut<Skirmish>),
     (mut paused, mut overlay): (ResMut<PausedByMenu>, ResMut<NextState<Overlay>>),
     mut cfg: ResMut<crate::Config>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::campaign::CampaignRun>>,
     old: Query<Entity, Or<(With<crate::Scenario>, With<crate::Transient>)>>,
     roots: Query<Entity, With<MenuRoot>>,
     mut vtime: ResMut<Time<Virtual>>,
@@ -85,9 +87,9 @@ pub(super) fn save_actions(
         match a {
             Action::QuickSave => {
                 if let Some(m) = &mission {
-                    match crate::campaign::write_save(&points.snapshot(QUICK, &m.id)) {
+                    match crate::campaign::write_save(&points.snapshot(QUICK, &m.mission)) {
                         Ok(()) => {
-                            info!("quick saved {}", m.id);
+                            info!("quick saved {}", m.mission);
                             // The main menu's Continue reads this list: it must know the new save.
                             ui.list = crate::campaign::list_saves();
                             ui.selected = None;
@@ -116,11 +118,21 @@ pub(super) fn save_actions(
                 next.set(Screen::Load);
             }
             Action::Ingame(None) => close_overlay(&mut commands, &roots, &mut paused, &mut overlay, &mut vtime),
+            Action::NextMission => {
+                close_overlay(&mut commands, &roots, &mut paused, &mut overlay, &mut vtime);
+                commands.insert_resource(crate::scenario::NextMission(true));
+            }
             Action::Ingame(Some(p)) => {
                 if p != Page::Menu {
                     ui.open();
                 }
                 overlay.set(Overlay::Open(p));
+            }
+            Action::SortSaves => {
+                ui.oldest_first = !ui.oldest_first;
+                let oldest = ui.oldest_first;
+                ui.list.sort_by(|a, b| if oldest { a.0.saved.cmp(&b.0.saved) } else { b.0.saved.cmp(&a.0.saved) });
+                (ui.selected, ui.scroll) = (None, 0);
             }
             Action::PickSave(n) => {
                 ui.selected = Some(n);
@@ -132,7 +144,7 @@ pub(super) fn save_actions(
             Action::DoLoad => {
                 let Some(save) = ui.selected.and_then(|n| ui.list.get(n)).map(|s| s.0.clone()) else { continue };
                 points.restore(&save);
-                (sk.map, cfg.map, cfg.ended) = (None, Some(save.mission), None);
+                (sk.map, cfg.map, cfg.ended, cfg.mission_ship) = (None, Some(save.mission), None, None);
                 if *state.get() == Screen::Battle {
                     for e in &old {
                         commands.entity(e).despawn();
@@ -146,8 +158,8 @@ pub(super) fn save_actions(
                     ui.status = Some("Only campaign missions can be saved.");
                     continue;
                 };
-                let name = if ui.name.trim().is_empty() { format!("Mission {}", m.id.trim_start_matches("mission")) } else { ui.name.trim().to_string() };
-                match crate::campaign::write_save(&points.snapshot(&name, &m.id)) {
+                let name = if ui.name.trim().is_empty() { format!("Mission {}", m.mission.trim_start_matches("mission")) } else { ui.name.trim().to_string() };
+                match crate::campaign::write_save(&points.snapshot(&name, &m.mission)) {
                     Ok(()) => {
                         ui.list = crate::campaign::list_saves();
                         ui.selected = ui.list.iter().position(|s| !s.1 && s.0.name == name);

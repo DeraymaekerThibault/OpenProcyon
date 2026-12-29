@@ -3,6 +3,7 @@
 //! Views (`classic/menu.rs` retail screens) draw the current screen in `BuildMenu` from `MenuModel`
 //! and tag their buttons with an `Action`; `buttons` / `save_actions` here run them. Maps: assets/maps/<id> (tools/export_maps.py).
 
+pub mod journal;
 mod lobby_scenario;
 mod missions;
 mod mods;
@@ -116,6 +117,8 @@ pub enum Action {
     OpenLoad,
     Ingame(Option<Page>),
     PickSave(usize),
+    /// Not retail: flip the Load Campaign list between newest and oldest save first.
+    SortSaves,
     DoLoad,
     DoSave,
     Remove,
@@ -127,10 +130,14 @@ pub enum Action {
     DoProfile,
     CloseProfile,
     QuitToMenu,
+    /// The Game Summary's next arrow after a won campaign mission: the campaign's next mission starts (`scenario::NextMission`).
+    NextMission,
     QuickSave,
     QuickLoad,
     /// Not retail: load the player's newest save (the main menu's Continue).
     Continue,
+    /// Not retail: the main menu's update line (#894) opens the newer release's page (`update::open_page`).
+    OpenUpdate,
     Rebind(usize),
     RestoreKeys,
     /// Step one Sound / Display option (`Settings`).
@@ -140,6 +147,8 @@ pub enum Action {
     SortMods(ModCol),
     /// Pick mod `n` for the Mods screen's right-hand panel.
     PickMod(usize),
+    /// Not retail: move switched-on mod `n` one place later (`true`) or earlier in the load order.
+    MoveMod(usize, bool),
     /// Not retail: fold a category's mods away on the Mods page, or show them again.
     ToggleModGroup(String),
     /// Bake the HD skies from the imported ones (`SkyBake`), or stop the bake running.
@@ -198,6 +207,8 @@ pub enum Page {
     Display,
     /// Game Summary (`Multiplayer Stats Screen.tst`): opened by the in-game menu's Summary button and when a skirmish is decided.
     Summary,
+    /// The mission's journal (`Journal Screen.tst`, `journal.rs`): the layout draws it, not the menu view.
+    Journal,
 }
 /// The in-game menu is an overlay on the running battle (not a `Screen`), so the battle stays loaded; it pauses the simulation.
 /// A sub-state of `Screen::Battle`: it exists only there and starts closed. A change set this frame takes effect next frame.
@@ -264,6 +275,8 @@ pub struct ButtonContext<'a> {
     pub net_lobby: bool,
     /// That lobby's rules as this machine sees it, once the host sent the lobby (`NetSeats`).
     pub seats: Option<&'a NetSeats>,
+    /// A won campaign run has a next mission (`scenario::next_mission`): the Game Summary's next arrow starts it.
+    pub next_mission: bool,
 }
 
 /// The action table of the retail buttons and when they are enabled. `None`: not a button of this table (a backdrop, a list, a label,
@@ -300,7 +313,11 @@ pub fn retail_button(screen: Screen, impl_: &str, cx: &ButtonContext) -> Option<
         (Screen::Battle, "Open Next Screen Button") => Run(Action::Ingame(Some(Page::Options))),
         (Screen::Battle, "In Game Menu Stats Screen Button") => Run(Action::Ingame(Some(Page::Summary))),
         // A decided battle continues to the main menu (measured on a won skirmish); opened from the in-game menu it goes back there.
-        (Screen::Battle, "Open Next Arrow Button") => Run(if cx.outcome == crate::scenario::Outcome::Playing { Action::Ingame(Some(Page::Menu)) } else { Action::QuitToMenu }),
+        (Screen::Battle, "Open Next Arrow Button") => Run(match cx.outcome {
+            crate::scenario::Outcome::Playing => Action::Ingame(Some(Page::Menu)),
+            _ if cx.next_mission => Action::NextMission,
+            _ => Action::QuitToMenu,
+        }),
         (Screen::Battle, "Open Saved Campaign Screen Button") => Run(Action::Ingame(Some(Page::Save))),
         (Screen::Battle, "Open Load Campaign Screen Button") => Run(Action::Ingame(Some(Page::Load))),
         (Screen::Battle, "InGameMenu QuitGame Button") => Run(Action::QuitToMenu),
@@ -351,15 +368,19 @@ pub fn menu_active(state: Res<State<Screen>>, ig: InGame) -> bool {
     *state.get() != Screen::Battle || ig.page().is_some()
 }
 /// Run condition: the battle's own pointer is in charge (the layout's drawn pointer and the context cursors over ships, with the
-/// system pointer hidden): a battle with no in-game menu page and no network dialog over it. Otherwise the system pointer shows. A
-/// network dialog over a battle (Connection Lost, with a match's report offer above it) is drawn above the battle's pointer, so the
-/// battle's pointer would be hidden under it (#849).
-pub fn battle_pointer(state: Res<State<Screen>>, ig: InGame, dialog: Option<Res<crate::commands::net::NetDialog>>) -> bool {
-    battle_owns_pointer(*state.get(), ig.page(), dialog.is_some_and(|d| d.0.is_some()))
+/// system pointer hidden): a battle with no in-game menu page and nothing covering it. Otherwise the system pointer shows. A
+/// network dialog over a battle (Connection Lost, with a match's report offer above it, #849) and the campaign's Crew & Arms screen
+/// (#984) are drawn above the battle's pointer, so the battle's pointer would be hidden under them.
+pub fn battle_pointer(state: Res<State<Screen>>, ig: InGame, dialog: Option<Res<crate::commands::net::NetDialog>>, crew: Option<Res<crate::crew_arms::ScreenModel>>) -> bool {
+    battle_owns_pointer(*state.get(), ig.page(), covered(dialog.as_deref(), crew.as_deref()))
+}
+/// A network dialog or the Crew & Arms screen is over the battle.
+pub fn covered(dialog: Option<&crate::commands::net::NetDialog>, crew: Option<&crate::crew_arms::ScreenModel>) -> bool {
+    dialog.is_some_and(|d| d.0.is_some()) || crew.is_some_and(|m| m.open)
 }
 /// [`battle_pointer`] from its inputs.
-pub fn battle_owns_pointer(screen: Screen, page: Option<Page>, dialog: bool) -> bool {
-    screen == Screen::Battle && page.is_none() && !dialog
+pub fn battle_owns_pointer(screen: Screen, page: Option<Page>, covered: bool) -> bool {
+    screen == Screen::Battle && page.is_none() && !covered
 }
 
 /// Control Options screen: first visible row and the row waiting for a key press.
@@ -394,9 +415,17 @@ pub fn button_sound(action: &Action, arrow: Option<&ArrowButton>, select: bool) 
             }
         }
         _ if list => "FE_List_Select",
-        (Action::FleetSize(_) | Action::VictoryLimit(_) | Action::Setting(_) | Action::ToggleMod(_) | Action::SortMods(_) | Action::PickMod(_) | Action::ToggleModGroup(_), _) => {
-            "SpinButton"
-        }
+        (
+            Action::FleetSize(_)
+            | Action::VictoryLimit(_)
+            | Action::Setting(_)
+            | Action::ToggleMod(_)
+            | Action::SortMods(_)
+            | Action::PickMod(_)
+            | Action::MoveMod(..)
+            | Action::ToggleModGroup(_),
+            _,
+        ) => "SpinButton",
         (Action::Launch | Action::Campaign | Action::Tutorial(_), _) => "StartButton",
         (Action::AddShip, _) => "FE_Add",
         (Action::DropShip | Action::Remove, _) => "FE_Drop",
@@ -475,7 +504,7 @@ pub fn plugin(app: &mut App) {
         .insert_resource(MissionList::load())
         .init_resource::<BakeJob>()
         .init_resource::<KindCheck>()
-        .add_systems(Update, start_kind_check.run_if(in_state(Screen::Mods)))
+        .add_systems(Update, (start_kind_check, scan_mod_files).run_if(in_state(Screen::Mods)))
         .add_systems(Update, (apply_settings, poll_bake, poll_kind_check))
         .add_systems(Last, stop_bake_on_exit)
         .configure_sets(Update, BuildMenu.after(capture_key).before(RunButtons).run_if(menu_active))
@@ -495,6 +524,8 @@ pub fn plugin(app: &mut App) {
                 profile_keys.run_if(menu_active),
             ),
         )
+        .init_resource::<journal::Journal>()
+        .add_systems(Update, (journal::input, journal::sound).chain().run_if(in_state(Screen::Battle)))
         .add_systems(PostUpdate, (summary_on_end, esc_menu).chain().run_if(in_state(Screen::Battle)))
         .add_systems(Update, (lobby_scenario, autolaunch).chain().run_if(in_state(Screen::Lobby)))
         .add_systems(Update, (scroll_controls, scroll_saves, scroll_mods, scroll_missions, scroll_games).before(BuildMenu).run_if(menu_active))
@@ -538,7 +569,12 @@ pub fn text_of(strings: &Value, id: &str) -> String {
     strings[id].as_str().unwrap_or("").to_string()
 }
 
-/// The retail string table (`menu/strings.json`).
+/// An end message (`scenario::EndMessage`, `EndLine`) as shown: a game-string id's text, or the text a map's media gave in its place
+/// (`rules::Script::end_message`).
+pub fn end_text(strings: &Value, message: &str) -> String {
+    if message.starts_with("IDGS_") { text_of(strings, message) } else { message.to_string() }
+}
+
 /// The retail string table (`menu/strings.json`), read once.
 pub fn strings() -> &'static Value {
     static S: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
@@ -561,12 +597,18 @@ pub struct MenuModel<'w> {
     pub stats: Res<'w, crate::stats::GameStats>,
     pub outcome: Res<'w, crate::scenario::Outcome>,
     pub end_message: Res<'w, crate::scenario::EndMessage>,
+    /// The campaign chain being played, if any: the Game Summary's next arrow goes on to its next mission.
+    pub run: Option<Res<'w, crate::campaign::CampaignRun>>,
+    /// What the scripts show: the Game Summary's points on a campaign map.
+    pub mission_screen: Res<'w, crate::rules::MissionScreen>,
     pub net: Res<'w, NetMenu>,
     pub notice: Res<'w, crate::commands::net::Notice>,
     pub net_lobby: Option<Res<'w, crate::commands::net::lobby::NetLobby>>,
     /// A network lobby's rules and what its screens show beyond the rows.
     pub seats: Option<Res<'w, NetSeats>>,
     pub lobby: Option<Res<'w, LobbyView>>,
+    /// The update check (#894), when this run checks.
+    pub update: Option<Res<'w, crate::update::Notice>>,
 }
 /// An entry of an open pull-down list (see `classic::menu::dropdown`); `.0` is whether it also picks on release.
 #[derive(Component)]
@@ -754,7 +796,9 @@ impl MenuModel<'_> {
                 sk.map_scroll,
                 sk.slot_scroll
             ) + &if self.ig.page() == Some(Page::Summary) { self.stats.table() } else { String::new() }
-                + &format!("|{:?}|{:?}|{}|{:?}|{:?}", self.net, self.notice, self.net_lobby.is_some(), self.seats.as_deref(), self.lobby.as_deref()),
+                + &format!("|{:?}|{:?}|{}|{:?}|{:?}", self.net, self.notice, self.net_lobby.is_some(), self.seats.as_deref(), self.lobby.as_deref())
+                // the update answer comes after the menu is drawn
+                + &format!("|{:?}", self.update.as_deref().and_then(crate::update::Notice::newer)),
         )
     }
 }
@@ -825,7 +869,7 @@ fn autolaunch(mut sk: ResMut<Skirmish>, lib: Res<Library>, cfg: Res<crate::Confi
 /// Esc: open the in-game menu (pausing the simulation), or step back / resume. Runs in PostUpdate so systems that used this Esc
 /// (star map, right-click menu) can swallow it first. `--script ingame|ingame-load|ingame-save|ingame-quit` opens a page at frame 60 for screenshots.
 fn esc_menu(
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     keys: Res<ButtonInput<KeyCode>>,
     cfg: Res<crate::Config>,
     (ig, mut paused, mut next): (InGame, ResMut<PausedByMenu>, ResMut<NextState<Overlay>>),
@@ -835,7 +879,8 @@ fn esc_menu(
     roots: Query<Entity, With<MenuRoot>>,
     players: Option<Res<crate::commands::Players>>,
 ) {
-    if mission.as_ref().is_some_and(|m| m.script.crew_screen) {
+    // The crew screen, and the journal, which takes its own Esc (`journal::input`).
+    if mission.as_ref().is_some_and(|m| m.script.crew_screen) || ig.page() == Some(Page::Journal) {
         return;
     }
     // In a match the menu opens over a battle that plays on (#369 phase 3 F).
@@ -872,28 +917,46 @@ fn esc_menu(
     }
 }
 
-/// A decided skirmish plays on under the end line (`scenario::EndLine`) for `END_LINE_SECS`, then shows the Game Summary (a mission
-/// keeps its own end text).
+/// A decided battle plays on under the end line (`scenario::EndLine`) for `END_LINE_SECS`, then shows the Game Summary when its end
+/// rule asks for it ('End Game' `Show Stats Screen`, `scenario::EndSummary`), on every map. Without it the campaign's next mission
+/// starts after a won mission, and otherwise the game goes back to the main menu (mission 13's credits). A mission won by 'Goto Next
+/// Level' opens its journal instead (#913), whose exit goes on to the next mission.
+#[allow(clippy::too_many_arguments)]
 fn summary_on_end(
-    script: crate::rules::active::ActiveScript,
-    out: Res<crate::scenario::Outcome>,
-    (mut paused, mut next): (ResMut<PausedByMenu>, ResMut<NextState<Overlay>>),
+    (run, out, summary): (Option<Res<crate::campaign::CampaignRun>>, Res<crate::scenario::Outcome>, Res<crate::scenario::EndSummary>),
+    (script, mut book): (Option<Res<crate::rules::BattleScript>>, ResMut<journal::Journal>),
+    (mut paused, mut next, mut screen): (ResMut<PausedByMenu>, ResMut<NextState<Overlay>>, ResMut<NextState<Screen>>),
+    mut commands: Commands,
     mut vtime: ResMut<Time<Virtual>>,
     mut waited: Local<f32>,
     players: Option<Res<crate::commands::Players>>,
 ) {
-    if *out == crate::scenario::Outcome::Playing || script.is_mission() {
+    if *out == crate::scenario::Outcome::Playing {
         *waited = 0.0;
         return;
     }
     let before = *waited;
     *waited += vtime.delta_secs();
-    if before < crate::scenario::END_LINE_SECS && *waited >= crate::scenario::END_LINE_SECS {
-        *next = NextState::Pending(Overlay::Open(Page::Summary));
-        // PROVISIONAL: in a match the battle plays on under the summary, as under the in-game menu.
-        if crate::gametime::pausable(players.as_deref()) {
-            paused.0.claim_afresh(&mut vtime);
+    if before >= crate::scenario::END_LINE_SECS || *waited < crate::scenario::END_LINE_SECS {
+        return;
+    }
+    let pausable = crate::gametime::pausable(players.as_deref());
+    if let Some(j) = journal::at_end(script.as_deref(), *out).filter(|_| pausable) {
+        journal::open(j, &mut book, &mut next, &mut paused, &mut vtime, pausable);
+        return;
+    }
+    if !summary.0 {
+        if crate::scenario::next_mission(run.as_deref(), *out).is_some() {
+            commands.insert_resource(crate::scenario::NextMission(true));
+        } else {
+            screen.set(Screen::Main);
         }
+        return;
+    }
+    *next = NextState::Pending(Overlay::Open(Page::Summary));
+    // PROVISIONAL: in a match the battle plays on under the summary, as under the in-game menu.
+    if pausable {
+        paused.0.claim_afresh(&mut vtime);
     }
 }
 
@@ -984,9 +1047,8 @@ fn apply(sk: &mut Skirmish, lib: &Library, action: &Action) {
         Action::FlagPicker(open) => sk.flag_picker = *open,
         Action::PickFlag(n) => {
             let n = (*n).min(9);
-            if let Some(i) = sk.me()
-                && !sk.flag_taken(i, sk.slots[i].race, n)
-            {
+            // The original takes any of the ten, one another fleet of the type flies included.
+            if let Some(i) = sk.me() {
                 sk.slots[i].flag = n;
                 sk.flag_picker = false;
             }
@@ -1119,6 +1181,7 @@ fn buttons(
                 }
             }
             Action::ToggleModGroup(name) => mods.toggle_group(name),
+            Action::MoveMod(n, later) => mods.move_mod(*n, *later),
             Action::BakeSkies => mods.bake_or_stop(&mut bake),
             Action::Setting(s) => {
                 settings.step(*s);
@@ -1135,13 +1198,13 @@ fn buttons(
             Action::Campaign => {
                 sk.map = None;
                 cfg.map = Some("mission01".into());
-                cfg.ended = None;
+                (cfg.ended, cfg.mission_ship) = (None, None);
                 next.set(Screen::Battle);
             }
             Action::Tutorial(id) => {
                 sk.map = None;
                 cfg.map = Some((*id).into());
-                cfg.ended = None;
+                (cfg.ended, cfg.mission_ship) = (None, None);
                 next.set(Screen::Battle);
             }
             Action::PickMission(n) | Action::PlayMission(n) => {
@@ -1150,7 +1213,7 @@ fn buttons(
                 if let Some(id) = missions.id(*n).filter(|_| play) {
                     sk.map = None;
                     cfg.map = Some(id.into());
-                    cfg.ended = None;
+                    (cfg.ended, cfg.mission_ship) = (None, None);
                     next.set(Screen::Battle);
                 }
             }
@@ -1211,4 +1274,4 @@ fn buttons(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

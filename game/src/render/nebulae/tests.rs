@@ -226,3 +226,83 @@ fn a_cloud_that_has_not_changed_leaves_its_materials_alone() {
     app.update();
     assert!(app.world().resource::<Assets<NebulaMaterial>>().get(&glow).unwrap().extension.u.flash.w > 0.0);
 }
+
+#[test]
+fn storm_look_keys_parse_with_defaults_and_clamps() {
+    let plain = &parse(&json!({"rules": [{"match": "n"}]})).unwrap().rules[0];
+    assert_eq!((plain.rim, plain.wisps, plain.detail, plain.fine_scale), (0.5, 0.0, 0.0, 2.6));
+    assert_eq!((plain.filament_width, plain.filament_flicker, plain.filament_color), (7.0, 0.0, None));
+    let hot = &parse(
+        &json!({"rules": [{"match": "s", "rim": 0, "wisps": 3, "detail": -1, "fine_scale": 99, "filament_width": 1, "filament_flicker": 4, "filament_color": [0.6, 0.8, 1.0]}]}),
+    )
+    .unwrap()
+    .rules[0];
+    assert_eq!((hot.rim, hot.wisps, hot.detail, hot.fine_scale), (0.05, 1.0, 0.0, 8.0));
+    assert_eq!((hot.filament_width, hot.filament_flicker), (2.0, 1.0));
+    assert_eq!(hot.filament_color, Some(Vec3::new(0.6, 0.8, 1.0)));
+}
+
+#[test]
+fn the_volume_uniform_at_the_defaults_equals_todays() {
+    let rule = &parse(&json!({"rules": [{"match": "n", "color_high": [1.0, 0.42, 0.08], "swirl": 0.02, "filaments": 4.0, "fill": 0.13}]})).unwrap().rules[0];
+    let u = rule.volume(&Cloud::for_tests("SolarStorm", 100.0), Vec3::ZERO, &Bolt::default(), SunLight::default());
+    assert_eq!(u.edge, Vec4::new(0.5, 0.0, 0.0, 2.6), "rim, wisps, detail and fine scale are the constants the shader used to hardcode");
+    assert_eq!(u.seam, Vec4::new(7.0, 0.0, 0.0, 0.0), "width 7, no flicker, the warm tint and the old seam literals stay in the shader");
+    assert_eq!(u.filament.truncate(), Vec3::new(1.0, 0.42, 0.08) * Vec3::new(1.3, 1.0, 0.7));
+    assert_eq!((u.storm, u.flash_to.w), (Vec4::new(0.02, 4.0, 0.0, 0.0), 0.13), "the old slots are still swirl, filaments, flicker, variation and fill");
+    let set = &parse(&json!({"rules": [{"match": "n", "rim": 0.3, "wisps": 0.5, "detail": 0.35, "fine_scale": 2.6, "filament_color": [0.6, 0.8, 1.0], "filament_width": 9, "filament_flicker": 0.6}]})).unwrap().rules[0];
+    let u = set.volume(&Cloud::for_tests("SolarStorm", 100.0), Vec3::ZERO, &Bolt::default(), SunLight::default());
+    assert_eq!(u.edge, Vec4::new(0.3, 0.5, 0.35, 2.6));
+    assert_eq!(u.seam, Vec4::new(9.0, 0.6, 1.0, 1.0), "a custom width leaves the old seam literal");
+    assert_eq!(u.filament.truncate(), Vec3::new(0.6, 0.8, 1.0));
+}
+
+#[test]
+fn filament_colour_stays_in_its_slot_and_leaves_the_gas_colours() {
+    let rule = &parse(&json!({"rules": [{"match": "SolarStorm", "color_low": [0.1, 0.03, 0.02], "color_high": [1.0, 0.42, 0.08], "color_alt": [0.85, 0.15, 0.3], "variation": 0.4, "filament_color": [0.6, 0.8, 1.0]}]})).unwrap().rules[0];
+    let u = rule.volume(&Cloud::for_tests("SolarStorm", 100.0), Vec3::ZERO, &Bolt::default(), SunLight::default());
+    assert_eq!(u.low.truncate(), Vec3::new(0.1, 0.03, 0.02), "thin gas");
+    assert_eq!(u.high.truncate(), Vec3::new(1.0, 0.42, 0.08), "dense gas");
+    assert_eq!(u.alt.truncate(), Vec3::new(0.85, 0.15, 0.3), "the second hue");
+    assert_eq!(u.storm.w, 0.4, "hue variation still drives the gas, not the seam");
+    assert_eq!(u.filament.truncate(), Vec3::new(0.6, 0.8, 1.0));
+    assert_eq!(u.seam.z, 1.0, "the flag only selects the seam colour");
+    assert_ne!(u.low.truncate(), u.filament.truncate());
+    assert_ne!(u.high.truncate(), u.filament.truncate());
+    assert_ne!(u.alt.truncate(), u.filament.truncate());
+}
+
+/// Not retail: the rim fade at `len` (distance from the centre of the unit ellipsoid). The same formula as `edge_of` in
+/// `shaders/volume.wesl`. `wisps` only removes gas, and with `wisps` 0 and `rim` 0.5 it is the fade that shader used to hardcode.
+fn edge_of(len: f32, rim: f32, wisps: f32, n: f32) -> f32 {
+    if wisps == 0.0 && rim == 0.5 {
+        return 1.0 - smoothstep(0.5, 1.0, len);
+    }
+    let eat = ((0.5 - n) * 2.0).clamp(0.0, 1.0);
+    let start = if wisps > 0.0 { rim * (1.0 - wisps * eat) } else { rim };
+    1.0 - smoothstep(start, 1.0, len)
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[test]
+fn wisps_never_raise_the_density() {
+    for rim in [0.05_f32, 0.5, 0.95] {
+        for len in [0.0, 0.2, 0.5, 0.7, 0.9, 1.0, 1.2] {
+            for n in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let plain = edge_of(len, rim, 0.0, n);
+                for wisps in [0.0, 0.3, 1.0] {
+                    let eaten = edge_of(len, rim, wisps, n);
+                    assert!(eaten <= plain + 1e-6, "wisps only removes gas ({eaten} > {plain} at len {len}, rim {rim}, n {n})");
+                    assert!(eaten >= -1e-6, "{eaten}");
+                }
+            }
+        }
+    }
+    assert_eq!(edge_of(0.75, 0.5, 0.0, 0.2), 1.0 - smoothstep(0.5, 1.0, 0.75), "no wisps and the old rim is today's fade");
+    assert_eq!(edge_of(1.0, 0.3, 1.0, 0.0), 0.0, "the fade still ends at the ellipsoid");
+    assert_eq!(edge_of(1.2, 0.5, 1.0, 1.0), 0.0);
+}

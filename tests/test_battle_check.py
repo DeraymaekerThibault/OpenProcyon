@@ -6,6 +6,7 @@ from tools.battle_check import (
     SCENARIOS,
     evaluate,
     longest_contact,
+    mission,
     outcome,
     recorded,
     replay_args,
@@ -195,7 +196,7 @@ class LobbyExpectations(unittest.TestCase):
         self.assertEqual(
             evaluate(late, {"fire"}, FIRE_BY_FOR["border_dispute_full"]), []
         )
-        self.assertEqual(list(FIRE_BY_FOR), ["border_dispute_full"])
+        self.assertEqual(sorted(FIRE_BY_FOR), ["border_dispute_full", "m1_pirates"])
 
     def test_a_fleet_that_leaves_its_budget_unspent_fails(self):
         # 1000 points and ten ships, and the computer bought a few cheap hulls.
@@ -323,3 +324,75 @@ class Invariants(unittest.TestCase):
             ["--seed", "2"],
         )
         self.assertEqual(replay_args(["--map", "red_rover"]), ["--map", "red_rover"])
+
+
+class MissionScenario(unittest.TestCase):
+    def test_a_mission_scenario_fires_its_beats_in_order_and_places_the_human(self):
+        s = mission("m", 1, ["A beat", "Next beat"], (842, -261), 60, set())
+        self.assertEqual(
+            s.args,
+            [
+                "--mission",
+                "1",
+                "--fire-rule",
+                "A beat",
+                "--fire-rule",
+                "Next beat",
+                "--start-at",
+                "842,-261",
+            ],
+        )
+
+    def test_mission_ones_pirate_fight_is_a_scenario(self):
+        s = next(s for s in SCENARIOS if s.name == "m1_pirates")
+        self.assertEqual(s.args[:2], ["--mission", "1"])
+        self.assertIn("--start-at", s.args)
+        self.assertEqual(
+            s.expect, {"fires:side1", "all-fire:side1", "fires:side4", "resolve"}
+        )
+
+    def test_named_sides_must_fire_in_time_and_hit(self):
+        r = report()
+        self.assertEqual(evaluate(r, {"fires:side1", "fires:player"}), [])
+        r["sides"]["side1"]["first_burst"] = None
+        self.assertEqual(evaluate(r, {"fires:side1"}), ["side1 never fired"])
+        r["sides"]["side1"]["first_burst"] = 300.0
+        self.assertEqual(evaluate(r, {"fires:side1"}), ["side1 first fired at 300 s"])
+        self.assertEqual(evaluate(r, {"fires:side1"}, 360), [])
+        r["sides"]["side1"]["hits"] = 0
+        self.assertEqual(evaluate(r, {"fires:side1"}, 360), ["side1 never hit"])
+        self.assertEqual(evaluate(r, {"fires:side9"}), ["side9 never fired"])
+
+    def test_a_beat_the_mission_does_not_have_fails_the_run(self):
+        log = (
+            'WARN openprocyon::rules::eval: --fire-rule "Old name": no such rule; the rules are ["A"]\n'
+            "battle report " + json.dumps(report()) + "\n"
+        )
+        passed, summary = outcome(log, set())
+        self.assertFalse(passed)
+        self.assertIn('"Old name"', summary)
+        self.assertFalse(recorded(log)[0], "a --replay recording is judged on it too")
+
+    def test_every_start_the_game_could_not_make_fails_the_run(self):
+        ok = "battle report " + json.dumps(report()) + "\n"
+        for warning in (
+            r'--fire-rule "Pirates \"Ambush\" \\ 2": no such rule; the rules are []',
+            "--start-at: the mission has no primary ship to place",
+            "--fire-rule / --start-at: map 'x' has no script.json, so there are no rules to fire and nothing runs them; they are ignored",
+        ):
+            passed, summary = outcome(f"WARN openprocyon: {warning}\n" + ok, set())
+            self.assertFalse(passed, warning)
+            self.assertIn(warning.split(":")[0], summary)
+        self.assertTrue(outcome(ok, set())[0])
+
+    def test_every_ship_of_a_named_side_must_fire_lifeboats_aside(self):
+        r = report()
+        r["ships"][1]["bursts"] = 4
+        r["ships"].append(
+            {"class": "Ship_Navy_Sloop", "side": "side1", "bursts": 0, "sailed": 9.0}
+        )
+        self.assertEqual(
+            evaluate(r, {"all-fire:side1"}), ["Ship_Navy_Sloop (side1) never fired"]
+        )
+        r["ships"][-1]["class"] = "Ship_Pirate_Lifeboat"
+        self.assertEqual(evaluate(r, {"all-fire:side1"}), [])

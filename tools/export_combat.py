@@ -5,6 +5,7 @@ Raw WOT literals are kept; interpretation is the game's job. Hit geometry is MDB
 """
 
 import difflib
+import struct
 from pathlib import Path
 
 from tools import cli, importlog
@@ -14,7 +15,14 @@ from tools.gamefs import ci_file, ci_files
 from tools.jsonio import write
 from tools.mdb import MdbError
 from tools.mdb import parse as parse_mdb
-from tools.mdb_to_glb import convert, hardpoints, layer_offsets, with_layer_offset
+from tools.mdb_to_glb import (
+    IDENTITY,
+    convert,
+    hardpoints,
+    layer_offsets,
+    parent_yaw,
+    scene_poses,
+)
 from tools.models import model_path
 from tools.msb import parse_scene, parse_scene_file
 from tools.wot import parse_lines, properties, read_wot
@@ -65,10 +73,14 @@ SURFACES = {
 }
 
 
-def debris_record(root, scene, outdir):
+def debris_record(root, scene, outdir, hull=IDENTITY, owner=""):
     """A section's `debrisMeshScene`: the piece that breaks off when the section is destroyed. Its mesh scene holds one
-    `...Damage_LayerN` node in the hull's model frame; that node's position is the piece's pivot. Writes
-    models/debris/<scene>.glb and returns {model, pivot}, or None when the scene or its mesh is missing."""
+    `...Damage_LayerN` node in the hull's model frame; that node's position is the piece's pivot. `hull` is the hull's root pose
+    (`scene_poses`), which moves the hull's model and so the piece too. PROVISIONAL: the piece's own scene root is not applied
+    (where the original places a piece's scene against its hull is not read; this keeps the piece where its hull layer was drawn).
+    A piece is shared by hulls with different root offsets (the Navy and Pirate Assault Cutters' masts), so under a moved hull root
+    its model is written per hull, `<scene>_<owner>.glb` (`owner`: the hull's scene).
+    Writes models/debris/<scene>.glb and returns {model, pivot}, or None when the scene or its mesh is missing."""
     if not scene:
         return None
     try:
@@ -82,13 +94,14 @@ def debris_record(root, scene, outdir):
         mdb = ci_file(Path(root) / "BD_Meshes", f"{layer.name}.mdb")
     except FileNotFoundError:
         return None
-    glb = f"{scene}.glb"
+    glb = f"{scene}_{owner}.glb" if owner and hull != IDENTITY else f"{scene}.glb"
     if not model_path(outdir, glb).exists():
         model_path(outdir, glb, mkdir=True).write_bytes(
-            convert(root, scene, files=[mdb], offsets=True)
+            convert(root, scene, files=[mdb], offsets=True, base=hull)
         )
     # The piece's mesh pivot lands on the layer's position (position minus pivot, plus the pivot): it turns about that point.
-    return dict(model=glb, pivot=list(layer.pos))
+    pivot = scene_poses(nodes, base=hull)[layer.id].apply(layer.pivot)
+    return dict(model=glb, pivot=list(pivot))
 
 
 def destruct_record(text):
@@ -331,8 +344,13 @@ def gun_visual(root, gun, outdir):
 def export(root, ship, outdir):
     nodes = load(root, ship)
     scene = scene_name(nodes)
-    hp = {n.label: (n, pos) for n, pos in hardpoints(root, scene)}
+    # A ship's model frame is its scene root's frame (the root's offset moves the whole drawn ship, its guns and hit meshes with it);
+    # bases and islands are placed by their `scene_origin` (docs/re/scenery-placement.md).
+    with_root = ship.startswith("Ship_")
+    hp = {n.label: (n, pos) for n, pos in hardpoints(root, scene, with_root)}
     msb = {n.id: n for n in parse_scene_file(root, scene)}
+    poses = scene_poses(list(msb.values()), with_root)
+    hull = next((poses[n.id] for n in msb.values() if n.parent not in msb), IDENTITY)
     guns, gun_defs, bullets, skipped = [], {}, {}, []
     for _, label, assoc in associations(nodes, "GunPlacement"):
         gun, arc, bank = assoc.split(",")[:3]
@@ -352,8 +370,13 @@ def export(root, ship, outdir):
                     }
                     | {"visual": gun_visual(root, gun, outdir)}
                 )
+                # The second bullet a gun can be switched to: only the harpoon guns' grappling harpoon in retail.
+                second = g.get("BulletTypeName_Secondary")
+                if second and second != "NoBulletType":
+                    gun_defs[gun]["BulletTypeName_Secondary"] = second
             b = gun_defs[gun]["BulletTypeName_Primary"]
-            for name in (b, *EXTRA_BULLETS.get(b, ())):
+            second = gun_defs[gun].get("BulletTypeName_Secondary")
+            for name in (b, *EXTRA_BULLETS.get(b, ()), *((second,) if second else ())):
                 if name not in bullets:
                     bullets[name] = bullet_record(root, name, outdir)
             if label not in hp:
@@ -361,10 +384,6 @@ def export(root, ship, outdir):
                 close = difflib.get_close_matches(label, list(hp), n=1, cutoff=0.85)
                 label = close[0] if close else label
             node, pos = hp[label]
-            # Base gun nodes use their tower mesh's coordinates; the tower's own origin must not be added again, only the
-            # offset that places that mesh layer in scenery.
-            if ship.startswith(("Base_", "Island_")):
-                pos = with_layer_offset(layer_offsets(root, scene), msb, node)
         except (KeyError, FileNotFoundError, ValueError) as e:
             skipped.append(f"{label}:{gun}:{e}")
             continue
@@ -377,7 +396,7 @@ def export(root, ship, outdir):
                 bank=bank,
                 pos=list(pos),
                 rot=list(node.rot),
-                yaw=node.rot[0],
+                yaw=parent_yaw(poses, node),
                 parent_layer=(
                     parent.name if parent and parent.kind == "DamageSection" else None
                 ),
@@ -406,12 +425,12 @@ def export(root, ship, outdir):
         return out
 
     sections = []
-    # A ship's hit meshes in its model frame, like its model and hardpoints: each layer at its position minus its pivot. Bases and
+    # A ship's hit meshes in its model frame, like its model and hardpoints: each layer at its pose (`scene_poses`). Bases and
     # islands keep their meshes' own frame (their placement: docs/re/scenery-placement.md).
     shifts = (
         {}
         if ship.startswith(("Base_", "Island_", "Asteroid_"))
-        else layer_offsets(root, scene)
+        else layer_offsets(root, scene, with_root)
     )
     for mesh, label, assoc in associations(nodes, "DamageSection"):
         a = kv(assoc)
@@ -428,9 +447,10 @@ def export(root, ship, outdir):
         # The triangles are the detail level retail collides with; the box also covers the full-detail model (it feeds aim points,
         # ring and radius, which were measured on the visible hull).
         m = models[min(collision_lods(root)(mesh), len(models) - 1)]
-        d = shifts.get(mesh.lower(), (0.0, 0.0, 0.0))
-        xs = list(zip(*[v.pos for v in models[0].vertices + m.vertices], strict=True))
-        xs = [[c + d[i] for c in axis] for i, axis in enumerate(xs)]
+        d = shifts.get(mesh.lower(), IDENTITY)
+        xs = list(
+            zip(*[d.apply(v.pos) for v in models[0].vertices + m.vertices], strict=True)
+        )
         sections.append(
             dict(
                 layer=mesh,
@@ -453,13 +473,15 @@ def export(root, ship, outdir):
                     a.get("destructFx", "").replace("{", "").split() or [None]
                 )[0],
                 destruct=destruct_record(a.get("destructFx")),
-                debris=debris_record(root, a.get("debrisMeshScene"), outdir),
+                debris=debris_record(
+                    root, a.get("debrisMeshScene"), outdir, hull, scene
+                ),
                 aabb=[[min(c) for c in xs], [max(c) for c in xs]],
                 tris=[
-                    round(c + o, 3)
+                    round(c, 3)
                     for a, b, c3, _ in m.faces
                     for i in (a, b, c3)
-                    for c, o in zip(m.vertices[i].pos, d, strict=True)
+                    for c in d.apply(m.vertices[i].pos)
                 ],
             )
         )
@@ -468,9 +490,16 @@ def export(root, ship, outdir):
         entity=ship,
         scene=scene,
         race=p.get("Ship Race", ""),
+        # "Solar Sail" or "Dark Matter" (the Procyon ironclads): picks the lookout's line for a sighted Procyon ship.
+        engine=p.get("EngineType", "Solar Sail"),
         **lifeboat_fields(p, sections),
         physics=base_safe_physics(root, ship),
-        core_hp=float(p["Core Damage Section Max HitPoints"]),
+        # The dragon class defines no core: its core is 0 from the start (#950). Any other class must have one.
+        core_hp=float(
+            p.get("Core Damage Section Max HitPoints", 0.0)
+            if ship.startswith("Animal_")
+            else p["Core Damage Section Max HitPoints"]
+        ),
         sections=sections,
         guns=guns,
         gun_defs=gun_defs,
@@ -499,11 +528,68 @@ def export(root, ship, outdir):
         ],
         # Selection ring radius as a fraction of the ship's radius (0.45-1.1 across the retail ships).
         ring=p.get("Selected Indicator Percentage Of Radius"),
+    ) | (
+        {"render_radius": r} if with_root and (r := render_radius(root, scene)) else {}
     )
 
 
+def merge_spheres(a, b):
+    """Two spheres ((centre, radius)) merged as the original grows a model's render sphere (#977): the larger is the base; when
+    the other reaches past it, the new radius is (d + r_small + r_big) / 2 and the centre moves toward the other's by the growth."""
+    if b[1] > a[1]:
+        a, b = b, a
+    (cb, rb), (cs, rs) = a, b
+    d = sum((x - y) ** 2 for x, y in zip(cs, cb, strict=True)) ** 0.5
+    if d + rs <= rb:
+        return a
+    r = (d + rs + rb) / 2
+    t = (r - rb) / d
+    return [x + (y - x) * t for x, y in zip(cb, cs, strict=True)], r
+
+
+def layer_sphere(points, pos, pivot):
+    """A mesh layer's sphere: its vertices' box (centre, half the diagonal), the layer at its node position minus its pivot (no
+    shipped ship layer is turned)."""
+    lo = [min(c) for c in zip(*points, strict=True)]
+    hi = [max(c) for c in zip(*points, strict=True)]
+    centre = [
+        (a + b) / 2 + p - q for a, b, p, q in zip(lo, hi, pos, pivot, strict=True)
+    ]
+    return centre, sum((b - a) ** 2 for a, b in zip(lo, hi, strict=True)) ** 0.5 / 2
+
+
+def render_radius(root, scene):
+    """The ship's render bounding radius (docs/re/nebula-landmark.md "Meteors"): the scene's mesh layers in scene order, each
+    `layer_sphere` of its full-detail model, merged one at a time (`merge_spheres`). None when the scene or every layer mesh is
+    unreadable (the game then fills it from the model)."""
+    try:
+        meshes = parse_scene(
+            ci_file(Path(root) / "BD_MeshScenes", f"{scene}.msb").read_bytes()
+        )["meshes"]
+    except (FileNotFoundError, ValueError, IndexError, struct.error):
+        return None
+    out = None
+    for m in meshes:
+        try:
+            model = parse_mdb(
+                ci_file(Path(root) / "BD_Meshes", f"{m['name']}.mdb").read_bytes()
+            ).models[0]
+        except (FileNotFoundError, MdbError, IndexError, struct.error):
+            continue
+        if not model.vertices:
+            continue
+        s = layer_sphere([v.pos for v in model.vertices], m["pos"], m["pivot"])
+        out = s if out is None else merge_spheres(out, s)
+    return out and out[1]
+
+
 def base_safe_physics(root, ship):
-    """Ship physics; bases author none (they never move), so they get static placeholders (Mass 1, no thrust/speed)."""
+    """Ship physics; bases author none (they never move), so they get static placeholders (Mass 1, no thrust/speed). An animal
+    class (the dragon) has physics but no core."""
+    if ship.startswith("Animal_"):
+        return export_physics(
+            root, ship, optional=("Core Damage Section Max HitPoints",)
+        )["properties"]
     try:
         return export_physics(root, ship)["properties"]
     except ValueError:

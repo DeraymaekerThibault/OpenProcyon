@@ -2,13 +2,13 @@
 //! `Vortex` primitive, which fx/ cannot run. Behaviour as specified in docs/re/effects.md "Vortex"
 //! (point spawn and update, trail segment init and update).
 //! Everything ticks at the engine's 30 Hz. PROVISIONAL: ribbon texture mapping/blend and the point-effect orientation's
-//! normalisation (unknown). Pull (`Magnitude`) and the core kill: see `pull` below, from retail measurements (docs/re/effects.md).
+//! normalisation (unknown). The pull law (`Pull`, `Magnitude`) and the core, from retail measurements (docs/re/effects.md); what it acts
+//! on and the field velocity it drives are `field.rs`.
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::math::ops;
 use bevy::prelude::*;
 
-use crate::docking::Docker;
-use crate::{Health, Scenario, Ship, assets_dir, fx};
+use crate::{Scenario, assets_dir, fx};
 
 use crate::TICK_SECS as TICK;
 const SEG_LIFE: i32 = 300; // trail segment lifetime in ticks
@@ -21,16 +21,9 @@ pub const HULL_GAIN: f32 = 0.31546;
 /// No hull is pulled harder than this x Magnitude (4.5, 7.5 and 12.5 units/s² on the three holes): the cap binds for light hulls
 /// (the Cutter, the `_Feather` hulls of missions 4 and 11).
 pub const MAX_HULL_FACTOR: f32 = 0.0005;
-/// The pull is turned this far off the line to the centre (clockwise seen from above): sideways / inward = 0.27, the same in
-/// every measured creep and fall, whatever the ship's heading.
-const DRIFT_SWIRL: f32 = 0.27;
-/// A ship breaks free of the snap and is carried off once one tick of pull (at 30 Hz) outruns the integrator's snap of speeds
-/// under 0.1 to zero: pull >= 0.1 x 30 = 3.0 units/s² (decoded; both retail Cutter runs broke free at 2.9-3.0, a Frigate and a
-/// Man-O-War never reach it on the Small hole).
-const BREAK_FREE: f32 = 3.0;
-/// Seconds a ship survives inside the hole's core (measured ~1.1 s for a Cutter and a Frigate). The original's
-/// code kills at once inside the core; the delay is probably its destruction sequence. PROVISIONAL.
-pub const KILL_DELAY: f32 = 1.1;
+/// The pull is turned this far off the line to the centre (clockwise seen from above), the same for every object: sideways /
+/// inward = tan 15° = 0.27, as in every measured creep and fall, whatever the ship's heading.
+const SWIRL_DEGREES: f32 = 15.0;
 
 /// A hole's CUSTOMINFO `Magnitude` and `Radius` (Terrain_BlackHole_*.wot; retail values 9000/145, 15000/260, 25000/625).
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
@@ -39,18 +32,10 @@ pub struct Pull {
     pub radius: f32,
 }
 
-/// Set on a ship the hole destroyed: the Game Summary credits nobody with it (retail: Ships Sunk stayed 0).
+/// Set on a ship the hole destroyed: the Game Summary credits nobody with it (retail: Ships Sunk stayed 0). The original names the
+/// hole's owner as the killer; a hole has no owner here, so the kill goes to nobody.
 #[derive(Component)]
 pub struct Swallowed;
-
-/// A ship's state inside a hole's radius: its own velocity once it broke free of the rest snap, and how long it has been in the
-/// core.
-#[derive(Component, Default, Debug, Clone, Copy)]
-pub struct Caught {
-    pub free: bool,
-    pub velocity: Vec3,
-    pub inside: f32,
-}
 
 impl Pull {
     /// Retail values for a WOT type, or None for other terrain.
@@ -64,8 +49,8 @@ impl Pull {
         Some(Pull { magnitude, radius })
     }
 
-    /// The core: inside this distance the pull stops and a ship not under way is destroyed. A quarter of the radius (measured
-    /// 36.5 ± 0.5 on the Small hole; PROVISIONAL for the larger holes).
+    /// The core: at or inside this distance (3-D) the pull stops and the hole destroys ships and rocks (a torpedo is left alone).
+    /// Exactly a quarter of the radius (measured 36.5 ± 0.5 on the Small hole).
     pub fn core(&self) -> f32 {
         self.radius / 4.0
     }
@@ -75,13 +60,30 @@ impl Pull {
         self.magnitude * hull_factor(bow, mass)
     }
 
-    /// Pull (units/s²) at `distance`: zero outside the radius and inside the core; in between it rises linearly with the depth
-    /// inside the edge over one core width (measured ramp 36 units on the Small hole), then stays at `strength`.
-    pub fn accel(&self, distance: f32, bow: f32, mass: f32) -> f32 {
-        if distance > self.radius || distance <= self.core() {
+    /// Size of the pull's force at 3-D `distance` from the centre: zero beyond the radius and inside the core; in between
+    /// Magnitude x min((1 - d/R) / 0.25, 1), full inside 0.75 R and falling linearly to 0 at R (measured ramp 36 units on the
+    /// Small hole).
+    pub fn force(&self, distance: f32) -> f32 {
+        if distance >= self.radius || distance <= self.core() {
             return 0.0;
         }
-        self.strength(bow, mass) * ((self.radius - distance) / self.core()).min(1.0)
+        self.magnitude * ((1.0 - distance / self.radius) / 0.25).min(1.0)
+    }
+
+    /// Pull (units/s²) on a hull at `distance`: [`Pull::force`] through the hull term.
+    pub fn accel(&self, distance: f32, bow: f32, mass: f32) -> f32 {
+        self.force(distance) * hull_factor(bow, mass)
+    }
+
+    /// The force of a hole at `centre` on an object at `at` (Bevy axes), or None when the object is in the core. The force runs
+    /// along the 3-D line to the centre turned 15° clockwise seen from above; the field routine keeps only its horizontal part.
+    pub fn at(&self, centre: Vec3, at: Vec3) -> Option<Vec3> {
+        let to_centre = centre - at;
+        let distance = to_centre.length();
+        if distance <= self.core() {
+            return None;
+        }
+        Some(pull_dir(to_centre) * self.force(distance))
     }
 }
 
@@ -246,92 +248,10 @@ pub fn spawn(commands: &mut Commands, lib: &fx::FxLib, terrain: &str, pos: Vec3)
     fx::spawn(commands, lib, &format!("BlackHoleRibbons_{kind}"), Some(e), Transform::IDENTITY, Transform::from_translation(pos), false);
 }
 
-/// Black-hole pull (docs/re/effects.md "Black holes"). It acts on every ship, under way or not: the pull feeds a velocity of its own
-/// beside the engine's. Speeds under 0.1 of that velocity are snapped to zero every engine tick, so a weak pull only creeps the ship
-/// in at one tick's worth of acceleration; once the pull reaches `BREAK_FREE` the ship is carried off, that velocity following
-/// v' = a - k v with the hull's own rate k = MaxThrust / (MaxSpeed x Mass). In the core the pull stops and the ship is destroyed
-/// after `KILL_DELAY`.
-/// Docked and destroyed ships are left alone, and so are ships the rules pinned in place ('Set Group/Unit Movable' FALSE): the ships
-/// stranded in mission 4's Vanov hole and mission 11's SS Harvester wait there to be towed out (their light hulls feel the capped
-/// pull, `MAX_HULL_FACTOR`). The rules unpin them once the player comes for them.
-pub fn pull(
-    mut commands: Commands,
-    time: Res<Time>,
-    lib: Res<crate::combat::Library>,
-    holes: Query<(&Transform, &Pull), Without<Ship>>,
-    wells: Query<(&Transform, &crate::combat::lob::GravWell), (Without<Ship>, Without<crate::Joining>)>,
-    mut ships: Query<(Entity, &Ship, &mut Transform, &mut Health, Option<&Docker>, Option<&mut Caught>, Option<&mut crate::cloak::Cloak>, Has<crate::collision::Pinned>)>,
-) {
-    let dt = time.delta_secs();
-    for (e, ship, mut tf, mut health, docker, caught, mut cloak, pinned) in &mut ships {
-        if health.destroyed || pinned || docker.is_some_and(Docker::is_docked) {
-            continue;
-        }
-        let class = &lib.classes[ship.class];
-        let (mut accel, mut in_radius, mut in_core) = (Vec3::ZERO, false, false);
-        for (hole, pull) in &holes {
-            let distance = horizontal(hole.translation, tf.translation).length();
-            in_radius |= distance <= pull.radius;
-            in_core |= distance <= pull.core();
-            accel += pull_dir(hole.translation, tf.translation) * pull.accel(distance, class.bow, class.phys.mass);
-        }
-        // A gravity charge's well goes through the same force helper (decoded), straight at its centre, with no core.
-        for (well, w) in &wells {
-            let to_centre = horizontal(well.translation, tf.translation);
-            in_radius |= to_centre.length() <= w.radius;
-            // A cloaked ship inside a gravity charge's well is ordered to decloak every tick (the only projectile that does this).
-            if to_centre.length() <= w.radius
-                && let Some(c) = cloak.as_deref_mut()
-            {
-                c.stop();
-            }
-            accel += to_centre.normalize_or_zero() * hull_factor(class.bow, class.phys.mass) * w.force(to_centre.length());
-        }
-        let Some(mut caught) = caught else {
-            if in_radius {
-                commands.entity(e).insert(Caught::default());
-            }
-            continue;
-        };
-        let rate = class.phys.thrust / (class.phys.max_speed * class.phys.mass);
-        let (step, killed) = caught.step(accel, in_core, rate, dt);
-        tf.translation += step;
-        if killed {
-            health.core = 0.0; // combat::deaths sinks it next
-            commands.entity(e).insert(Swallowed);
-        }
-    }
-}
-
-impl Caught {
-    /// One frame for a ship pulled by `accel` (units/s²) with hull rate `rate` (1/s): the displacement the hole adds to whatever the
-    /// engine does, and whether the hole destroys it now.
-    pub fn step(&mut self, accel: Vec3, in_core: bool, rate: f32, dt: f32) -> (Vec3, bool) {
-        self.inside = if in_core { self.inside + dt } else { 0.0 };
-        if !self.free && accel.length() >= BREAK_FREE {
-            self.free = true;
-            self.velocity = accel * TICK;
-        }
-        let step = if self.free {
-            let terminal = accel / rate.max(1e-6);
-            self.velocity = terminal + (self.velocity - terminal) * ops::exp(-rate * dt);
-            self.velocity * dt
-        } else {
-            accel * TICK * dt // the rest snap leaves one tick's worth of the pull
-        };
-        (step, self.inside >= KILL_DELAY)
-    }
-}
-
-fn horizontal(hole: Vec3, ship: Vec3) -> Vec3 {
-    Vec3::new(hole.x - ship.x, 0.0, hole.z - ship.z)
-}
-
-/// Unit direction of a hole's pull on a ship at `ship`: toward the centre, turned DRIFT_SWIRL clockwise seen from above.
-fn pull_dir(hole: Vec3, ship: Vec3) -> Vec3 {
-    let Some(inward) = horizontal(hole, ship).try_normalize() else { return Vec3::ZERO };
+/// Unit direction of a hole's pull along `to_centre` (object to centre): turned SWIRL_DEGREES clockwise seen from above.
+fn pull_dir(to_centre: Vec3) -> Vec3 {
     // Bevy is y-up with game forward = -z, so clockwise seen from above is a negative turn about +y.
-    Quat::from_rotation_y(-ops::atan(DRIFT_SWIRL)) * inward
+    Quat::from_rotation_y(-SWIRL_DEGREES.to_radians()) * to_centre.normalize_or_zero()
 }
 
 pub fn update(

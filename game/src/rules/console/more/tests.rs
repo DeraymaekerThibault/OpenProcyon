@@ -64,16 +64,15 @@ fn skip_ends_the_line_that_is_playing() {
 }
 
 #[test]
-fn win_and_lose_end_the_mission_through_the_rules_actions() {
+fn win_and_lose_end_the_battle_through_the_rules_actions() {
     let mut sc = script();
-    let env = Env { mission: "mission03".into(), ..Env::default() };
-    run(&mut sc, "win", &env);
-    assert_eq!(sc.ended, Some(("Mission 3 complete.".into(), true)));
+    run(&mut sc, "win", &Env::default());
+    sc.step(&[], 0.1, false);
+    assert_eq!(sc.won(), Some(true), "Goto Next Level: the human players win");
     let mut sc = script();
-    run(&mut sc, "lose", &env);
-    assert!(matches!(&sc.ended, Some((_, false))));
-    assert_eq!(win_action("mission13")["World"], "Mission14.twt");
-    assert_eq!(win_action("my_custom_map")["World"], "");
+    run(&mut sc, "lose", &Env::default());
+    sc.step(&[], 0.1, false);
+    assert_eq!(sc.won(), Some(false), "End Game alone: nobody wins");
 }
 
 #[test]
@@ -218,7 +217,7 @@ fn show_and_hide_change_the_developer_view() {
     assert!(view.shown.is_empty());
     let (_, o) = quick(&mut sc, "show volumes Gate Aera");
     assert!(o.rejected && o.lines[0].contains("did you mean 'Gate Area'"), "{:?}", o.lines);
-    assert!(parse("show everything", "Hero", false).is_err());
+    assert!(parse("show", "Hero", false).is_err());
 }
 
 /// `apply` and `reset` write process-wide statics: the tests that touch them take turns.
@@ -233,7 +232,7 @@ fn reset_clears_the_developer_view_and_the_statics_the_views_read() {
     view.apply(&ViewChange::Show(ShapeKind::Volumes, Some("Gate Area".into())));
     assert!(hud_hidden() && free_cam());
     view.reset();
-    assert!(!view.hud_hidden && !view.free_cam && !view.free_fresh && view.shown.is_empty());
+    assert!(!view.hud_hidden && !view.free_cam && view.shown.is_empty());
     assert!(!hud_hidden() && !free_cam());
 }
 
@@ -250,7 +249,7 @@ fn cam_and_hud_ask_for_view_changes_and_use_the_rule_action_for_following() {
     assert_eq!(quick(&mut sc, "hud on").1.view, [ViewChange::Hud(true)]);
     let mut view = DevView::default();
     view.apply(&ViewChange::FreeCam(true));
-    assert!(view.free_cam && view.free_fresh, "a new free camera starts where the camera is");
+    assert!(view.free_cam);
     view.apply(&ViewChange::FreeCam(false));
     assert!(!view.free_cam);
 }

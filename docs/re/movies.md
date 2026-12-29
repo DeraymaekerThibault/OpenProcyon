@@ -77,7 +77,7 @@ letterbox with black; keep the picture at the original 16:11 active area).
    entity), `play(name)` API, skip on Esc/Space/click (reuse the "skip" behaviour of `briefing.rs`), a full-screen black `Node` with the image,
    `MovieFinished` message. A unit test for the raw-frame reader (feed a synthetic byte stream), plus a runtime smoke test (`--script movie` screenshot at frame N).
 3. Hook points: front end start (`menu.rs`): Disney logo, Barking Dog logo (skippable), once per app start; "Start New Campaign" plays
-   `SinglePlayer_NIS` before `campaign::load_id("mission01")` (the Mission 1 opening NIS stays in `briefing.rs`); `rules/`/`campaign.rs`: after the last
+   `SinglePlayer_NIS` before `rules::BattleScript::load_id("mission01")` (the Mission 1 opening NIS stays in `briefing.rs`); `rules/`/`campaign.rs`: after the last
    campaign mission win (the `PlayEndMovie` flag; export it into `assets/maps/missionNN/mission.json` in `tools/export_campaign.py`) play `TP_endNIS`, then return to the menu.
    Honour a `--no-movies` flag and the retail `Skip Movies` setting.
 4. Docs: after the code lands, update the project board "OpenProcyon fidelity: every rule of the original" and `docs/re/campaign.md` ("Remaining fidelity gaps").

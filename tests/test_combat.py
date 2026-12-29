@@ -16,6 +16,39 @@ class DestructRecordTests(unittest.TestCase):
         self.assertIsNone(destruct_record("{ broken }"))
 
 
+class RenderRadiusTests(unittest.TestCase):
+    """The meteor radius (#977): mesh layer spheres merged one at a time."""
+
+    def test_merge_grows_toward_the_smaller_sphere_or_keeps_the_larger(self):
+        from tools.export_combat import merge_spheres
+
+        self.assertEqual(
+            merge_spheres(([0.0, 0.0, 0.0], 5.0), ([6.0, 0.0, 0.0], 3.0)),
+            ([2.0, 0.0, 0.0], 7.0),
+        )
+        self.assertEqual(
+            merge_spheres(([6.0, 0.0, 0.0], 3.0), ([0.0, 0.0, 0.0], 5.0)),
+            ([2.0, 0.0, 0.0], 7.0),
+        )
+        inside = ([1.0, 0.0, 0.0], 2.0)
+        self.assertEqual(merge_spheres(([0.0, 0.0, 0.0], 5.0), inside)[1], 5.0)
+
+    def test_a_layer_sits_at_its_position_minus_its_pivot(self):
+        from tools.export_combat import layer_sphere
+
+        centre, r = layer_sphere(
+            [(-1.0, -2.0, -0.65), (1.0, 2.0, -0.65), (0.0, 0.0, 1.35)],
+            (0.0, 0.0, 0.65),
+            (0.0, 0.0, 0.65),
+        )
+        self.assertEqual(centre, [0.0, 0.0, 0.35])
+        self.assertAlmostEqual(r, (4 + 16 + 4) ** 0.5 / 2)
+        self.assertEqual(
+            layer_sphere([(0.0, 0.0, 0.0)], (0.0, 0.0, 0.65), (0.0, 0.0, 0.65))[0],
+            [0.0, 0.0, 0.0],
+        )
+
+
 @unittest.skipUnless(os.environ.get("PROCYON_GAME_ROOT"), "needs PROCYON_GAME_ROOT")
 class LocalCombatExportTests(unittest.TestCase):
     def test_base_mounts_stay_on_their_own_towers(self):

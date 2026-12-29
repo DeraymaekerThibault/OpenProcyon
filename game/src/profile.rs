@@ -1,6 +1,6 @@
 //! `PROCYON_PROFILE`: frame-time and entity-count logging for performance runs.
 
-use crate::{Ship, campaign, combat, fx};
+use crate::{Ship, combat, fx};
 use bevy::prelude::*;
 
 /// Whether `PROCYON_PROFILE` is set (frame-time logging, and vsync off so the display does not cap the measurement).
@@ -20,7 +20,7 @@ fn p99(samples: &mut [f64]) -> f64 {
 pub(crate) fn profile_counts(
     time: Res<Time<Real>>,
     diagnostics: Res<bevy::diagnostic::DiagnosticsStore>,
-    mission: Option<Res<campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     entities: Query<Entity>,
     ships: Query<&Ship>,
     rocks: Query<&combat::Asteroid>,

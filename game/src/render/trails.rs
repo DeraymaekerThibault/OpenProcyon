@@ -17,7 +17,7 @@ use bevy::shader::ShaderRef;
 use serde_json::Value;
 use std::collections::HashMap;
 
-use super::kit::{additive, additive_base};
+use super::kit::{additive, additive_base, no_depth_write};
 use super::{Look, num, rgb};
 use crate::fx::{EffectMaterial, Fx};
 
@@ -105,7 +105,7 @@ pub fn parse_wakes(v: &Value) -> Option<Wakes> {
 pub struct PlumeUniform {
     pub core: Vec4,
     pub edge: Vec4,
-    /// x: brightness, y: thrust (written only when it moves), z: unused (the clock is the frame data's), w: seed
+    /// x: brightness, y: thrust (written only when it moves), z: the cone's world length at that thrust, without the flicker (noise and diamonds), w: seed
     pub params: Vec4,
 }
 
@@ -128,7 +128,7 @@ impl MaterialExtension for PlumeGlow {
         _: &MeshVertexBufferLayoutRef,
         _: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        additive(descriptor);
+        additive_glow(descriptor);
         Ok(())
     }
 }
@@ -163,12 +163,18 @@ impl MaterialExtension for WakeGlow {
         _: &MeshVertexBufferLayoutRef,
         _: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        additive(descriptor);
+        additive_glow(descriptor);
         Ok(())
     }
 }
 
 pub type WakeMaterial = ExtendedMaterial<StandardMaterial, WakeGlow>;
+
+/// Additive ONE/ONE light that never writes depth: a faded cone or ribbon must not punch a dark hole in the flame or the scene.
+fn additive_glow(descriptor: &mut RenderPipelineDescriptor) {
+    additive(descriptor);
+    no_depth_write(descriptor);
+}
 
 pub fn plugin(app: &mut App, look: &Look) {
     if let Some(e) = &look.engines {
@@ -305,21 +311,21 @@ fn plumes(
         let lateral = lateral_share(local.translation.x, hull_max_lateral(class, &e.effects));
         let mesh = mesh.get_or_insert_with(|| meshes.add(plume_mesh())).clone();
         for &Layer { inner, width: w, length: l } in &e.layers {
+            let plume_state = Plume { length: class.length * e.length * l, width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0, lateral };
             let material = materials.add(PlumeMaterial {
                 base: additive_base(None),
                 extension: PlumeGlow {
-                    u: PlumeUniform { core: e.core.extend(0.0), edge: edge.extend(if inner { 1.0 } else { 0.0 }), params: Vec4::new(e.brightness, 0.0, 0.0, seed + l) },
+                    u: PlumeUniform {
+                        core: e.core.extend(0.0),
+                        edge: edge.extend(if inner { 1.0 } else { 0.0 }),
+                        params: Vec4::new(e.brightness, 0.0, plume_length(&plume_state, 0.0), seed + l),
+                    },
                     frame: default(),
                 },
             });
             // the engine's own rotation is undone, so the plume trails straight astern of the ship
-            let plume = (
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material),
-                Transform { rotation: local.rotation.inverse(), scale: Vec3::ZERO, ..default() },
-                Plume { length: class.length * e.length * l, width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0, lateral },
-                NotShadowCaster,
-            );
+            let plume =
+                (Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform { rotation: local.rotation.inverse(), scale: Vec3::ZERO, ..default() }, plume_state, NotShadowCaster);
             commands.entity(engine).queue_silenced(move |mut fx: EntityWorldMut| {
                 fx.with_child(plume);
             });
@@ -327,12 +333,17 @@ fn plumes(
     }
 }
 
+/// The plume's world length at a thrust, without the flicker: the shader spaces its noise by it, and it only changes with the thrust.
+fn plume_length(p: &Plume, thrust: f32) -> f32 {
+    p.length * (PLUME_LENGTH_IDLE + PLUME_LENGTH_THRUST * thrust)
+}
+
 /// The plume's scale at a thrust: longer and a little wider the harder the engine pushes, its length flickering a little.
 fn plume_scale(p: &Plume, thrust: f32) -> Vec3 {
     let w = p.width * (PLUME_WIDTH_IDLE + PLUME_WIDTH_THRUST * thrust);
     let t = p.clock;
     let flicker = 1.0 + PLUME_FLICKER * ops::sin(23.0 * t + p.seed) * ops::sin(13.7 * t + 2.0 * p.seed);
-    Vec3::new(w, w, p.length * (PLUME_LENGTH_IDLE + PLUME_LENGTH_THRUST * thrust) * flicker)
+    Vec3::new(w, w, plume_length(p, thrust) * flicker)
 }
 
 fn plume_motion(
@@ -367,6 +378,7 @@ fn plume_motion(
             && let Some(mut m) = materials.get_mut(&mat.0)
         {
             m.extension.u.params.y = p.thrust;
+            m.extension.u.params.z = plume_length(&p, p.thrust);
             p.shown = p.thrust;
         }
     }
@@ -631,5 +643,181 @@ mod tests {
         let Some(VertexAttributeValues::Float32x3(pos)) = m.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
         assert!(pos.iter().all(|p| (0.0..=1.0).contains(&p[2])), "the unit plume runs from the nozzle (z 0) astern (z 1)");
         assert!(m.indices().unwrap().iter().all(|i| i < pos.len()));
+    }
+
+    fn depth_writing_descriptor() -> RenderPipelineDescriptor {
+        use bevy::render::render_resource::{CompareFunction, DepthStencilState, TextureFormat};
+        RenderPipelineDescriptor {
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::GreaterEqual),
+                stencil: default(),
+                bias: default(),
+            }),
+            ..default()
+        }
+    }
+
+    #[test]
+    fn plume_glow_specialize_disables_depth_writes() {
+        let mut descriptor = depth_writing_descriptor();
+        additive_glow(&mut descriptor);
+        assert_eq!(descriptor.depth_stencil.as_ref().and_then(|d| d.depth_write_enabled), Some(false), "PlumeGlow::specialize");
+        let mut wake = depth_writing_descriptor();
+        additive_glow(&mut wake);
+        assert_eq!(wake.depth_stencil.as_ref().and_then(|d| d.depth_write_enabled), Some(false), "WakeGlow::specialize");
+    }
+
+    fn plume_app() -> (App, Entity) {
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+        let mut class = crate::fixed_tests::synthetic_class();
+        class.length = 20.0;
+        class.race = "Navy".into();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Shader>()
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<PlumeMaterial>()
+            .insert_resource(Look::parse(&serde_json::json!({"engines": {"length": 0.36, "width": 0.038}})))
+            .insert_resource(crate::data::Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() })
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
+            .add_systems(Update, (plumes, plume_motion).chain());
+        let ship = app.world_mut().spawn((crate::Ship::new(0, crate::Side::Player), Transform::default())).id();
+        let engine = app.world_mut().spawn((crate::combat::Engine::jet("NavyEngine_Heavy", 0.0), crate::fx::Fx::stub(true), Transform::default(), ChildOf(ship))).id();
+        app.update();
+        // `plumes` does not insert Visibility; the real app's Mesh3d required components do. plume_motion queries it.
+        if let Some(children) = app.world().get::<Children>(engine) {
+            let ids: Vec<Entity> = children.iter().collect();
+            for child in ids {
+                app.world_mut().entity_mut(child).insert(Visibility::Inherited);
+            }
+        }
+        (app, engine)
+    }
+
+    fn plume_lengths(app: &App, engine: Entity) -> Vec<(f32, f32, f32)> {
+        let children = app.world().get::<Children>(engine).expect("plumes spawn on the engine");
+        children
+            .iter()
+            .map(|child| {
+                let mat = app.world().get::<MeshMaterial3d<PlumeMaterial>>(child).expect("plume material");
+                let z = app.world().resource::<Assets<PlumeMaterial>>().get(&mat.0).unwrap().extension.u.params.z;
+                let plume = app.world().get::<Plume>(child).unwrap();
+                let scale = app.world().get::<Transform>(child).unwrap().scale.z;
+                (z, plume_length(plume, plume.thrust), scale)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn plume_params_z_carries_the_cone_world_length_at_creation_and_after_motion() {
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+        let (mut app, engine) = plume_app();
+        let created = plume_lengths(&app, engine);
+        assert_eq!(created.len(), 2, "outer flame and inner core");
+        for (z, want, _) in &created {
+            assert!((z - want).abs() < 1e-4, "creation params.z {z} should be the idle world length {want}");
+        }
+        app.world_mut().get_mut::<crate::combat::Engine>(engine).unwrap().set_thrust(1.0);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(1)));
+        app.update();
+        let moved = plume_lengths(&app, engine);
+        for (z, want, scale) in &moved {
+            assert!(*scale > 1e-3, "the cone has grown");
+            assert!((z - want).abs() < 1e-4, "after plume_motion params.z {z} should be the cone's world length {want}");
+        }
+        assert!(moved[0].0 > created[0].0 && moved[1].0 > created[1].0, "both layers lengthen with thrust");
+        assert!(moved[1].0 < moved[0].0, "the inner core stays the shorter cone");
+        // at a steady thrust the cone flickers on, but the material is left alone (a write uploads it again)
+        for _ in 0..40 {
+            app.update();
+        }
+        let moved = plume_lengths(&app, engine);
+        app.world_mut().resource_mut::<Messages<AssetEvent<PlumeMaterial>>>().clear();
+        app.update();
+        app.update();
+        let steady = plume_lengths(&app, engine);
+        assert!(steady.iter().zip(&moved).all(|(a, b)| a.0 == b.0 && a.2 != b.2), "the scale flickers, params.z does not");
+        let mut events = app.world_mut().resource_mut::<Messages<AssetEvent<PlumeMaterial>>>();
+        assert!(!events.drain().any(|e| matches!(e, AssetEvent::Modified { .. })), "no material is written at a steady thrust");
+    }
+
+    #[test]
+    fn world_spaced_plume_noise_keeps_the_old_look_at_the_reference_length() {
+        // The shader spaces noise and diamonds by params.z. These factors match the old UV frequencies at a 19.2-unit cone.
+        let span: f32 = 19.2;
+        assert!((span * 0.26 - 5.0).abs() < 0.02);
+        assert!((span * 0.57 - 11.0).abs() < 0.15);
+        assert!((span * 1.2 - 23.0).abs() < 0.1);
+        assert!((span * 1.8 - 34.0).abs() < 0.6);
+    }
+
+    fn show_plumes(app: &mut App, engine: Entity) {
+        if let Some(children) = app.world().get::<Children>(engine) {
+            let ids: Vec<Entity> = children.iter().collect();
+            for child in ids {
+                app.world_mut().entity_mut(child).insert(Visibility::Inherited);
+            }
+        }
+    }
+
+    fn plume_laterals(app: &App, engine: Entity) -> Vec<f32> {
+        let children = app.world().get::<Children>(engine).expect("plumes spawn on the engine");
+        children.iter().map(|child| app.world().get::<Plume>(child).unwrap().lateral).collect()
+    }
+
+    #[test]
+    fn spawned_plumes_store_lateral_and_a_port_turn_lengthens_the_starboard_shader_cone() {
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+        let mut class = crate::fixed_tests::synthetic_class();
+        class.length = 20.0;
+        class.race = "Navy".into();
+        class.engines = vec![
+            (Vec3::new(-2.0, 0.0, 0.0), Quat::IDENTITY, "NavyEngine_Heavy".into(), None),
+            (Vec3::new(2.0, 0.0, 0.0), Quat::IDENTITY, "NavyEngine_Heavy".into(), None),
+            (Vec3::ZERO, Quat::IDENTITY, "NavyEngine_Heavy".into(), None),
+        ];
+        let rate = full_rudder_rate(&class.phys);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Shader>()
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<PlumeMaterial>()
+            .insert_resource(Look::parse(&serde_json::json!({"engines": {"length": 0.36, "width": 0.038, "turn_differential": 0.5}})))
+            .insert_resource(crate::data::Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() })
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
+            .add_systems(Update, (plumes, plume_motion).chain());
+        let ship = app.world_mut().spawn((crate::Ship::new(0, crate::Side::Player), Transform::default())).id();
+        let jet = |app: &mut App, x: f32| {
+            app.world_mut().spawn((crate::combat::Engine::jet("NavyEngine_Heavy", 1.0), crate::fx::Fx::stub(true), Transform::from_xyz(x, 0.0, 0.0), ChildOf(ship))).id()
+        };
+        let port = jet(&mut app, -2.0);
+        let starboard = jet(&mut app, 2.0);
+        let centre = jet(&mut app, 0.0);
+        app.update();
+        show_plumes(&mut app, port);
+        show_plumes(&mut app, starboard);
+        show_plumes(&mut app, centre);
+        assert!(plume_laterals(&app, port).iter().all(|&l| (l + 1.0).abs() < 1e-6), "port jets store lateral -1");
+        assert!(plume_laterals(&app, starboard).iter().all(|&l| (l - 1.0).abs() < 1e-6), "starboard jets store lateral +1");
+        assert!(plume_laterals(&app, centre).iter().all(|&l| l == 0.0), "a centre-line jet stores lateral 0");
+
+        app.world_mut().get_mut::<crate::Ship>(ship).unwrap().ang_vel = rate;
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(1)));
+        app.update();
+        let outer_z = |app: &App, engine: Entity| plume_lengths(app, engine)[0].0;
+        let (port_z, starboard_z, centre_z) = (outer_z(&app, port), outer_z(&app, starboard), outer_z(&app, centre));
+        assert!(starboard_z > centre_z && centre_z > port_z, "port turn: starboard {starboard_z} centre {centre_z} port {port_z}");
+        for engine in [port, starboard, centre] {
+            for (z, want, _) in plume_lengths(&app, engine) {
+                assert!((z - want).abs() < 1e-4, "steered params.z {z} should still be the cone's world length {want}");
+            }
+        }
     }
 }

@@ -84,8 +84,8 @@ measured bank limit above.
 - A ship's physics has a restricted-plane switch, on by default. While on: the vertical part of the thrust direction is dropped before it is
   normalised, the vertical velocity is dropped before drag is built, the vertical damping term is zero, and after the step the height is forced
   to the plane height (0). Every ship therefore sails exactly in the plane. The switch is cleared only in the constructors of torpedoes, whales and
-  dragons, which move freely in 3-D. Nothing clears it for a ship at run time. The remake's ships are planar everywhere (same); torpedoes,
-  whales and dragons are not moved by this physics here.
+  dragons, which move freely in 3-D. Nothing clears it for a ship at run time. The remake's ships are planar everywhere (same); whales move by
+  this physics free in height (`environment::swim`, #962); torpedoes and dragons are not moved by it here.
 - A second switch, rotate-only, is set by the dock routine only while it turns a ship in place toward its return point (state 6 in
   docking-and-orders.md) and cleared in every other dock state; in the dock glide it removes the forward motion and leaves the turn.
   Remake: `docking.rs` `glide(.., turn_only, ..)`.
@@ -108,6 +108,47 @@ measured bank limit above.
 - Section damage roll = round(uniform(lo, hi)). Damage-smoke level from remaining HP fraction: >75% none,
   50-75 Light, 25-50 Medium, 0-25 Heavy, 0 Destroyed: identical to the remake's thresholds.
 
+## One hit routine for ships, islands and dragons (#950; unchecked against play)
+- Three kinds of object hold damage sections: ships, islands (every base, volcano and armed asteroid) and dragons. Plain rocks, whales,
+  mines and shells keep their own simple hit points. Islands take their sections and core from their class files (the retail `Base_*`,
+  `Island_Volcano_*` and `Asteroid_*_Armed` objects): the large armed asteroid has core 185 and its one section vital to survival, the
+  small one core 50 and a vital section, the medium ones core 75 and no vital section; no base or volcano section is vital, and several
+  of them have no authored core value at all (the exported number is meaningless and never matters, below).
+- Every hit on any of them runs the same steps; only the crew's speech depends on the kind. (1) The difficulty factor, by owners only
+  (below, "Player vs computer damage factor"): a shot carries its gun's owner, a base's guns their base's owner, with no exception for
+  bases. (2) The section roll and the spill (collision.md), each section at most once per hit; a section at 0 takes nothing more; the
+  script floor holds; criticals as below. A section that reaches 0 loses the guns mounted on it (gun kills) and, on an island, the dock
+  points on it. (3) Core bleed through dead vital sections, so a kind without a vital section never bleeds. (4) The destroyed check
+  when the core is 0: with a vital section the destruction sequence starts (the one ships use: every section to 0 after 0.14 s,
+  breakup, removal, a kill counted by object kind); without one the object is only marked dead (out of target scans, nothing shown).
+  Ignition follows, and only ships burn.
+- What reaches it: shells, torpedoes and mines (no side test; only mines glance off allied objects) and lob blasts reach all three
+  kinds; rams reach ships and dragons (land only pushes); nebula lightning, meteors, wind, fire and the black hole reach ships only; the
+  rules' `Damage Group/Unit by X percent` and `Destroy Group/Unit` (core to 0, then the destroyed check) reach all three. No retail
+  script aims the two rules at an island or a dragon.
+- So a large or small armed asteroid breaks up and leaves once its vital section and its core are gone; bases, volcanoes and the
+  medium asteroids never die as a whole, their parts fall one by one with their guns and docks.
+- Remake (#950 step 1; PROVISIONAL, read and not measured): islands take every hit through the ships' routine (`combat::shells::apply_hit`: the factor by owners in
+  `combat::difficulty`, spill, core bleed clamped at 0, no ignition roll) from shells (any side's, an island's own shots exempt for their
+  first second as a ship's), lob blasts (one walk over ships then islands, each in creation order) and the rules' Damage and Destroy;
+  `combat::deaths` runs the destroyed check on islands at a core of exactly 0 (a meaningless negative exported core never reaches it): a
+  vital section starts the ships' breakup (`Sinking`) and a kill counted as `stats::Kind::Island`; none marks it dead (its guns stop,
+  rules see it dead and remember it as a sunk ship, still drawn, its parts still stop shots). An island a rule has hidden takes no hit.
+  #950 step 2: a dragon carries the sections and core of its class `Animal_SpaceDragon` (one Dragon Scale section of 500, core 0) and
+  takes shells (found on its sphere, PROVISIONAL), lob blasts (walked with the islands, in creation order) and the rules' Damage
+  through the same routine; no dragon belongs to a human player in retail, so only the shot's owner gives a factor. The destroyed check
+  exempts it: at 0 it stays in the world, a target, and flees (docs/re/dragons.md); the rules' Destroy does nothing to it.
+  #950 step 3, the ship-side rows: each spill level rolls afresh on the neighbour's own material, 0.4 of the roll per level, rounded to
+  whole hit points (PROVISIONAL: the rounding, and the core bleed of a spilled vital section taking that share rather than another
+  roll); the script floor drops a section's share, or a core bleed, whole when it would cross the floor (it no longer clamps), and
+  fires go through the same routine (`combat::damage::fires`: a burn that would cross the floor does nothing and the fire burns on and
+  doubles, so it lands whole once the floor lifts (or drops low enough for it), #982, read, not yet checked in play; a section burnt to 0 spills); a section with a critical list rolls (1 - E) x the bullet's chance for its material, E the struck ship's engineer factor
+  (crew.md; islands and dragons 0), or takes a critical when it reaches 0, one system picked uniformly from the list
+  (`HitOutcome::criticals`, which nothing in play reads yet); the destroyed check (`combat::deaths`) skips a ship under a floor (left at core 0, it dies at its first hit after the floor goes, `HeldAtZero`) and only
+  marks dead a ship class with no vital section; the rules' Destroy on a ship sets its core to 0 and leaves the rest to that check (the
+  destruction sequence, lifeboats included; no kill credited). Not yet: rams on dragons. Unchecked: the factor on base hits and the armed asteroid sinking are the two
+  checks planned in play.
+
 ## Player vs computer damage factor (measured, retail headless skirmishes 2026-10-16, Easy re-measured 2026-10-29)
 - 1-vs-1 skirmishes on The Diablo Strait (Navy Man-O-War vs one computer Pirate Barque or Carrack), one per difficulty
   level, section HP logged at 20 Hz on both ships. Drops match the bullet table scaled by side and the Single Player
@@ -124,7 +165,8 @@ measured bank limit above.
 - PROVISIONAL: computer-vs-computer and allied hits are not measured (the engine uses 1.0).
 - Our base's guns on a computer ship hit at x 1 on Normal, not x 2: a Minelayer sunk by our Navy base alone (Border Dispute) lost
   43-54 (heavy) and 38 (medium) per cannon or mortar round on wood, 36-38 / 23-29 on reinforced wood, each one round at the table's
-  value; x 2 would be 80-120. So the outgoing factor is the player's ships' only (the engine gives base shells x 1).
+  value; x 2 would be 80-120. That base belongs to the map's own base player, not to the human's player (#950), so by owners it takes
+  no factor: there is no exception for bases. The engine gives a base's shells its owner's factor (a human-owned base's x 2 on Normal).
   PROVISIONAL: a hostile base's guns on the player's ships keep the incoming factor (not measured).
   Whether the core bleed roll is scaled too is not measured (the engine scales it).
 - Volcano meteors (The Diablo Strait) hit every section of a ship at once for 10-20 each; they are not shells.
@@ -139,8 +181,8 @@ measured bank limit above.
   (scripted hits, fires) never counts as the local player's, so it is scaled only when the victim is the local player's ship. The factor
   multiplies the whole damage table (low, high, spill values) before any roll.
   Remake (#692, 2026-11-28): one rule for every damage path, `combat/difficulty.rs` (shells, beams, blasts, fires, rams, strikes, the
-  rules' Damage Group/Unit): by owner, not by alliance. The victim decides first (a human player's ship: incoming factor), else the
-  attacker (a human player's ship, not a base's gun: outgoing), else x 1; so an allied computer fleet hits and is hit at x 1, as in the
+  rules' Damage Group/Unit), on ships and islands alike (#950): by owner, not by alliance. The victim decides first (a human player's
+  ship or island: incoming factor), else the attacker (a human player's ship or base: outgoing), else x 1; so an allied computer fleet hits and is hit at x 1, as in the
   original. "The local player" reads as "a human player" (`commands::Players`); with one human they are the same ship. A match with
   more than one human player takes no factor at all, following the original's networked rule (PROVISIONAL: until networked play
   exists, more than one human is the only kind of networked match). The level is battle setup: the command log's header records it and
@@ -150,8 +192,10 @@ measured bank limit above.
   None: the ship goes to an inert "disabled" state that nothing ever leaves (dragons are exempt even from that and just stay as
   they are). The core only falls through dead vital sections, so this needs a class with core 0 and no vital section. In the shipped
   classes none exists (22 have no vital section: bases, volcano islands, lifeboats; none has core 0), so it is unreachable in
-  vanilla; a lifeboat hull can never be sunk by damage. Remake `combat/mod.rs` (`deaths`: dies at core <= 0) is the same for shipped
-  data and differs only for a modded class with core 0 and no vital section (the remake destroys it at once). Build: small, if ever.
+  vanilla; a lifeboat hull can never be sunk by damage. Remake `combat/mod.rs` (`deaths`, #950): a ship class with no vital section
+  is only marked dead at core 0 (out of the target scans, still drawn); in vanilla only a rule's Destroy can bring one there. A
+  lifeboat still sinks and leaves (a boat the black hole swallows), and the black hole's core kills under a script floor too, as
+  before (PROVISIONAL: neither path is read).
 - **Last-hit clocks.** The damage keeper of each ship keeps ten clocks, one per hit kind, set to the game time at the ship's creation and
   again on every hit of that kind: 0 ram, 2 scripted percentage hit, 3 fire, 4 mortar blast, 5 shell, 6 lightning, 7 rock, 8 wind,
   9 meteor (1 is never passed). Only the ram clock is read anywhere found: ram damage is routed only when more than 3.5 s have passed
@@ -169,12 +213,14 @@ This is a provisional workaround, not recovered retail damaged-mesh collision: s
 - Each hit on a section with a non-empty `criticals` list rolls once against the bullet's per-material `Chance of Critical Damage`;
   destroying the section always yields one. The system is picked uniformly from that section's list and its hit count increments.
 - Hit counts are only read by the debug overlay; the gameplay effect is crew speech for the player's ship on section
-  loss (by system type). No physics/gun effect found, so the remake does not model criticals.
-  Speech (player's ship, section destroyed, once per list entry): Power Transformer Engines / Engines -> engine_hit (50 %), Power
+  loss (by system type). No physics/gun effect found. Remake (#950): the roll and the pick are in the one hit routine
+  (`combat::shells::apply_hit`, with the engineers' factor, crew.md); the counters and the overlay are not built.
+  Speech (player's ship, section destroyed, once per list entry): Power Transformer Engines -> engine_hit (ENGINEER07/07B, whose subtitles speak of the engine transformers), Engines ->
+  thrusters_hit (ENGINEER09, whose subtitle speaks of the thrusters; the subtitles settle the pairing, #913), both 50 %, Power
   Transformer Guns -> weapons_destroyed (50 %), Rudder Linkage -> rudder_destroyed, Munnitions -> ammo_hit; the other tags are
   silent. Cloth sections: destroyed -> sails_destroyed, hit -> sails_damaged; crossing 50 % HP on another section -> firstmate07,
   destroying one -> firstmate08. Every event has a 15 s minimum interval (weapons_destroyed 3-10 s, all_weapons_destroyed 40 s).
-  Remake: `crew.rs` speaks the five mapped tags from the exported `criticals` list; engine_hit, weapons_destroyed and fire_weapon play with
+  Remake: `crew.rs` speaks the five mapped tags from the exported `criticals` list; engine_hit, thrusters_hit, weapons_destroyed and fire_weapon play with
   chance 0.5 (rolled once the 15 s interval allows); the firstmate lines are not modelled (PROVISIONAL).
 
 ## Path end behaviour (partial)
@@ -188,16 +234,37 @@ Follow-up (waypoint test = clamped linear interpolation):
 - "Arrive" (state 3) is entered when the distance to the last point is <= the stopping-distance helper, or the path is done.
    builds `0.5·f·t²` style terms that cancel (result ~0 up to float rounding), so in practice arrive starts only when the path ends.
   In arrive the throttle ramps 1.0 → 0.1 between 2R and R from the last point while the path is live, and is 0 once it is done; then clamped 0..1.
-- The last point of a `to end` path counts as reached inside 2·R (R = entity →, a per-ship radius; also maxed over groups);
-  intermediate points use a passing (bisector-angle) test instead.
+- The last point of a `to end` path counts as reached inside 2·R (R = the ship's collision-sphere radius, `sphere.radius` in ship.json:
+  Navy Cutter 12, Navy Sloop 8.75, Man-O-War 17); every other point is taken by the crossing test ("Path following" below).
 - Remake: scripted and mission-AI ships on a `to end` path (not looping) take the throttle rule from `ship::path_end`: aligned within
   pi/16 of the current point, full throttle; turned further off, the current speed fraction held (floor 0.1). The arrive ramp (1.0 at 2R
   falling to 0.1 at R) is built, but the stopping-distance helper returns its cancelling result (zero), so arrive starts only when the
-  path ends: the last point is taken inside 2 × `class.radius` (PROVISIONAL stand-in for R) and the throttle goes to 0 (All Stop, the
-  existing drag brakes the ship). Not built: the passing (bisector-angle) test for intermediate points (the remake takes them about
-  3 s of travel early), and any brake on computer-captain explore and attack courses (they are not `to end` paths: the attack routines
-  carry their own measured throttle). A finished remake chase stops the same way (not retail-derived). The human's own move orders still
+  path ends: the last point is taken inside 2R (`class.sphere.1`) and the throttle goes to 0 (All Stop, the existing drag brakes the
+  ship). Not built: any brake on computer-captain explore and attack courses (they are not `to end` paths: the attack routines carry
+  their own measured throttle). A finished remake chase stops the same way (not retail-derived). The human's own move orders still
   coast on (`ship.rs`); the command ship is halted during the opening briefing (`briefing.rs`).
+
+## Path following (#979; unchecked against play)
+For a path of two points or more the follower tests only its current point, once per think:
+- **Every point but the last of a `to end` path, the first included**: reached once the ship is on the far side of the line through the
+  point across the path. At the first and the last point that line is perpendicular to the path's leg there; at a middle point it is the
+  corner's bisector. The distance to the point does not matter. Loop, teleport-loop and back-and-forth paths take their last point this
+  way too. It is the test the belt rocks use (docs/re/asteroids.md "Belt motion in detail").
+- **The last point of a `to end` path**: reached within 2·R of it (R the collision-sphere radius, above).
+- A reached point moves the follower on to the next; at the end of a `to end` path it stops advancing (the throttle: "Path end behaviour").
+  With Find Closest Point off the follower starts at the first point.
+- So a ship that starts just past its path's first point (mission 4's opening: the player's sloop 7.8 units beyond the first point of
+  "player start path", facing along the first leg) takes it at once and sails on, with no circle back to touch it.
+- Not covered: a path of a single point is reached by distance (the remake: within 3 units, PROVISIONAL; the original adds a 10° bearing
+  check under a follower option not traced), and the throttle near and after the last point.
+- Remake: one follower (`ship::reached`) for every ship course (script paths, the human's courses, fleet moves, the captains' explore
+  courses) and for dragons (#951). PROVISIONAL exception: a computer captain's own courses (attack, explore) keep the earlier take (each point but
+  the last within 3 s of travel, the last within 3 units), because the broadside circle measured on the original ("Computer captains")
+  was matched with it (Carrack 45-50 units round an idle Cutter) and grows to 70-110 under the crossing test; the attack routine's courses are to be re-read with
+  the follower. Dragons halt at their goal, so a point also counts within their arrival radius 2, and the last of a path to its end within
+  3 (PROVISIONAL: 2R, about 50 for a dragon, would stop it that far short). Each course the remake gives is a path: a course started past its first point (Find Closest
+  Point) tests its start point as a middle point. It runs every tick rather than once per think (PROVISIONAL; the crossing test does
+  not depend on when it is asked). The collision avoider's detour is no path point: the avoider ends it itself (below).
 
 ## Computer captains (measured, 2026-10)
 Headless retail skirmishes, one computer ship against our idle or fleeing Navy Cutter / Man-O-War, every ship logged at ~30 Hz.
@@ -308,7 +375,7 @@ boost (below), not by the crew.
   command ship on an ordinary move order never gets it; its secondaries, computer-captained, do. So a circling computer ship turns
   faster than its crew factor says: the Carrack's 8.23°/s at a steady error of about 25° (× 1.25).
 - **Crew:** the navigator factor scales the rudder once, linearly, for every ship ([crew.md](crew.md)); computer ships use their
-  navigator factor as is (`ship::COMPUTER_CREW` for ships without named crew), not squared.
+  navigator factor as is (from their crew and arms record, [crew.md](crew.md)), not squared.
 - **Throttle:** the boost step also asks for a low throttle (0.2 down to 0.1 with the error), but the ship's minimum throttle
   (0.65-0.75) overrides it. Computer ships get no order multiplier: speed = throttle × engineer factor × MaxSpeed.
 - The yaw "bias" term of the turn physics is an accumulator for impacts (cleared every tick), not steering.
@@ -416,8 +483,13 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
   ([docking-and-orders.md](docking-and-orders.md)); else choose a target and attack it; with no target, explore (Aggressive ships, which
   every skirmish computer ship is) or stop and hold. There is no fleeing or retreat.
 - **Target:** kept for 6 s, then chosen again (at once when it sinks or turns friendly); a held target is followed anywhere. An Aggressive
-  captain takes the nearer of the nearest hostile ship in its scan range and the nearest hostile base (at any range in skirmish, within
-  scan range in a campaign). Failing both it takes the target of a ship of its own fleet, else of an allied ship. Other stances only
+  captain takes the nearer of the nearest hostile ship in its scan range and the nearest hostile base (within scan range on a map
+  whose campaign flag `IsCampaign` is set, at any range otherwise). The scan is the ship's own (#954): its scan range only, no fleet
+  mate's, by surface distance (centre distance less both bounding radii) at most the range, no nebula or other line test, skipping
+  what a rule hid and a ship fully cloaked from its side ([visibility.md](visibility.md) §4). Failing both it adopts the held target of
+  the first ship of its own player's fleet whose held target is hostile to that ship (any distance), dropped when it is friendly or
+  sinking; holding nothing still, it walks the other players in index order and, for each one mutually allied with its player that
+  has such a ship, adopts that target the same way: the walk does not stop, so the last such player's target is kept. Other stances only
   answer ships that target them. The 6 s re-choice applies only while the ship's "AI can override" flag is set (nearly all ships in
   the retail saved games have it). Remake (PROVISIONAL, read, not observed): one captain (`ship::ai`) runs skirmish and mission ships. The
   flag belongs to the target: the captain's own pick can be overridden, a target an order names (Attack, help-attack, Board, Grapple,
@@ -431,8 +503,33 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
   position when it ends. A player's Attack or "fire when possible" makes a ship Aggressive; a ship nothing gives a stance is
   Aggressive, and a stance name the parser does not know is a state of its own that picks nothing but obeys orders and paths. Every
   ship of the human's fleet but the one the human steers is captained, never explores and never docks on its own. Exploring draws its
-  quarter point from the battle's seeded generator. Only NO PLAYER is no one (every player's ally); a volcano is everyone's foe.
+  quarter point from the battle's seeded generator. Only NO PLAYER is no one (every player's ally), and a lifeboat is everyone's friend whoever owns it (#940); a volcano aims at
+  every ship with no relation test.
   Cutscenes redirect only the human's input.
+- **One order per ship (#288):** a ship holds a single current order (none, attack, follow a path, dock, board, tow, grapple, ram,
+  move, ...); a player's command, a rule action and the computer captain each push a new one, which ends the old one: there is no
+  precedence list. With no order a computer-run ship's captain chooses what to do. Remake (`helm::Order`, step 2b): moves, script paths,
+  follow and attack/ram orders share the slot, so a script's attack order ends a path the ship was on (a loop no longer restarts) and a
+  player's move ends a script's order. PROVISIONAL: a second attack order on an attacking ship adds its group (and a ram keeps ramming), as
+  before; the original's names one target group. A hold ends only a move, course or follow order. The human's course for their command
+  ship is an order too (step 2c). One helm system (`helm::steer`) turns the order, or with none the computer captain's choice at its
+  think, into the course, heading goal, engine order and throttle. The captain's chooser only fills an empty order (step 2e): a ship
+  on a script's path keeps to it whatever it holds as a target, and fires at that target from the path; it no longer breaks off to
+  chase. A path to its end ends its order at the last point (PROVISIONAL: read as the end of the follow-path routine), and the chooser
+  has the ship again at its next think. An attack or ram order's routine is the chooser's attack. The dock, tow, grapple and board
+  orders share the slot too (step 2d): starting the routine pushes its order, the routine's end ends it, and a new order ends the
+  routine the next time it runs. A dock not yet reached frees its point; a docked ship (or one leaving) releases its point and any
+  link to the dockee and sails clear of the dockee on the new order (`Clear`: no collision with it until clear, at most 10 s;
+  PROVISIONAL, not observed in the original: a repair not yet landed is lost). A rule's Clear leaves these four orders (PROVISIONAL). A tow
+  approach ends with no link, and a grapple order before it fires. A board order lasts as long as the fight it ordered; a new order
+  leaves the fight running, as Stop does. A computer captain's own fight (its grapple-and-board) comes with no order, and a fight holds
+  the ship whatever its order. A computer ship's repair dock is its captain's choice, so it fills only an empty order: a ship under a
+  script's order does not break off to repair. Enter's plotted course (no click) leaves a dock, tow, grapple or board order, as before.
+  The routines and rules that steer outside the helm system (the dock, tow and grapple routines; the rules' teleport, opening NIS, Clear
+  and abandon) write the course, heading goal, engine order and throttle only through the helm's movement interface (`helm::sail`,
+  `steer_to`, `halt`, `stop`, ...), where and when they ran before (step 2f; no change in behaviour). Outside the helm only the player's
+  commands, 'Set Group Throttle Percent', boarding's own routines, the waypoint follower and the collision avoider write them, besides
+  dev and smoke scripts and a lifeboat's first course (the list: `STEERS_OK` in `tests/test_layers.py`).
 - **Which attack:** the primary gun bank is the one whose live guns cost the most victory points. Its guns' directions and arc edges
   (counted counter-clockwise from the bow in quadrants; an arc over 180° covers all four) decide: only forward quadrants → **frontal**;
   both rear quadrants → **rear**; otherwise **broadside** on the side it covers (port if only port quadrants). No live gun → **ram**
@@ -484,11 +581,40 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
   computer skirmish ships carry swapped guns and that run's fit was not recorded, so it is unresolved. Simulated circles round an idle
   Cutter, aiming at its nearest section, with the computer helm: Carrack 43-48 units (retail 45-50), Barque 53-58 (retail 51-58).
 
-## Border zone for the human's ship, the dormant simple attack, the scanner (unchecked against play, 2026-11)
+## Border zone, the dormant simple attack, the scanner (unchecked against play, 2026-11; border zone #951)
+- **Every ship and dragon has a border zone on its waypoint follower** (#951). Its shape is the polygon of `Set Group/Unit Border Zone`, or, when none is
+  set, the world box with its buffer band (`world_min`..`world_max` in the map JSON, retail `World Size - Min` / `Max`; a map without them uses
+  the square of `world_half`). `Clear Group/Unit Border Zone` returns to the world box; `Set Group/Unit Border Zone Return Point` sets a fixed
+  return point. The zone exists on every map, not only in missions. Observable source for the box rather than the smaller `world_half` square
+  (the world box shrunk by `World Buffer Size`): the retail missions hide ships that sail off the map with "leave the world" volumes that lie
+  wholly in the buffer band, beyond `world_half` but inside the world box (mission 1 "FF Leave World" from 1722 with `world_half` 1500, mission 2
+  "ameliainvis" from 1574, mission 5 "Fishing Boats Go Out Of World" from 1866 with 1775, mission 6 "Dragonsremoved from world" from 1629,
+  mission 11 "Civ Galleon Goes Invisible" from 1948 with 1750, the tutorial's "AI Ships Off the World" from 2084 with 1925); their exit paths end
+  there too. A default zone of `world_half` would make them unreachable. PROVISIONAL: the exact edge (the box itself, or something between it
+  and `world_half`) is not measured.
+- **Waypoints are clamped when they are given**, never followed up afterwards. While the ship is inside its zone and no fixed return point is set,
+  it remembers its position as its last inside point. A new waypoint inside the zone is kept; one outside, given while the ship is inside, is moved
+  to where the line from the ship toward it leaves the zone; any waypoint given while the ship is outside is replaced by the return point (the fixed
+  one if set, else the last inside point). Nothing steers a ship that is already outside back in. Goals that go through it: move orders,
+  the attack routines, boarding, docking, towing, exploring, lifeboat launch. Goals that do not: **a script's path (`Follow Path`)**, the collision
+  avoider's detour, a fleet follower's formation slot and a dragon's flee. Each ship keeps these as separate followers with the restriction on or off,
+  and the retail saved games write that setting per ship: on for its ordinary follower, off for the scripted-path and the avoidance one, in every ship
+  of every save looked at. Mission 9 depends on it: its ironclads are given their retreat path while still held in their fight zone, which the same
+  rule clears only afterwards; clamped, they stop at the zone's edge and the mission never goes on.
+- **`Follow Path` by mover** (#951). If the group's first member belongs to a fleet with members, only the fleet's first member takes the
+  path and the fleet follows its leader in formation. Otherwise each member takes it in its own mover: ships and dragons on the follower above
+  (not clamped), space animals on their own follower, rocks on their path controller (with every follow mode); the closest start is chosen per
+  mover (rocks from the group's centroid first, docs/re/asteroids.md). A ship's own setup path (`State Init Setup Ship`) never goes to its leader. Remake: `rules/systems/mission_ai.rs` `follow_path`. PROVISIONAL: this engine puts every ship of an owner in one fleet roster, so
+  "a fleet with members" is read as a fleet whose members other than the leader hold formation (`Set FleetFormation Type` with hold, as
+  mission 1's Big Ships do).
 - **The human captain is held at a border.** At every captain think (0.5 s), for the fleet's human-captain ship that is outside its border zone, the throttle is set to zero;
   if it is the primary ship the helmsman's off-course line is spoken. Nothing steers the ship back: it coasts, and the player's throttle is zeroed again on the next think. A flag
-  on the captain that could switch this off was never found set for ships. Remake: `leash_player` steers the player's ship back toward the zone instead (Different, PROVISIONAL; the
-  original's rule is not built because the player's recovery under a zeroed throttle was not observed).
+  on the captain that could switch this off was never found set for ships. With the default zone this is what stops the human at the edge of the world.
+- Remake: `border.rs` (`Zone::clamp` through `Ship::set_course`, `think` for the human's throttle; the helm line in `crew.rs`). PROVISIONAL: the
+  default zone is unchecked in play (planned: order a ship beyond the world box and read its stored waypoint); a ship outside that was never inside
+  and has no fixed point keeps the waypoint it was given (the original's start value of the last inside point is unknown); the not-retail
+  `OP Follow Group` station is followed unclamped like a formation slot; the refused (red) order cursor for a point outside the zone is not drawn.
+  Dragons share the follower and its zone (docs/re/dragons.md "Movement"); their flee to the return point skips the clamp.
 - **Simple attack routine.** A stand-off attack (stand-off U(100, 250) for non-ship targets, or U(0.75 x mean effective range, mean long range) for ships, circling a random side, 1 % chance
   per update of re-drawing both) exists in the code but nothing selects it for a captain: no stance, order or chooser reaches it. Its only live effect is that creating a ship captain draws the
   follower's minimum throttle from U(0.65, 0.75) and its maximum as 1.0 (the remake's per-ship throttle draw). Nothing to build.

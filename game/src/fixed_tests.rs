@@ -108,50 +108,7 @@ fn messages_survive_zero_tick_frames_and_are_not_replayed_in_catch_up() {
 
 /// A hand-authored class for tests that need a `Library` (no imported assets).
 pub(crate) fn synthetic_class() -> data::Class {
-    data::Class {
-        name: "Synthetic".into(),
-        race: String::new(),
-        skirmish: false,
-        glb: String::new(),
-        scene: None,
-        mounts: vec![],
-        sections: vec![],
-        core_hp: 100.0,
-        phys: data::Physics { mass: 10.0, thrust: 30.0, max_speed: 10.0, rot_friction: 1.0, max_ang_acc: 0.2 },
-        centre: Vec3::ZERO,
-        radius: 1.0,
-        hull_bound: 1.0,
-        engage: 0.0,
-        flag: None,
-        engines: vec![],
-        wake: vec![],
-        explosion_fx: None,
-        engine_snd: [None, None, None],
-        ring: 1.0,
-        sight: 100.0,
-        repair_fx: None,
-        cloakable: false,
-        fuel: false,
-        cloak_points: None,
-        points: 0,
-        crew_posts: 0,
-        display_name: None,
-        icon: None,
-        length: 2.0,
-        bow: 1.0,
-        collision_bounds: [Vec3::splat(-1.0), Vec3::splat(1.0)],
-        mass_centre: Vec3::ZERO,
-        lifeboats: 0,
-        is_lifeboat: false,
-        sphere: (Vec3::ZERO, 1.0),
-        pick_distance: 0.0,
-        tow_points: [Vec3::ZERO; 2],
-        homing_point: Vec3::ZERO,
-        crew: [0; 8],
-        boarding_points: vec![],
-        crew_nodes: vec![],
-        lamps: vec![],
-    }
+    data::Class::bare("Synthetic")
 }
 
 fn moving_ship() -> (App, Entity) {
@@ -161,7 +118,10 @@ fn moving_ship() -> (App, Entity) {
     let mut app = clock();
     app.insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() })
         .add_systems(FixedUpdate, collision::sail.in_set(BattleSet::Simulate));
-    let e = app.world_mut().spawn((ship, Health { sections: vec![], core: 100.0, destroyed: false }, Transform::default(), collision::Drift::default(), PlayerShip)).id();
+    let e = app
+        .world_mut()
+        .spawn((ship, Health { sections: vec![], core: 100.0, destroyed: false, struck: false }, Transform::default(), collision::Drift::default(), PlayerShip))
+        .id();
     (app, e)
 }
 
@@ -181,7 +141,7 @@ fn ship_motion_is_identical_for_one_large_frame_and_ten_small_frames() {
     assert_eq!(large.world().resource::<Time<Fixed>>().elapsed(), BATTLE_TICK * 3);
 }
 
-fn frame_micros(app: &mut App, us: u64) {
+pub(crate) fn frame_micros(app: &mut App, us: u64) {
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_micros(us)));
     app.update();
 }
@@ -201,7 +161,7 @@ fn see_end(q: Query<&Transform, With<Ship>>, mut view: ResMut<TickView>) {
     view.end.push(*q.single().unwrap());
 }
 
-fn interpolated_ship() -> (App, Entity) {
+pub(crate) fn interpolated_ship() -> (App, Entity) {
     let (mut app, e) = moving_ship();
     app.add_plugins(interpolate::plugin).init_resource::<TickView>().add_systems(FixedUpdate, (see_start.in_set(BattleSet::Commands), see_end.after(BattleSet::Simulate)));
     (app, e)
@@ -374,7 +334,10 @@ fn a_mover_below_the_floor_is_queued_after_its_step_and_removed_next_tick() {
     let e = app.world_mut().spawn((rock, Transform::from_xyz(0.0, MAP_FLOOR + 0.1, 0.0))).id();
     app.add_systems(
         FixedUpdate,
-        ((move |mut q: Query<&mut Transform>| q.get_mut(e).iter_mut().for_each(|t| t.translation.y -= 0.2)).in_set(BattleSet::Forces), out_of_map.in_set(BattleSet::Simulate)),
+        (
+            (move |mut q: Query<&mut Transform>| q.get_mut(e).iter_mut().for_each(|t| t.translation.y -= 0.2)).in_set(BattleSet::Forces),
+            crate::battle::out_of_map.in_set(BattleSet::Simulate),
+        ),
     );
     frame(&mut app, 33);
     assert!(app.world().get::<Removed>(e).is_some(), "past the floor after its step: queued");
@@ -416,13 +379,12 @@ fn in_a_match_the_rules_run_inside_every_tick() {
         .add_systems(FixedUpdate, (|mut o: ResMut<Order>| o.0.push("move")).in_set(BattleSet::Simulate));
     crate::battle::schedule_rules(&mut app, |mut o: ResMut<Order>| o.0.push("rules"), On);
     let take = |app: &mut App| std::mem::take(&mut app.world_mut().resource_mut::<Order>().0);
-    let human = |owner: &str, side| crate::commands::Player { owner: owner.into(), side, human: true };
     let mut players = crate::commands::Players::default();
-    players.list.insert(crate::commands::PlayerId(0), human("Reds", Side::Player));
+    players.list.insert(crate::commands::PlayerId(0), crate::commands::Player { side: Side::Player, human: true });
     app.insert_resource(players.clone());
     frame(&mut app, 66);
     assert_eq!(take(&mut app), ["tick", "move", "tick", "move", "rules"], "one human: once per frame, after the ticks");
-    players.list.insert(crate::commands::PlayerId(1), human("Blues", Side(1)));
+    players.list.insert(crate::commands::PlayerId(1), crate::commands::Player { side: Side(1), human: true });
     app.insert_resource(players);
     frame(&mut app, 66);
     assert_eq!(take(&mut app), ["tick", "rules", "move", "tick", "rules", "move"], "a match: inside each tick, before movement");

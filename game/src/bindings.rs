@@ -119,6 +119,8 @@ pub enum Act {
     AutoFire,
     /// Not retail: opens the developer console (`rules/console.rs`). F12 always opens it too.
     Console,
+    /// Opens and closes the mission's journal (`menu/journal.rs`, #913).
+    Journal,
 }
 
 /// Retail list order. `Secondary(n)` rows are generated; see `table()`.
@@ -151,6 +153,9 @@ fn table() -> Vec<(Act, String, KeyCode)> {
         (Act::AttackOnly, "Attack Only Mode".into(), AltLeft),
         (Act::AutoFire, "Auto Fire On / Off".into(), KeyA),
         (Act::Console, "Open Developer Console".into(), Backquote),
+        // Retail's input name; its Control Options screen does not list it, and its default profile binds it to Ctrl+Shift+2, a chord
+        // this list cannot hold. PROVISIONAL: the L key.
+        (Act::Journal, "Show Journal Screen".into(), KeyL),
     ]);
     t
 }
@@ -232,7 +237,7 @@ mod tests {
     #[test]
     fn defaults_are_unique_and_named() {
         let b = Bindings::default();
-        assert_eq!(b.rows.len(), 31);
+        assert_eq!(b.rows.len(), 32);
         for r in &b.rows {
             assert!(bindable(r.2), "{}", r.1);
             assert_eq!(b.rows.iter().filter(|o| o.2 == r.2).count(), 1, "{}", r.1);
