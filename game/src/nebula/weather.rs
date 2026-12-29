@@ -72,7 +72,7 @@ pub(super) fn due(since: &mut f32, period: f32, dt: f32) -> bool {
     fire
 }
 
-/// A ship of collision radius `radius` is hit by a meteor pulse when its draw is under this: 2 x radius / 80.
+/// A ship of render radius `radius` (`Class::render_radius`) is hit by a meteor pulse when its draw is under this: 2 x radius / 80.
 pub fn meteor_hit_chance(radius: f32) -> f32 {
     2.0 * radius / METEOR_HIT_MODIFIER
 }
@@ -151,10 +151,9 @@ pub fn depth_factor(distance: f32, radius: f32) -> f32 {
 }
 
 /// Every nebula object is an obstacle for the computer captains: it has no collision shape, so it is the default unit bounding
-/// sphere, (centre, radius 1). PROVISIONAL: the sphere sits at the polygon's centre (moved with the nebula), not at the nebula
-/// object's map position, which is not exported.
+/// sphere, (centre, radius 1), at the nebula object's position (moved with the nebula).
 pub fn avoid_spheres(storms: &Storms, shift: &StormShift) -> Vec<(Vec3, f32)> {
-    storms.0.iter().filter(|n| !n.region.0.is_empty()).map(|n| (n.centre + shift.0.get(&n.name).map_or(Vec3::ZERO, |s| s.0), 1.0)).collect()
+    storms.0.iter().filter(|n| !n.region.0.is_empty()).map(|n| (n.pos + shift.0.get(&n.name).map_or(Vec3::ZERO, |s| s.0), 1.0)).collect()
 }
 
 type ShipQuery<'w, 's> = Query<'w, 's, (Entity, &'static mut Transform, &'static crate::Ship, &'static crate::combat::Health, Option<&'static crate::campaign::MissionShip>)>;
@@ -251,7 +250,7 @@ pub(super) fn storms(
             for e in &l.inside {
                 let Some((e, tf, ship, ..)) = listed(&ships, *e) else { continue };
                 let class = &lib.classes[ship.class];
-                if class.sections.is_empty() || rng.f() >= meteor_hit_chance(class.radius) {
+                if class.sections.is_empty() || rng.f() >= meteor_hit_chance(class.render_radius) {
                     continue;
                 }
                 let section = meteor_section(rng.bits(), class.sections.len());
@@ -265,8 +264,8 @@ pub(super) fn storms(
                 }
             }
         }
-        // Wind damage: every cloth section of every listed ship beyond 5 % of the radius, once per pulse.
-        if storm.winds && storm.wind_damage_frequency > 0.0 && due(&mut l.since[2], storm.wind_damage_frequency, dt) {
+        // Wind damage: every cloth section of every listed ship beyond 5 % of the radius, once per pulse (every tick at period 0).
+        if storm.winds && due(&mut l.since[2], storm.wind_damage_frequency, dt) {
             for e in &l.inside {
                 let Some((e, tf, ship, ..)) = listed(&ships, *e) else { continue };
                 if tf.translation.distance(n.centre + offset) <= WIND_CALM * n.radius {

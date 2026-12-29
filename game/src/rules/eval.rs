@@ -24,6 +24,9 @@ use state::Runs;
 pub use state::Script;
 pub use types::*;
 
+/// The name 'Set Current Objective Point On Ship' gives the points it adds (one fixed name; a mission's own points never use it).
+pub(in crate::rules) const SHIP_POINT: &str = "OBJECTIVE POINT ON SHIP";
+
 impl Script {
     pub fn new(data: &Value, media: Value) -> Script {
         let player = data["player_start"]["name"].as_str().unwrap_or(PLAYER).to_string();
@@ -118,7 +121,9 @@ impl Script {
             hits: HashMap::new(),
             hits_by: HashMap::new(),
             fired_at: HashMap::new(),
-            prev_inside: HashMap::new(),
+            latches: HashMap::new(),
+            gun_hit: HashMap::new(),
+            kill_counts: HashMap::new(),
             entered: HashMap::new(),
             belt: HashMap::new(),
             groups,
@@ -129,16 +134,20 @@ impl Script {
             destroyed: vec![],
             sunk: vec![],
             teams: HashMap::new(),
-            team_points: HashMap::new(),
+            scores: HashMap::new(),
             team_objectives: HashMap::new(),
             events: HashMap::new(),
             consume: vec![],
             players: players.iter().map(|p| p.to_string()).collect(),
             group_names: data["groups"].as_object().into_iter().flat_map(|g| g.keys().cloned()).collect(),
-            point_on: None,
-            point_pos: None,
+            group_order: data["groups"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(name, ids)| (name.clone(), ids.as_array().into_iter().flatten().filter_map(Value::as_i64).collect()))
+                .collect(),
+            gun_pending: vec![],
             kills: HashMap::new(),
-            hint: String::new(),
             warned: HashSet::new(),
             radar: true,
             crew_speech: true,
@@ -172,6 +181,13 @@ impl Script {
         let voice = if opening { None } else { self.speech_tick(dt) };
         let mut out = vec![];
         let mut w = w.to_vec();
+        // A ship's gunfire clock starts when it is created, and restarts at each gunfire hit since the last step ('Group Under Attack').
+        for u in w.iter().filter(|u| u.is_ship()) {
+            self.gun_hit.entry(u.e).or_insert(self.time);
+        }
+        for e in std::mem::take(&mut self.gun_pending) {
+            self.gun_hit.insert(e, self.time);
+        }
         let rules = std::mem::take(&mut self.rules);
         if first_step {
             self.audit(&rules, &w);
@@ -189,18 +205,11 @@ impl Script {
                 }
                 continue;
             }
-            let mut ok = true;
+            // The conditions in file order, up to the first false one: a condition after it is not evaluated this pass, so an edge
+            // condition's first evaluation is the first pass it is reached (docs/re/campaign.md "Rule order").
             self.consume.clear();
-            let mut failed = vec![];
-            for (ci, c) in r.conds.iter().enumerate() {
-                if !self.cond(c, &w, !r.once) {
-                    ok = false;
-                    if self.diag.active() {
-                        failed.push(ci);
-                    }
-                }
-            } // evaluate all: Enter Volume edge state must advance
-            if !ok {
+            let failed: Vec<usize> = r.conds.iter().position(|c| !self.cond(c, &w, !r.once)).into_iter().collect();
+            if !failed.is_empty() {
                 if self.diag.active() {
                     self.trace_waiting(i, r, &failed, &w);
                 }
@@ -234,7 +243,6 @@ impl Script {
         let first = |spec: Option<&str>| members(&w, spec?).into_iter().find(|u| u.alive).map(|u| u.e);
         self.cam.attach_e = first(self.cam.attach.as_ref().map(|a| a.0.as_str()));
         self.cam.focus_e = first(self.cam.focus_unit.as_deref());
-        self.point_pos = self.point_on.as_deref().and_then(|sp| members(&w, sp).into_iter().find(|u| u.alive)).map(|u| u.pos);
         for (tower, towed) in std::mem::take(&mut self.tow_specs) {
             if let (Some(a), Some(bb)) = (ids(&w, &tower).first(), ids(&w, &towed).first()) {
                 out.push(Fx::Tow(*a, *bb));

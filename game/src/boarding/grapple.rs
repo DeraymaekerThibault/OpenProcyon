@@ -1,7 +1,6 @@
 //! Harpoon range and bearing, the grapple flight and the winch that reels hulls together.
 use super::*;
 use crate::EngineOrder;
-use crate::data::GunFamily;
 use bevy::math::ops;
 
 /// Boarder and target must be this close (hull surface to hull surface) and this slow relative to each other.
@@ -83,6 +82,11 @@ pub(super) fn in_range(lib: &Library, boarder: &Body, target: &Body, target_poin
         target_points.iter().any(|p| boarder.0.translation.distance(target.0.transform_point(*p)) - rb < BASE_RANGE) && vb.length() < BASE_SPEED
     }
 }
+/// Whether gun `gun` is a harpoon gun, which grapples (`GunDef::grapple`: it has a second bullet, the grappling harpoon that carries
+/// the line). Every retail gun with one is a harpoon gun, and every harpoon gun has one.
+pub(crate) fn fires_harpoon(lib: &Library, gun: &str) -> bool {
+    lib.guns.get(gun).is_some_and(|g| g.grapple)
+}
 /// The ship's live harpoon mounts (a gun whose section still stands) with the gun fitted there.
 fn harpoons<'a>(lib: &'a Library, ship: &Ship, health: &'a Health, guns: Option<&'a crate::combat::GunStates>) -> impl Iterator<Item = (&'a crate::data::Mount, &'a str)> {
     lib.classes[ship.class]
@@ -90,18 +94,13 @@ fn harpoons<'a>(lib: &'a Library, ship: &Ship, health: &'a Health, guns: Option<
         .iter()
         .enumerate()
         .map(move |(i, m)| (m, guns.map_or(m.gun.as_str(), |g| g.gun(i))))
-        .filter(|(m, gun)| lib.family(gun) == GunFamily::Harpoon && m.parent.is_none_or(|p| health.sections[p] > 0.0))
+        .filter(|(m, gun)| fires_harpoon(lib, gun) && m.parent.is_none_or(|p| health.sections[p] > 0.0))
 }
 /// How many grapples the ship may hold: every gun bank whose first working gun (the first of its mounts whose section still stands)
 /// fires the grappling harpoon adds all its guns, working or not.
 pub(super) fn grapple_limit(lib: &Library, ship: &Ship, health: &Health, guns: Option<&crate::combat::GunStates>) -> usize {
     let mounts = &lib.classes[ship.class].mounts;
-    bank_limit(
-        mounts
-            .iter()
-            .enumerate()
-            .map(|(i, m)| (m.bank, m.parent.is_none_or(|p| health.sections[p] > 0.0), lib.family(guns.map_or(m.gun.as_str(), |g| g.gun(i))) == GunFamily::Harpoon)),
-    )
+    bank_limit(mounts.iter().enumerate().map(|(i, m)| (m.bank, m.parent.is_none_or(|p| health.sections[p] > 0.0), fires_harpoon(lib, guns.map_or(m.gun.as_str(), |g| g.gun(i))))))
 }
 /// `grapple_limit` over (bank, working, fires the harpoon) per gun, in mount order.
 pub(super) fn bank_limit(guns: impl Iterator<Item = (usize, bool, bool)>) -> usize {
@@ -137,10 +136,15 @@ pub(super) fn grapple_orders(
     mut commands: Commands,
     lib: Res<Library>,
     (mut sfx, mut shoot): (MessageWriter<Sfx>, MessageWriter<crate::combat::Shoot>),
-    mut orders: Query<(Entity, &GrappleOrder, &mut Ship, &Transform, &Health, Option<&crate::combat::GunStates>)>,
+    mut orders: Query<(Entity, &GrappleOrder, &crate::helm::Order, &mut Ship, &Transform, &Health, Option<&crate::combat::GunStates>)>,
     others: Query<(&Transform, &Ship, &Health, Option<&Drift>), Without<GrappleOrder>>,
 ) {
-    for (e, order, mut ship, tf, health, guns) in &mut orders {
+    for (e, order, slot, mut ship, tf, health, guns) in &mut orders {
+        if *slot != crate::helm::Order::Grapple(order.0) {
+            // A new order ended the grapple order (#288): no harpoon is fired.
+            commands.entity(e).remove::<GrappleOrder>();
+            continue;
+        }
         let Ok((ttf, tship, thealth, tdrift)) = others.get(order.0) else {
             commands.entity(e).remove::<GrappleOrder>();
             continue;
@@ -159,18 +163,17 @@ pub(super) fn grapple_orders(
         // centres within it), then brings a harpoon to bear and fires.
         let surface = tf.translation.distance(ttf.translation) - lib.classes[ship.class].radius - lib.classes[tship.class].radius;
         if surface > reach {
-            ship.waypoints = vec![ttf.translation];
-            ship.order = EngineOrder::Full;
+            crate::helm::steer_to(&mut ship, tf.translation, ttf.translation, EngineOrder::Full);
             continue;
         }
         let tvel = velocity(&(ttf, Some(tship), tdrift));
         if fire_hook(&mut commands, &lib, (&mut shoot, &mut sfx), (e, &ship, health, guns, tf), (order.0, ttf.translation, tvel)) {
-            ship.halt();
+            crate::helm::halt(&mut ship);
             commands.entity(e).remove::<GrappleOrder>();
         } else if let Some(heading) = bearing_heading(&lib, &ship, health, guns, tf.translation, ttf.translation) {
             // No harpoon covers the target (they face the beam or the stern): turn slowly until the nearest one does.
-            ship.waypoints = vec![tf.translation + Vec3::new(-ops::sin(heading), 0.0, -ops::cos(heading)) * TURN_LEG];
-            ship.order = EngineOrder::Slow;
+            let ahead = tf.translation + Vec3::new(-ops::sin(heading), 0.0, -ops::cos(heading)) * TURN_LEG;
+            crate::helm::steer_to(&mut ship, tf.translation, ahead, EngineOrder::Slow);
         }
     }
 }

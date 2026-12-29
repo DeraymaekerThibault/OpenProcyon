@@ -235,6 +235,10 @@ impl Obstacle {
     }
 }
 impl Shapes {
+    /// The local box (`[min, max]`) of an object type, if it has a shape.
+    pub fn bounds(&self, name: &str) -> Option<[Vec3; 2]> {
+        self.0.get(name).map(|s| [Vec3::from_array(s.min), Vec3::from_array(s.max)])
+    }
     pub fn obstacle(&self, name: &str, tf: &Transform) -> Option<Obstacle> {
         let s = self.0.get(name)?;
         // Tumbling box obstacles need their actual 3D faces, not a yaw-only footprint.
@@ -440,6 +444,15 @@ pub fn clear_prefix(bounds: [Vec3; 2], path: &[Transform], scenery: &[&Obstacle]
     path.iter().position(|tf| touches(bounds, tf, scenery)).unwrap_or(path.len())
 }
 
+/// One push of a box `bounds` placed by `tf` out of land or a base (`None` without contact): along the horizontal normal of the box tree
+/// (one step, docs/re/collision.md), or of the nearest triangle contact for scenery without a tree.
+pub(crate) fn push_out(bounds: [Vec3; 2], tf: &Transform, obstacle: &Obstacle) -> Option<Vec3> {
+    if !obstacle.tree.is_empty() {
+        return tree::land_push(&obstacle.tree, &tree::Box3::placed(bounds, tf));
+    }
+    closest_contact(static_contacts(&box_body(bounds, tf), obstacle)).map(|c| c.push.with_y(0.0))
+}
+
 /// How far ship box `a` moves away from ship box `b` in full (the other moves the opposite way, by mass): depth x |cos| along the
 /// horizontal part of the least-penetration normal, none when the boxes do not touch.
 fn hull_push(a: &tree::Box3, b: &tree::Box3) -> Option<Vec3> {
@@ -538,7 +551,7 @@ pub fn sail(
     mut rng: Option<ResMut<crate::combat::SimRng>>,
     flags: Query<(Has<Pinned>, Has<Ghost>)>,
     mut rams: Option<ResMut<Messages<Ram>>>,
-    captains: Query<&crate::campaign::MissionShip>,
+    captains: Query<(&crate::helm::Helmsman, &crate::helm::Order)>,
     (mut avoiders, mut rammed, mut moved, dying, mut broken, spawn_order): (
         Local<HashMap<Entity, avoid::Avoid>>,
         Local<HashMap<Entity, f32>>,
@@ -576,7 +589,7 @@ pub fn sail(
     let mut stopped = std::collections::HashSet::new();
     if cinematic {
         for (e, mut ship, _, _, mut drift, _) in &mut ships {
-            if !captains.get(e).is_ok_and(|m| (m.stop_at_end || m.looping.is_some()) && !ship.waypoints.is_empty()) {
+            if !captains.get(e).is_ok_and(|(m, o)| (m.stop_at_end || o.looping().is_some()) && !ship.waypoints.is_empty()) {
                 ship.speed = 0.0;
                 ship.ang_vel = 0.0;
                 drift.0 = Vec3::ZERO;
@@ -691,6 +704,7 @@ pub fn sail(
                 if (d - tf.translation).with_y(0.0).length() < (s.speed.abs() * 3.0).max(lib.classes[s.class].radius) {
                     a.detour = None;
                 } else {
+                    // The avoider's detour is not clamped to the ship's border zone (docs/re/movement.md "Border zone").
                     s.waypoints.insert(0, d);
                 }
             }
@@ -727,6 +741,11 @@ pub fn sail(
             continue;
         }
         let class = &lib.classes[s.class];
+        let course = crate::ship::Course {
+            loops: captains.get(e).is_ok_and(|(_, o)| o.looping().is_some()),
+            detour: avoiders.get(&e).and_then(|a| a.detour),
+            own: captains.get(e).is_ok_and(|(h, _)| h.own_course.is_some() && s.waypoints.last() == h.own_course.as_ref()),
+        };
         let towed = tows.iter().any(|link| link.1 == e);
         if s.towed != towed {
             s.towed = towed;
@@ -742,11 +761,11 @@ pub fn sail(
             s.heading += dir * (class.phys.max_ang_acc / class.phys.rot_friction.max(1e-3)).sqrt() / 3.0 * substep;
             tf.rotation = Quat::from_rotation_y(s.heading);
         } else if let Some(wreck) = sinking.and_then(|k| k.drive_health(health)) {
-            crate::ship::helm_step(&mut s, &mut tf, class, &wreck, substep, true);
+            crate::ship::helm_step(&mut s, &mut tf, class, &wreck, substep, true, course);
             tf.rotation = Quat::from_rotation_y(s.heading); // the roll of a sinking hull is the break-up clip's, not the helm's
         } else {
             let ai = sinking.is_some() || !humans(e);
-            crate::ship::helm_step(&mut s, &mut tf, class, health, substep, ai);
+            crate::ship::helm_step(&mut s, &mut tf, class, health, substep, ai, course);
             if sinking.is_some() {
                 tf.rotation = Quat::from_rotation_y(s.heading);
             }

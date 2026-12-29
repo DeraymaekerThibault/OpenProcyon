@@ -64,7 +64,7 @@ pub(super) fn ai_boarding(
                 fire_hook(&mut commands, &lib, (&mut shoot, &mut sfx), (e, ship, health, guns, tf), (t, ttf.translation, tvel));
             }
             if strong && boarders.can_board(e, t) && rng.f() < per_tick(AI_BOARD_CHANCE, dt) {
-                msg.write(BoardMsg::Board { boarder: e, target: t });
+                msg.write(BoardMsg::Engage { boarder: e, target: t });
             }
         }
     }

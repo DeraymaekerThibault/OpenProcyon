@@ -79,9 +79,9 @@ pub struct Script {
     /// Star map switches set by rules: the current objective point's visibility (PROVISIONAL default shown) and per-name map text visibility.
     pub point_on_map: bool,
     pub map_text: HashMap<String, bool>,
-    /// Skirmish `Setup Team Objective`: team name id -> (current objective point name, active task names). A setup activates its task
-    /// (older ones stay active), sets the point when the name exists in the map and clears it for "NO OBJECTIVE POINT"; any other
-    /// unknown name leaves the point as it was (decoded).
+    /// `Setup Team Objective`: team name id -> (current objective point name, active task names), kept only for the teams of the
+    /// battle's humans (each machine shows its own human's team). A setup activates its task (older ones stay active), sets the point
+    /// when the name exists in the map and clears it for "NO OBJECTIVE POINT"; any other unknown name leaves the point as it was.
     pub(in crate::rules) team_objectives: HashMap<String, (String, Vec<String>)>,
     pub(in crate::rules) hold_fire: HashSet<Owner>,
     /// The battle's alliance table while the script steps (the ECS lends it the `alliances::Alliances` resource: `lend`); a script
@@ -119,8 +119,15 @@ pub struct Script {
     pub(in crate::rules) in_nebula: HashSet<Entity>,
     pub(in crate::rules) hits: HashMap<Entity, u32>,
     pub(in crate::rules) hits_by: HashMap<(String, Entity), u32>,
+    /// Per ship, the script time of the last gunfire hit (a bullet or shell impact), starting at the time the ship was first seen
+    /// ('Group Under Attack').
+    pub(in crate::rules) gun_hit: HashMap<Entity, f32>,
+    /// Per player name and object kind, the kills the battle statistics counted (`stats::GameStats`): 'Player World Object Kill Count'.
+    pub(in crate::rules) kill_counts: HashMap<(String, crate::stats::Kind), u32>,
     pub(in crate::rules) fired_at: HashMap<Entity, (f32, Entity)>,
-    pub(in crate::rules) prev_inside: HashMap<(String, usize), bool>,
+    /// The latch of each edge condition (Enter / Exit Volume, Team Member Enters Volume, Group Destroyed), per condition instance
+    /// (`latch_key`); absent until the condition's first evaluation.
+    pub(in crate::rules) latches: HashMap<usize, bool>,
     /// 'All Units from Group have entered trigger volume Once': members seen inside, per group|volume.
     pub(in crate::rules) entered: HashMap<Entered, HashSet<Entity>>,
     /// Every asteroid seen, with the group names it answered to (a destroyed rock leaves the unit list but still counts as attacked).
@@ -128,6 +135,10 @@ pub struct Script {
     /// TWT named groups by world object id (a unit also answers to its current owner, `matches`).
     pub(in crate::rules) groups: HashMap<i64, Vec<GroupName>>,
     pub(in crate::rules) group_names: HashSet<String>,
+    /// Each named TWT group's world object ids in the order the map lists them: the group order of 'Group/Unit has X damage'.
+    pub(in crate::rules) group_order: HashMap<String, Vec<i64>>,
+    /// Ships hit by gunfire since the last step; the step stamps them with its time (`gun_hit`).
+    pub(in crate::rules) gun_pending: Vec<Entity>,
     /// Lifeboats saved as the original tallies them: (collecting player, lifeboat owner, count). The only source of the rules'
     /// capture counts: no boarding, of a ship or a base, touches it (#941).
     pub(in crate::rules) lifeboats_saved: Vec<(Owner, Owner, u32)>,
@@ -145,8 +156,9 @@ pub struct Script {
     /// The map's teams: team name id -> its players (`set_teams`), on every map. A team condition naming a team not in this list holds
     /// for nobody.
     pub(in crate::rules) teams: HashMap<String, Vec<Owner>>,
-    /// 'Grant Team X Points' totals per team name id ('Team has X points').
-    pub team_points: HashMap<String, i32>,
+    /// Each player's score: 'Grant Team X Points' adds the points shared over the team's players ('Team has X points' sums them,
+    /// 'Team With Most Points Wins' compares them).
+    pub(in crate::rules) scores: HashMap<Owner, f64>,
     /// Event conditions (kills, captures, per-unit volume entries): events seen and events already reported, per condition key.
     /// PROVISIONAL: a rule that fires reports one pending event, so a repeating rule fires once per event.
     pub(in crate::rules) events: HashMap<EventKey, (u32, u32)>,
@@ -154,11 +166,7 @@ pub struct Script {
     pub(in crate::rules) consume: Vec<EventKey>,
     /// The TWT's players (the capture conditions credit a captor's allies too).
     pub(in crate::rules) players: Vec<String>,
-    /// 'Set Current Objective Point On Ship': the objective marker follows this unit (`point_pos`).
-    pub(in crate::rules) point_on: Option<String>,
-    pub point_pos: Option<Vec3>,
     pub(in crate::rules) kills: HashMap<(String, bool), u32>,
-    pub hint: String,
     pub(in crate::rules) warned: HashSet<String>,
     /// 'Set Radar Active State': radar contacts shown.
     pub radar: bool,
@@ -202,7 +210,7 @@ impl Script {
                 None => self.sunk.push(u.clone()),
             }
         }
-        let gone: Vec<Unit> = self.sunk.iter().filter(|k| !w.iter().any(|u| u.e == k.e)).cloned().collect();
+        let gone: Vec<Unit> = self.sunk.iter().filter(|k| !w.iter().any(|u| u.e == k.e)).map(|k| Unit { removed: true, ..k.clone() }).collect();
         w.extend(gone);
     }
     /// Adds TWT groups and resolves owner/group name collisions for rule selectors.
@@ -226,9 +234,19 @@ impl Script {
         let owner_counts = !self.named_group(owner) || owner == self.player;
         selects(spec, name, primary, owner, owner_counts, || self.groups.get(&id).is_some_and(|g| g.iter().any(|g| g == spec)))
     }
+    /// The map's `media.json` (its lines, end messages, ship names and journal).
+    pub fn media(&self) -> &Value {
+        &self.media
+    }
     /// Talking-head sprite of the line being spoken: the TWT speech event's FaceTexture (media `face`), if exported.
     pub(in crate::rules) fn face(&self) -> Option<&str> {
         self.media["speech"][self.speaking.as_ref()?.0.as_str()]["face"].as_str()
+    }
+    /// Which talking head says the line being spoken: the TWT speech event's location (media `head`): 0 the floating head at the top
+    /// left, 1 the docked portal (a floating head at the bottom right while the cutscene bars are up). Without one: 1 (#913).
+    pub(in crate::rules) fn head(&self) -> u8 {
+        let head = &self.media["speech"][self.speaking.as_ref().map_or("", |s| s.0.as_str())]["head"];
+        if head.as_i64() == Some(0) { 0 } else { 1 }
     }
     /// Subtitle colour (RGBA) of the line being spoken: the TWT speech event's 'Text Color' (media `color`), if exported.
     pub fn speech_colour(&self) -> Option<[f32; 4]> {
@@ -316,6 +334,16 @@ impl Script {
         let text = (!texts.is_empty()).then(|| texts.join("\n"));
         Some((position, text))
     }
+    /// A team's points: the sum of its players' scores ('Team has X points').
+    pub fn team_score(&self, team: &str) -> f64 {
+        self.teams.get(team).into_iter().flatten().map(|p| self.scores.get(p).copied().unwrap_or(0.0)).sum()
+    }
+    /// The current objective point (an index into the mission's points, which 'Set Current Objective Point On Ship' appends to): its
+    /// name and its world position.
+    pub fn objective(&self) -> Option<(&str, Vec3)> {
+        let p = &self.points[self.point?];
+        Some((p["Name"].as_str().unwrap_or(""), crate::game_to_bevy(&p["Position"])))
+    }
     /// The team (name id) `player` plays for.
     pub fn team_of(&self, player: &str) -> Option<&str> {
         self.teams.iter().find(|(_, p)| p.iter().any(|x| x == player)).map(|(n, _)| n.as_str())
@@ -391,8 +419,13 @@ impl Script {
         }
     }
 
-    pub fn record_hit(&mut self, shooter_owner: Option<&str>, victim: Entity) {
+    /// A damaging hit on `victim` by a ship of `shooter_owner`; `gun`: a bullet or shell impact (not a blast), which restarts the
+    /// victim's 'Group Under Attack' clock.
+    pub fn record_hit(&mut self, shooter_owner: Option<&str>, victim: Entity, gun: bool) {
         *self.hits.entry(victim).or_default() += 1;
+        if gun {
+            self.gun_pending.push(victim);
+        }
         if let Some(o) = shooter_owner {
             *self.hits_by.entry((o.into(), victim)).or_default() += 1;
         }
@@ -616,29 +649,70 @@ impl Script {
         None
     }
 
-    pub(super) fn group_in_volume(&mut self, c: &Value, w: &[Unit], entering: bool, repeating: bool) -> bool {
-        let key = (s(c, "Group Name").to_string() + "|" + s(c, "Volume Name"), 0);
+    /// 'Is Group In Volume' (docs/re/campaign.md "Volume conditions"): level-true while a member of the group is inside, or with
+    /// 'Entire Group' TRUE while every member is (an empty group then counts as all inside).
+    pub(super) fn group_in_volume(&self, c: &Value, w: &[Unit]) -> bool {
         let vol = self.volume(s(c, "Volume Name"));
-        let m = live_members(w, s(c, "Group Name"));
-        let all = !entering && b(c, "Entire Group");
-        let now = !m.is_empty() && if all { m.iter().all(|u| in_volume(vol, u.pos)) } else { m.iter().any(|u| in_volume(vol, u.pos)) };
-        // Hidden placement/reveal is not entry: track physical membership before applying visibility.
-        let inside = members(w, s(c, "Group Name")).into_iter().any(|u| u.alive && in_volume(vol, u.pos));
-        let armed = self.prev_inside.entry((key.0.clone(), 2)).or_insert(now);
-        *armed |= !inside;
-        let entered = *armed;
-        let was = self.prev_inside.insert(key, inside).unwrap_or(false);
-        if entering { now && if repeating { !was } else { entered } } else { now }
+        let m = present(w, s(c, "Group Name"));
+        let inside = m.iter().filter(|u| in_volume(vol, u.pos)).count();
+        if b(c, "Entire Group") { inside == m.len() } else { inside > 0 }
     }
 
-    pub(super) fn group_exited_volume(&mut self, c: &Value, w: &[Unit]) -> bool {
-        let key = (s(c, "Group Name").to_string() + "|" + s(c, "Volume Name"), 1);
-        let vol = self.volume(s(c, "Volume Name"));
-        let m = live_members(w, s(c, "Group Name"));
-        let now = !m.is_empty() && m.iter().any(|u| in_volume(vol, u.pos));
-        let was = self.prev_inside.insert(key, now).unwrap_or(false);
-        was && !now
+    /// 'Enter Volume' / 'Exit Volume' (`entering` false): whether a ship of the group is in the volume, as an edge of `latch`.
+    pub(super) fn group_volume_edge(&mut self, c: &Value, w: &[Unit], entering: bool) -> bool {
+        let name = s(c, "Volume Name");
+        if entering && !self.volumes.contains_key(name) && self.warned.insert(format!("no volume {name}")) {
+            error!("mission rules: 'Enter Volume' names no volume '{name}'; it reads as outside");
+        }
+        let vol = self.volume(name);
+        let inside = present_ships(w, s(c, "Group Name")).iter().any(|u| in_volume(vol, u.pos));
+        self.edge(c, inside, entering)
     }
+
+    /// An edge condition's answer from this pass's `inside` (docs/re/campaign.md "Volume conditions"): its first evaluation only
+    /// latches `inside` and is false; after it, entering holds on the pass outside turns inside, leaving on the pass inside turns
+    /// outside. The latch follows `inside` every pass.
+    pub(super) fn edge(&mut self, c: &Value, inside: bool, entering: bool) -> bool {
+        match self.latches.insert(latch_key(c), inside) {
+            None => false,
+            Some(was) => was != inside && inside == entering,
+        }
+    }
+
+    /// The present ships of `spec` in group order: a named group's in the order the map lists their ids, any other ships after them by
+    /// world object id, then by entity (spawned ships), so the order never depends on the ECS's query order. PROVISIONAL: the original's
+    /// order of an owner's ships (a player's fleet) is not read.
+    pub(super) fn ships_in_order<'a>(&self, w: &'a [Unit], spec: &str) -> Vec<&'a Unit> {
+        let listed = self.group_order.get(spec);
+        let mut m = present_ships(w, spec);
+        m.sort_by_key(|u| (listed.and_then(|l| l.iter().position(|id| *id == u.id && u.id >= 0)).unwrap_or(usize::MAX), u.id < 0, u.id, u.e.index()));
+        m
+    }
+
+    /// 'Group Destroyed' (docs/re/campaign.md): the first evaluation latches whether the group has a member at all; while latched it
+    /// holds on the pass the group is empty and unlatches, so it holds once ever, and never for a group empty at its first evaluation.
+    pub(super) fn group_destroyed(&mut self, c: &Value, w: &[Unit]) -> bool {
+        let has = !present(w, s(c, "Group Name")).is_empty();
+        let key = latch_key(c);
+        match self.latches.get(&key) {
+            None => {
+                self.latches.insert(key, has);
+                false
+            }
+            Some(true) if !has => {
+                self.latches.insert(key, false);
+                true
+            }
+            Some(_) => false,
+        }
+    }
+}
+
+/// One latch per condition instance: the address of the condition's JSON object. A mission's rules (and an engine-added task's
+/// conditions) are loaded once and their lists are never reallocated, so each condition keeps its address for the battle; two rules
+/// with the same condition keep separate latches, as in the original.
+fn latch_key(c: &Value) -> usize {
+    std::ptr::from_ref(c) as usize
 }
 
 /// A speech line as the Chat History shows it: `[ speaker ] text` when the event names a speaker, else the text alone (the subtitle

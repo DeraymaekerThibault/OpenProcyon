@@ -123,7 +123,7 @@ fn a_skirmish_script_sees_damage_vital_sections_and_bases_as_a_mission_does() {
 #[test]
 fn hit_and_fire_events_reach_a_skirmish_script() {
     let (mut app, ship, base) = skirmish_rules_app(serde_json::json!({"rules": []}));
-    app.world_mut().write_message(Hit { shooter: ship, victim: base, side: None });
+    app.world_mut().write_message(Hit { shooter: ship, victim: base, side: None, gun: true });
     app.world_mut().write_message(Fired { shooter: ship, target: Some(base), bullet: "Bullet_CannonBall_Light".into(), torpedo: false, mine: false });
     app.update();
     let sc = &app.world().resource::<BattleScript>().script;
@@ -175,7 +175,7 @@ fn a_group_throttle_sets_the_current_throttle_of_every_ship_on_every_map() {
             app.insert_resource(crate::scenario::Battle { campaign: false });
         }
         // The scripted captains run too: a computer ship without a target keeps the rules' throttle from tick to tick.
-        app.add_systems(Update, mission_ai.after(update));
+        app.add_systems(Update, (mission_ai, crate::helm::steer).chain().after(update));
         let own = order_ship(&mut app, 1, "Player0 Group", Vec3::ZERO);
         app.world_mut().entity_mut(own).insert(PlayerShip);
         let escort = order_ship(&mut app, 2, "Player0 Group", Vec3::new(30.0, 0.0, 0.0));
@@ -217,7 +217,7 @@ fn mission_two_attack_volume_changes_base_owner_and_gunfire_advances_the_story()
         .spawn((
             ship,
             Health::new(&lib.classes[class]),
-            Transform::from_xyz(-970.0, 0.0, 450.0),
+            Transform::from_xyz(-9000.0, 0.0, 9000.0),
             Visibility::Inherited,
             PlayerShip,
             MissionShip { id: 249, name: "RLS Comet".into(), visible: true, ..default() },
@@ -225,6 +225,9 @@ fn mission_two_attack_volume_changes_base_owner_and_gunfire_advances_the_story()
         .id();
     let base = app.world_mut().spawn((MissionBase::new(24, crate::alliance::NEUTRAL), Transform::default())).id();
     app.insert_resource(lib);
+    // 'Enter Volume' latches outside on its first evaluation, then the ship sails in.
+    app.update();
+    *app.world_mut().get_mut::<Transform>(player).unwrap() = Transform::from_xyz(-970.0, 0.0, 450.0);
     app.update();
     let owner = owner_of(&app, base);
     assert_eq!(owner, "SmugglerCampEnemy");
@@ -247,26 +250,20 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
         .init_resource::<Time>()
         .init_resource::<crate::environment::Sensors>()
         .add_systems(PreUpdate, crate::environment::refresh_sensors)
-        .add_systems(Update, mission_ai);
+        .add_systems(Update, (mission_ai, crate::helm::steer).chain());
     let ship = Ship { heading: 0.0, speed: 5.0, order: EngineOrder::Full, ..Ship::new(0, Side::Player) };
     let n = lib.classes[0].sections.len();
-    let health = || Health { sections: vec![1.0; n], core: 1.0, destroyed: false };
+    let health = || Health { sections: vec![1.0; n], core: 1.0, destroyed: false, struck: false };
     app.insert_resource(lib);
-    let ms = |stop, looping: Option<Vec<Vec3>>| MissionShip {
-        id: -1,
-        name: "Test".into(),
-        hold_fire: true,
-        visible: true,
-        stance: Stance::Dummy,
-        looping,
-        stop_at_end: stop,
-        ..Default::default()
-    };
-    let done = app.world_mut().spawn((ship.clone(), health(), Transform::default(), ms(true, None))).id();
-    let en_route = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -500.0)], ..ship }, health(), Transform::default(), ms(true, None))).id();
-    let turning = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, 500.0)], ..ship }, health(), Transform::default(), ms(true, None))).id();
-    let looping = app.world_mut().spawn((ship.clone(), health(), Transform::default(), ms(true, Some(vec![Vec3::new(0.0, 0.0, -500.0)])))).id();
-    let near = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -1.0)], ..ship }, health(), Transform::default(), ms(true, None))).id();
+    let ms = || MissionShip { id: -1, name: "Test".into(), hold_fire: true, visible: true, stance: Stance::Dummy, ..Default::default() };
+    let hm = |stop| crate::helm::Helmsman { stop_at_end: stop, ..default() };
+    let path = |looping: Option<Vec<Vec3>>| crate::helm::Order::Path { looping };
+    let done = app.world_mut().spawn((ship.clone(), health(), Transform::default(), ms(), hm(true), path(None))).id();
+    let en_route = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -500.0)], ..ship.clone() }, health(), Transform::default(), ms(), hm(true), path(None))).id();
+    let turning = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, 500.0)], ..ship.clone() }, health(), Transform::default(), ms(), hm(true), path(None))).id();
+    let looping = app.world_mut().spawn((ship.clone(), health(), Transform::default(), ms(), hm(true), path(Some(vec![Vec3::new(0.0, 0.0, -500.0)])))).id();
+    let near = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -1.0)], ..ship.clone() }, health(), Transform::default(), ms(), hm(true), path(None))).id();
+    let attack = || crate::helm::Order::Attack { groups: vec!["Target".into()], ram: false };
     let target = side_for(&app, "Target");
     let foe = app
         .world_mut()
@@ -281,18 +278,38 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
     let persistent = app
         .world_mut()
         .spawn((
-            Ship { waypoints: route.clone(), ..ship },
+            Ship { waypoints: route.clone(), ..ship.clone() },
             health(),
             Transform::from_xyz(300.0, 0.0, 0.0),
-            MissionShip { attack: vec!["Target".into()], stance: Stance::Persistent, ..ms(true, None) },
+            MissionShip { stance: Stance::Persistent, ..ms() },
+            hm(true),
+            attack(),
+        ))
+        .id();
+    // A held formation follower with the same order (#288): the order names its target too, and its course is the formation's.
+    let follower = app
+        .world_mut()
+        .spawn((
+            Ship { order: EngineOrder::Full, ..ship.clone() },
+            health(),
+            Transform::from_xyz(300.0, 0.0, 0.0),
+            MissionShip { stance: Stance::Persistent, throttle: Some(0.3), ..ms() },
+            hm(true),
+            attack(),
+            crate::ship::FleetPilot { hold: true, ..default() },
         ))
         .id();
     app.update();
     assert_eq!(app.world().get::<MissionShip>(persistent).unwrap().ordered, Some(foe), "the attack order names the target for the captain");
+    assert_eq!(app.world().get::<MissionShip>(follower).unwrap().ordered, Some(foe), "in formation too");
+    let f = app.world().get::<Ship>(follower).unwrap();
+    assert_eq!((f.waypoints.is_empty(), f.order, f.throttle), (true, EngineOrder::Full, None), "no loop, path end or script throttle");
     assert_eq!(app.world().get::<Ship>(persistent).unwrap().waypoints, route, "persistent attack order must not cancel the scripted swoop");
     let order = |e| app.world().get::<Ship>(e).unwrap().order;
     assert_eq!(order(done), EngineOrder::Stop, "finished route stops");
-    assert!(!app.world().get::<MissionShip>(done).unwrap().stop_at_end);
+    assert!(!app.world().get::<crate::helm::Helmsman>(done).unwrap().stop_at_end);
+    assert_eq!(app.world().get::<crate::helm::Order>(done), Some(&crate::helm::Order::None), "the path's end ends its order (#288)");
+    assert_eq!(app.world().get::<crate::helm::Order>(en_route), Some(&path(None)), "not yet at its end");
     assert_eq!(order(en_route), EngineOrder::Full, "still on its path");
     assert_eq!(app.world().get::<Ship>(en_route).unwrap().throttle, Some(1.0), "aligned with its point: full throttle");
     let held = app.world().get::<Ship>(turning).unwrap().throttle.unwrap();
@@ -306,16 +323,15 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
     let path = vec![Vec3::ZERO, Vec3::X * 290.0, Vec3::X * 500.0];
     let expected = path.clone();
     app.world_mut()
-        .run_system_once(move |mut ships: Query<RuleShip>, mut animals: Query<(Entity, &mut crate::environment::SpaceAnimal, &mut Transform, &mut Visibility), Without<Ship>>| {
-            follow_path(&mut ships, &mut animals, &[persistent], &path, true, true);
+        .run_system_once(move |mut ships: Query<RuleShip>, mut animals: apply::Animals, mut dragons: apply::Dragons| {
+            follow_path(&mut ships, &mut animals, &mut dragons, None, true, &[persistent], &path, true, crate::combat::PathMode::Loop);
         })
         .unwrap();
     let ship = app.world().get::<Ship>(persistent).unwrap();
-    let mission = app.world().get::<MissionShip>(persistent).unwrap();
+    let helmsman = app.world().get::<crate::helm::Helmsman>(persistent).unwrap();
     assert_eq!(ship.waypoints, expected[1..]);
-    assert_eq!(mission.looping.as_ref(), Some(&expected));
-    assert!(!mission.stop_at_end);
-    assert!(mission.attack.is_empty());
+    assert_eq!(app.world().get::<crate::helm::Order>(persistent).unwrap(), &crate::helm::Order::Path { looping: Some(expected) }, "the path order ends the attack order");
+    assert!(!helmsman.stop_at_end);
 }
 
 /// The mission AI on its own, with one synthetic class and a script that has no rules: what `OP Follow Group` and an abandoned hull make
@@ -331,14 +347,15 @@ fn ai_world() -> App {
         .init_resource::<Time>()
         .init_resource::<crate::environment::Sensors>()
         .add_systems(PreUpdate, crate::environment::refresh_sensors)
-        .add_systems(Update, mission_ai);
+        .add_systems(Update, (mission_ai, crate::helm::steer).chain());
     app
 }
 
 fn ai_ship(app: &mut App, name: &str, owner: &str, at: Vec3, follow: Option<FollowOrder>, speed: f32) -> Entity {
     let ship = Ship { heading: 0.0, speed, order: EngineOrder::Full, ..Ship::new(0, side_for(app, owner)) };
-    let ms = MissionShip { name: name.into(), visible: true, follow, ..default() };
-    app.world_mut().spawn((ship, Health { sections: vec![], core: 100.0, destroyed: false }, Transform::from_translation(at), ms)).id()
+    let ms = MissionShip { name: name.into(), visible: true, ..default() };
+    let order = follow.map_or(crate::helm::Order::None, crate::helm::Order::Follow);
+    app.world_mut().spawn((ship, Health { sections: vec![], core: 100.0, destroyed: false, struck: false }, Transform::from_translation(at), ms, order)).id()
 }
 
 #[test]
@@ -356,8 +373,9 @@ fn a_follower_steers_for_its_station_in_the_leaders_frame_and_keeps_its_leader()
         let order = FollowOrder { group: "Convoy".into(), station, distance: 40.0, leader: None };
         let escort = ai_ship(&mut app, "Escort", "Escort", Vec3::new(30.0, 0.0, 400.0), Some(order), 0.0);
         app.update();
-        let (ship, ms) = (app.world().get::<Ship>(escort).unwrap(), app.world().get::<MissionShip>(escort).unwrap());
-        assert_eq!(ms.follow.as_ref().and_then(|f| f.leader), Some(leader), "the nearest ship of the group, not {other:?}");
+        let (ship, ms) = (app.world().get::<Ship>(escort).unwrap(), app.world().get::<crate::helm::Helmsman>(escort).unwrap());
+        let follow = app.world().get::<crate::helm::Order>(escort).unwrap().follow();
+        assert_eq!(follow.and_then(|f| f.leader), Some(leader), "the nearest ship of the group, not {other:?}");
         assert!(ship.waypoints.first().is_some_and(|w| w.distance(slot) < 1e-3), "{station:?}: {:?}", ship.waypoints);
         assert_eq!(ship.order, EngineOrder::Full, "far from the station: full speed");
         assert!(!ms.stop_at_end);
@@ -367,7 +385,7 @@ fn a_follower_steers_for_its_station_in_the_leaders_frame_and_keeps_its_leader()
         app.update();
         let ship = app.world().get::<Ship>(escort).unwrap();
         assert_eq!((ship.order, ship.waypoints.len()), (EngineOrder::Stop, 0));
-        assert!(app.world().get::<MissionShip>(escort).unwrap().follow.is_some());
+        assert!(app.world().get::<crate::helm::Order>(escort).unwrap().follow().is_some());
     }
 }
 
@@ -417,7 +435,7 @@ fn a_custom_missions_mines_are_units_the_rules_can_count_and_hand_over() {
     app.insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() });
     app.world_mut().spawn((
         Ship::new(0, Side::Player),
-        Health { sections: vec![], core: 100.0, destroyed: false },
+        Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
         Transform::default(),
         Visibility::Inherited,
         PlayerShip,
@@ -449,7 +467,7 @@ fn order_ship(app: &mut App, id: i64, owner: &str, at: Vec3) -> Entity {
     let side = side_for(app, owner);
     let ship = Ship { heading: 0.0, speed: 4.0, ang_vel: 0.3, order: EngineOrder::Full, waypoints: vec![Vec3::NEG_Z * 900.0], ..Ship::new(0, side) };
     let ms = MissionShip { id, name: format!("Ship {id}"), visible: true, ..default() };
-    let health = Health { sections: vec![], core: 100.0, destroyed: false };
+    let health = Health { sections: vec![], core: 100.0, destroyed: false, struck: false };
     app.world_mut().spawn((ship, health, Transform::from_translation(at), Visibility::Inherited, ms, crate::collision::Drift(Vec3::X * 3.0))).id()
 }
 fn once(name: &str, conds: serde_json::Value, acts: serde_json::Value) -> serde_json::Value {
@@ -486,6 +504,31 @@ fn op_teleport_places_a_mixed_group_in_its_layout_turned_to_the_heading_and_at_r
     let tf = app.world().get::<Transform>(wreck).unwrap();
     assert!(tf.translation.distance(dest + turn * Vec3::new(0.0, 0.0, -20.0)) < 1e-3, "scenery of the group keeps its place in the layout: {:?}", tf.translation);
     assert!(tf.rotation.dot(Quat::IDENTITY).abs() > 0.99999, "and is not turned");
+}
+
+/// 'Set Group/Unit AI Captain' with Captain_Human hands each ship of the group to the human in turn: every one is human-captained and
+/// joins the human's fleet, and one commands it (the last in turn). A ship a rule placed (id -1) is not lost on the way, though a
+/// promotion retires such a command ship (#960).
+#[test]
+fn a_human_captain_hands_each_ship_of_the_group_to_the_human() {
+    let mut app = order_app(serde_json::json!({
+        "players": ["Player0 Group", "Navy"],
+        "rules": [once("hand over", init(), serde_json::json!([{"Type": "Set Group/Unit AI Captain", "Group/Unit Name": "Navy", "AI Stance": "Captain_Human"}]))],
+    }));
+    let human = side_for(&app, "Player0 Group");
+    app.world_mut().resource_mut::<crate::ship::Fleets>().local = human;
+    let ships = [-1, 2].map(|id| {
+        let e = order_ship(&mut app, id, "Navy", Vec3::ZERO);
+        app.world_mut().entity_mut(e).insert(crate::ship::FleetMember(id.unsigned_abs() as usize));
+        e
+    });
+    app.update();
+    for e in ships {
+        assert!(app.world().get::<MissionShip>(e).is_some_and(|m| m.human), "kept and human-captained");
+        assert_eq!(app.world().get::<Ship>(e).unwrap().side, human, "in the human's fleet");
+    }
+    let commanders = ships.iter().filter(|e| app.world().get::<crate::commands::Commander>(**e).is_some()).count();
+    assert_eq!(commanders, 1, "one ship commands the fleet");
 }
 
 fn spawned_entity(app: &mut App) -> Entity {
@@ -598,11 +641,11 @@ fn a_follow_order_is_ended_by_clear_all_ai_commands_and_by_hold() {
         order_ship(&mut app, 1, "Convoy", Vec3::ZERO);
         let escort = order_ship(&mut app, 2, "Escort", Vec3::new(200.0, 0.0, 0.0));
         app.update();
-        let order = app.world().get::<MissionShip>(escort).unwrap().follow.clone().expect("the order is stored on the ship");
+        let order = app.world().get::<crate::helm::Order>(escort).unwrap().follow().cloned().expect("the order is stored on the ship");
         assert_eq!((order.group.as_str(), order.station, order.distance), ("Convoy", Station::AbeamPort, 60.0));
         app.world_mut().resource_mut::<BattleScript>().script.flags.insert("end".into(), true);
         app.update();
-        assert!(app.world().get::<MissionShip>(escort).unwrap().follow.is_none(), "{flag} ends the follow order");
+        assert!(app.world().get::<crate::helm::Order>(escort).unwrap().follow().is_none(), "{flag} ends the follow order");
     }
 }
 
@@ -747,6 +790,9 @@ fn placed_mines_do_not_answer_to_their_owners_name_only_to_their_group_on_every_
     app.update();
     app.world_mut().get_mut::<Health>(pirate).unwrap().destroyed = true;
     app.update();
+    assert!(!flag(&app, "pirates destroyed"), "a sinking ship is still in its groups");
+    // The world removes it after its break-up: it leaves every group.
+    app.world_mut().despawn(pirate);
     app.update();
     assert!(flag(&app, "pirates destroyed"));
 }
@@ -855,7 +901,7 @@ fn lobby_ship(app: &mut App, side: Side, at: Vec3, primary: bool) -> Entity {
     let ship = Ship { heading: 0.0, ..Ship::new(0, side) };
     let mut e = app.world_mut().spawn((
         ship,
-        Health { sections: vec![], core: 100.0, destroyed: false },
+        Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
         Transform::from_translation(at),
         Visibility::Inherited,
         crate::ship::FleetMember(0),
@@ -906,8 +952,9 @@ fn ship_commands_run_in_a_battle_with_no_mission_and_no_script() {
     crate::testutil::set_command_target(app.world_mut(), Some(raider));
     say(&mut app, &["kill"]);
     app.update();
-    assert!(app.world().get::<Health>(raider).unwrap().destroyed, "kill reaches the target");
-    assert!(!app.world().get::<Health>(hero).unwrap().destroyed);
+    // Destroy sets the core to 0; the destroyed check (`combat::deaths`, not in this world) then sinks it.
+    assert_eq!(app.world().get::<Health>(raider).unwrap().core, 0.0, "kill reaches the target");
+    assert_eq!(app.world().get::<Health>(hero).unwrap().core, 100.0);
     // View commands and restart.
     let log = say(&mut app, &["hud off", "restart"]);
     assert!(app.world().resource::<DevView>().hud_hidden, "{log}");
@@ -974,7 +1021,7 @@ fn the_console_dispatch_is_the_same_in_a_campaign_mission() {
         .insert_resource(crate::campaign::CampaignRun { mission: "synthetic".into(), ship: None });
     let hero = app.world_mut().spawn((
         Ship::new(0, Side::Player),
-        Health { sections: vec![], core: 100.0, destroyed: false },
+        Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
         Transform::default(),
         Visibility::Inherited,
         PlayerShip,
@@ -1146,6 +1193,41 @@ fn damage_and_destroy_rules_act_on_a_base() {
     assert!(!units.iter().find(|u| u.e == base).expect("still a unit").alive, "no longer alive for the rules");
 }
 
+/// #950 Tests: 'Destroy Group/Unit' on a ship sets its core to 0 and leaves the rest to the destroyed check: a hull with a vital section
+/// starts the ships' destruction sequence (breakup, the loss that launches lifeboats) and nobody is credited, not even its last
+/// shooter; a ship under a script floor stays afloat at 0; a hull with no vital section is only marked dead. Asset-free.
+#[test]
+fn destroy_on_a_ship_goes_through_the_destroyed_check() {
+    let destroy = |data: serde_json::Value, vital: bool, invuln: f32| {
+        let (mut app, ship, _) = skirmish_rules_app(data);
+        let mut class = crate::fixed_tests::synthetic_class();
+        class.sections = vec![crate::data::Section { hp: 100.0, vital, material: "Wood".into(), ..default() }];
+        class.core_hp = 100.0;
+        app.insert_resource(Library { classes: vec![class.clone()], guns: default(), bullets: default(), names: default(), clips: default() });
+        app.world_mut().entity_mut(ship).insert(Health::new(&class));
+        app.world_mut().get_mut::<MissionShip>(ship).unwrap().invuln = invuln;
+        let shooter = app.world_mut().spawn_empty().id();
+        app.init_resource::<crate::combat::LastDamager>()
+            .add_message::<crate::lifeboats::ShipLost>()
+            .add_message::<crate::combat::Destroyed>()
+            .add_systems(Update, crate::combat::deaths.after(update));
+        app.world_mut().resource_mut::<crate::combat::LastDamager>().0.insert(ship, (shooter, Some(Side::Player)));
+        app.update();
+        let lost = app.world_mut().resource_mut::<Messages<crate::lifeboats::ShipLost>>().drain().count();
+        let credited = app.world_mut().resource_mut::<Messages<crate::combat::Destroyed>>().drain().count();
+        let w = app.world();
+        let hp = w.get::<Health>(ship).unwrap();
+        (hp.core, hp.destroyed, w.get::<crate::combat::Sinking>(ship).is_some(), lost, credited, w.get::<Visibility>(ship) == Some(&Visibility::Inherited))
+    };
+    let data = serde_json::json!({
+        "players": ["Reds", "Blues"], "groups": {"Fleet": [1]},
+        "rules": [{"name": "sink", "conditions": [], "actions": [{"Type": "Destroy Group/Unit", "Group Name": "Fleet"}]}],
+    });
+    assert_eq!(destroy(data.clone(), true, 0.0), (0.0, true, true, 1, 0, true), "the destruction sequence, the loss reported, no kill credited");
+    assert_eq!(destroy(data.clone(), true, 0.1), (0.0, false, false, 0, 0, true), "under a floor: left at 0, afloat");
+    assert_eq!(destroy(data, false, 0.0), (0.0, true, false, 0, 0, true), "no vital section: only marked dead, still drawn");
+}
+
 /// #950 Tests: 'Damage Group/Unit by X percent' takes a dragon's section through the hit routine; 'Destroy Group/Unit' does nothing to
 /// it (a dragon is never destroyed: it stays shown and alive for the rules). Asset-free.
 #[test]
@@ -1159,7 +1241,7 @@ fn damage_acts_on_a_dragon_and_destroy_does_nothing() {
     let (mut app, _, _) = skirmish_rules_app(data);
     let d = crate::dragons::Dragon::test();
     let hp = Health::new(d.class(app.world().resource::<Library>()));
-    let animal = crate::environment::SpaceAnimal::new("Wyrms", 9.0, Vec3::ZERO, 0, true);
+    let animal = crate::environment::SpaceAnimal::new("Wyrms", 9.0, 0, true);
     let dragon = app.world_mut().spawn((animal, d, hp, Transform::from_xyz(-100.0, 0.0, 0.0), Visibility::Inherited)).id();
     app.init_resource::<crate::combat::LastDamager>().add_message::<crate::lifeboats::ShipLost>().add_systems(Update, crate::combat::deaths.after(update));
     app.update();
@@ -1169,4 +1251,104 @@ fn damage_acts_on_a_dragon_and_destroy_does_nothing() {
     app.update();
     let units = &app.world().resource::<RuleWorld>().0;
     assert!(units.iter().find(|u| u.e == dragon).expect("still a unit").alive, "still alive for the rules");
+}
+
+/// `Set Group/Unit Border Zone` gives a ship its polygon on any map; a script's path leads out of it all the same (mission 9's ironclads
+/// are sent off before their zone is cleared), and `Clear Group/Unit Border Zone` returns it to the world box.
+#[test]
+fn a_scripts_path_leads_out_of_the_border_zone_and_clearing_it_returns_to_the_world_box() {
+    let mut app = order_app(serde_json::json!({
+        "players": ["Player0 Group"],
+        "groups": {"Fleet": [1]},
+        "volumes": {"Zone": [[0, 0], [100, 0], [100, 100], [0, 100]]},
+        "paths": {"Out": [[50, 50, 0], [300, 50, 0]]},
+        "rules": [
+            once("zone", init(), serde_json::json!([{"Type": "Set Group/Unit Border Zone", "Group/Unit Name": "Fleet", "Polygon Name": "Zone"},
+                {"Type": "Group to follow path", "Group Name": "Fleet", "Path Name": "Out", "Find Closest Point": "FALSE", "Follow Mode": "to end"}])),
+            once("clear", when("Clear"), serde_json::json!([{"Type": "Clear Group/Unit Border Zone", "Group/Unit Name": "Fleet"}])),
+        ],
+    }));
+    let ship = order_ship(&mut app, 1, "Navy", Vec3::new(20.0, 0.0, -50.0));
+    app.update();
+    let s = app.world().get::<Ship>(ship).unwrap();
+    assert!(s.zone.polygon.is_some());
+    assert_eq!(s.waypoints, [Vec3::new(50.0, 0.0, -50.0), Vec3::new(300.0, 0.0, -50.0)], "the path as it is");
+    app.world_mut().resource_mut::<BattleScript>().script.flags.insert("Clear".into(), true);
+    app.update();
+    assert_eq!(app.world().get::<Ship>(ship).unwrap().zone.polygon, None, "back to the world box");
+}
+
+/// #951: a dragon moves on the ship follower. `Set Group/Unit Border Zone` and `Follow Path` reach it as they reach a ship: its scripted
+/// path is not clamped to the zone. Nor is its flee to the zone's return point: past its threshold it flies out of the zone to that point.
+#[test]
+fn a_dragons_path_and_its_flee_to_the_return_point_lead_out_of_its_zone() {
+    let mut app = order_app(serde_json::json!({
+        "players": ["Reds"],
+        "volumes": {"Zone": [[0, 0], [100, 0], [100, 100], [0, 100]]},
+        "paths": {"Out": [[50, 50, 0], [300, 50, 0]]},
+        "environment": {"point_sets": {"Bugout": [{"pos": [50, 200, 0]}]}},
+        "rules": [once("zone", init(), serde_json::json!([
+            {"Type": "Set Group/Unit Border Zone", "Group/Unit Name": "Wyrms", "Polygon Name": "Zone"},
+            {"Type": "Set Group/Unit Border Zone Return Point", "Group/Unit Name": "Wyrms", "Pointset Name": "Bugout"},
+            {"Type": "Group to follow path", "Group Name": "Wyrms", "Path Name": "Out", "Find Closest Point": "FALSE", "Follow Mode": "to end"}]))],
+    }));
+    let d = crate::dragons::Dragon::test();
+    let hp = Health::new(d.class(app.world().resource::<Library>()));
+    let animal = crate::environment::SpaceAnimal::new("Wyrms", 9.0, 0, true);
+    // It flies 30 above the path's points.
+    let dragon = app.world_mut().spawn((animal, d, hp, Transform::from_xyz(20.0, 30.0, -50.0), Visibility::Inherited)).id();
+    app.update();
+    let d = app.world().get::<crate::dragons::Dragon>(dragon).unwrap();
+    assert_eq!(d.waypoints, [Vec3::new(50.0, 0.0, -50.0), Vec3::new(300.0, 0.0, -50.0)], "the path as it is");
+    assert_eq!(d.zone.return_point, Some(Vec3::new(50.0, 0.0, -200.0)));
+    app.add_message::<crate::audio::Sfx>().add_message::<crate::combat::Shoot>().init_resource::<crate::combat::SimRng>();
+    app.add_systems(Update, (crate::dragons::think, crate::dragons::fly).chain().after(update));
+    let tick = |app: &mut App, n: usize| {
+        for _ in 0..n {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(33));
+            app.update();
+        }
+    };
+    // It flies level: the first point (30 across, 30 below) is reached by its distance across and dropped.
+    tick(&mut app, 150);
+    assert_eq!(app.world().get::<crate::dragons::Dragon>(dragon).unwrap().waypoints.len(), 1, "the first point reached");
+    // Past its threshold (all its strength lost) it flies for the return point, out of the zone.
+    app.world_mut().get_mut::<Health>(dragon).unwrap().sections[0] = 0.0;
+    tick(&mut app, 600);
+    let at = app.world().get::<Transform>(dragon).unwrap().translation;
+    assert!(at.z < -150.0 && at.with_y(0.0).distance(Vec3::new(50.0, 0.0, -200.0)) < 15.0, "at the return point, well outside the zone: {at}");
+}
+
+/// #951: `Follow Path` on a group whose first member leads a fleet that keeps formation sets the path on the leader only; the
+/// follower keeps its station (its own course is untouched). Without the formation each member takes the path.
+#[test]
+fn follow_path_on_a_fleet_in_formation_goes_to_its_leader_alone() {
+    let data = |group: &str| {
+        serde_json::json!({
+            "players": ["Reds"],
+            "groups": {"Fleet": [1, 2]},
+            "paths": {"Out": [[0, 100, 0], [0, 200, 0]]},
+            "rules": [once("go", init(), serde_json::json!([{"Type": "Group to follow path", "Group Name": group, "Path Name": "Out", "Find Closest Point": "FALSE", "Follow Mode": "to end"}]))],
+        })
+    };
+    for formation in [true, false] {
+        let mut app = order_app(data("Fleet"));
+        let leader = order_ship(&mut app, 1, "Reds", Vec3::ZERO);
+        let follower = order_ship(&mut app, 2, "Reds", Vec3::X * 30.0);
+        let side = app.world().get::<Ship>(leader).unwrap().side;
+        app.world_mut().entity_mut(follower).insert(crate::ship::FleetPilot { hold: formation, ..default() });
+        app.world_mut()
+            .resource_mut::<crate::ship::Fleets>()
+            .groups
+            .insert(side, crate::ship::Fleet { members: vec![leader, follower], formation: crate::ship::Formation::Diamond, ..default() });
+        app.update();
+        let path = vec![Vec3::new(0.0, 0.0, -100.0), Vec3::new(0.0, 0.0, -200.0)];
+        assert_eq!(app.world().get::<Ship>(leader).unwrap().waypoints, path, "the leader takes the path");
+        let theirs = &app.world().get::<Ship>(follower).unwrap().waypoints;
+        if formation {
+            assert_eq!(theirs, &vec![Vec3::NEG_Z * 900.0], "a follower in formation keeps its station");
+        } else {
+            assert_eq!(theirs, &path, "no formation: each member takes the path");
+        }
+    }
 }

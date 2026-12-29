@@ -124,7 +124,8 @@ The top-level keys the engine reads. `ships` and `rules` must exist (without one
 | `victory`, `victory_message`, `defeat_message` | engine-added: `"victory": "objectives"` lets the required tasks end the mission. The messages are ids into `media.json` `messages` |
 | `landmarks` | **not read** for a custom mission (only the retail mission 1's opening uses it); keep your coordinates in a notes file |
 | `crew_pool`, `arms_pool` | the crew and guns the mission's Crew and Arms screens offer (`Open Crew and Arms Screens`). Optional |
-| `play_end_movie`, `journal*`, `opening_speech`, `unresolved_*`, `handoff_music` | retail fields no custom mission uses; leave them out |
+| `journal_music` | the music of the mission's journal (`media.json` `journal`). Optional |
+| `play_end_movie`, `journal`, `opening_speech`, `unresolved_*`, `handoff_music` | retail fields no custom mission uses; leave them out |
 
 ### Naming a ship in a rule
 
@@ -206,9 +207,11 @@ tender's dock points, a tow, a hull's size or speed) may not be winnable in anot
 | `file` | the sound `<file>.ogg`; the event name when omitted |
 | `face` | the talking-head portrait: the name of a `hud/sprites/TalkingHead_Character_*` folder of the imported assets (`ls assets/hud/sprites`); a name that is no sprite shows no portrait. Your own portraits: `docs/modding.md` "UI art" (PROVISIONAL) |
 | `color` | the subtitle tint, RGBA 0..1; default white |
-| `speaker`, `head` | the retail exporter writes them; the engine ignores them |
+| `head` | which talking head says the line: `0` the floating head at the top left (its start closes the star map); `1` (default) the docked portal on the main bar, or the floating head at the bottom right while the cutscene bars are up |
+| `speaker` | the retail exporter writes it; the engine ignores it |
 | `messages.<ID>` | the text of an `End Game` message (`Winner - ...` / `Loser - Custom Message String ID`) or of `victory_message` / `defeat_message`. An id that is neither here nor a game string (`IDGS_...`) shows the default "Game Won!" / "Game Lost!" line |
 | `ship_names.<ID>` | the display name `Set Ship Name` applies |
+| `journal` | the mission's journal (#913): `{"title": ..., "pages": [{"text", "speech", "picture"}]}`; `speech` a sound name its page plays, `picture` a hud sprite name (`Journal_Mission<N>_Shot<K>`). The player opens it with Show Journal Screen; when the human players win (`Goto Next Level`, or `"victory": "objectives"`), it opens after the end line and its exit goes on to the next mission (without pages, the Game Summary shows instead). Optional |
 
 **Speech files.** Put each line at `maps/<id>/speech/<file>.ogg` in your mod (Ogg Vorbis). The file is found by its name without
 extension, in any case, among *every* sound under `sound/` and every map's `speech/` folder, so the name must be unique across all
@@ -363,7 +366,7 @@ problem, then `<id>: N errors, M warnings`.
 | no or broken `map.json` | `ERROR: rule "(mission)": files, field "map.json": missing or not valid JSON; the map cannot be played` | add it (section 1) |
 | `"victory": "objectives"` without a required task | `warning: ... field "victory": no task has "required": true, so the mission never ends this way`; `victory_message` without it: `is ignored unless "victory" is "objectives"` | mark a task `"required": true` |
 | a rule with no name, or two with one name | `warning: ... field "name": the rule has no name (--fire-rule and --why cannot address it)` / `another rule has the same name (--fire-rule and --why take the first)` | name each rule once |
-| wrong ship `type` | `ERROR: ... field "type": ship class '<type>' does not exist (no ships/<type>/ship.json)` (with imported assets); in the game the ship is simply absent (the audit below may then complain about its group) | compare with `ls assets/ships` and your mod's `ships/` |
+| wrong ship `type` | `ERROR: ... field "type": ship class '<type>' does not exist (no ships/<type>/ship.json; ...)` (with imported assets; the type must match the folder's name in exact case, also on Windows); in the game the ship is simply absent (the audit below may then complain about its group) | compare with `ls assets/ships` and your mod's `ships/` |
 | a ship without an integer `id`, a mission without `ships` or `rules` | an `error:` line in the log; the ship is skipped, the mission plays without the list | give every ship an `id`, add the list |
 | a rule names something that is not there | in the log, once per rule and name: `mission rules: rule 'X': group 'Fleat' in field 'Group Name' of 'Group Destroyed' names no group, player or unit of the mission` (also `is no volume (or has fewer than 3 vertices)`, `is no point set (or has no points)`, `is no path (or has no points)`) | fix the name |
 | a speech line shows its text but is silent | the `<file>.ogg` is not among the sound files (misspelt, or named like another file) | check the name and that it is unique |

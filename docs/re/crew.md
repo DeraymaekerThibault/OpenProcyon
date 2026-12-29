@@ -135,12 +135,31 @@ without any. PROVISIONAL: the captain before the first mate as a gunner's stand-
 sight (`boarding::Skill::handling`, `scan`) rather than the per-crewman values; a ship the human captures keeps its generic crew (the
 original gives it a fresh generic crew of unread level).
 
+## The campaign command ship's fixed captain and first mate (read from the original, unchecked against play, 2026-12)
+Nothing in the crew data marks Jim Hawkins or Mister Onyx as fixed: the rule lives in the in-battle Crew & Arms screen (the one a
+campaign mission opens with 'Open Crew and Arms Screens'; mission 3 is the first). Every time that screen opens, before it is shown:
+1. Each slot of every post of every own ship that holds one of the two is given the Navy default hand (rating 1 in every skill,
+   costing nothing), and the man goes back to the hiring pool. A ship they leave therefore has a rating-1 captain or first mate, not an
+   empty post.
+2. Jim is seated as captain and Onyx as first mate of the first ship of the screen's list, the command ship. This costs no points. The
+   man they replace goes back to the pool; his cost is not given back.
+3. Everyone seated on any ship is taken out of the pool, so neither of the two can be picked for another post or ship.
+Inside a battle the screen refuses, without any message, to dismiss Jim from a captain post or Onyx from a first-mate post, and to hire
+someone onto those posts while they hold them. Dismissing anyone else gives his cost back and puts a default hand in his slot.
+Every Navy hull has one captain slot and at most one first-mate slot, so "seated" means alone at the post.
+Remake (#986): `crew_arms::Outfit::pinned` (the screen and every own ship's record), the silent refusals in `crew_arms::screen`. A slot
+the two leave holds `Crew_Navy_ZeroValue` (`crew_arms::DEFAULT_CREWMAN`), which is never hired, offered or paid, and a hire onto its post
+takes its seat; the man Jim or Onyx replace leaves `hired` without a refund; the two are offered for no other post. PROVISIONAL: all
+of this is unchecked against play. Not built: a dismissal's refund and default hand (the remake's Reserve keeps the man hired, unpaid,
+and empties the slot).
+
 ## Engineers lower the critical-hit chance of their own ship (unchecked against play, 2026-11, not yet measured in play)
 For every section a hit reaches, including the neighbours that take the 0.4 spill, the chance of a critical on that section is
 (1 - E) x the bullet's per-material `Chance of Critical Damage`, held between 0 and 1, where E = the mean over the ship's engineer slots
 of the per-crewman skill factor (the factor in "Per crewman" above, 1.125 for an empty slot up to 1.5) minus 1.0. A default crew gives E
 of about 0.125 (chance x 0.875), a top engineer crew 0.5 (chance x 0.5). Criticals only feed a tally and crew speech (movement.md,
 "Critical hits"), so the effect is on speech frequency. The factor belongs to the struck ship's own engineers, for any attacker, and
-applies to scripted and nebula hits as well. Remake: criticals are not rolled (speech tags fire at section death, `crew.rs`), so there is
-nothing to scale. Build: small once a critical roll exists (`combat/shells.rs`, `combat/gunnery.rs` hit rules); not built before then.
-UNSURE: an engineer post with no slots (count 0) would give E = -1 (chance x 2, clamped); not read to the end.
+applies to scripted and nebula hits as well. Remake (#950): `combat::shells::crew_critical` reads E from the engineers' speed factor
+(`Ship::crew_speed` x 1.125 - 1) for every ship hit; speech tags still fire at section death (`crew.rs`).
+UNSURE: an engineer post with no slots (count 0) would give E = -1 (chance x 2, clamped); not read to the end. The remake takes the
+speed rule's captain stand-in there instead (PROVISIONAL).

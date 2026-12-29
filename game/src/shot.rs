@@ -25,6 +25,8 @@ pub struct Config {
     /// Every `--shot-frame` entry, ascending.
     pub(crate) shot_frames: Vec<u32>,
     pub(crate) late_frame: u32,
+    /// `--try-weapon <gun>`: the test arena's battle fits that gun to the human's ship (`scenario::try_weapon`).
+    pub(crate) try_weapon: Option<String>,
 }
 
 /// `--shot-frame 100,200`: the frames to save, ascending. Nothing parsable (or no flag) means frame 500.

@@ -89,7 +89,7 @@ fn stock_fits_pick_the_decoded_routine_and_range() {
         ("Ship_Navy_Assault_Cutter", Routine::Rear, 81.0),
     ] {
         let class = &lib.classes[lib.index(name)];
-        let h = Health { sections: class.sections.iter().map(|s| s.hp).collect(), core: class.core_hp, destroyed: false };
+        let h = Health { sections: class.sections.iter().map(|s| s.hp).collect(), core: class.core_hp, destroyed: false, struck: false };
         let (got, range) = plan(&lib, class, &h, None).unwrap();
         assert_eq!(got, routine, "{name}");
         assert!((range[0] - r).abs() < 0.1, "{name}: R {} against {r}", range[0]);
@@ -174,7 +174,7 @@ fn a_frontal_ship_is_a_standoff_attacker_only_when_its_main_gun_is_a_beam() {
     let class = lib.classes[lib.index("Ship_Procyon_Frigate")].mounts.iter().map(|m| m.gun.clone()).collect::<Vec<_>>();
     let health = |lib: &Library| {
         let c = &lib.classes[lib.index("Ship_Procyon_Frigate")];
-        Health { sections: c.sections.iter().map(|s| s.hp).collect(), core: c.core_hp, destroyed: false }
+        Health { sections: c.sections.iter().map(|s| s.hp).collect(), core: c.core_hp, destroyed: false, struck: false }
     };
     let routine = |lib: &Library| plan(lib, &lib.classes[lib.index("Ship_Procyon_Frigate")], &health(lib), None).map(|p| p.0);
     assert_eq!(routine(&lib), Some(Routine::Frontal), "retail guns: the original's frontal attack");
@@ -205,7 +205,7 @@ fn a_synthetic_forward_ship_is_frontal_without_a_beam_primary_and_standoff_with_
     };
     let mount = |gun: &str, bank: usize| crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: 0.5, gun: gun.into(), bank, parent: None };
     let mut class = crate::fixed_tests::synthetic_class();
-    let health = Health { sections: vec![], core: 100.0, destroyed: false };
+    let health = Health { sections: vec![], core: 100.0, destroyed: false, struck: false };
     let routine = |lib: &Library, class: &crate::combat::Class| plan(lib, class, &health, None).map(|p| p.0);
     let lib = |guns: &[(&str, bool)]| Library {
         classes: vec![],

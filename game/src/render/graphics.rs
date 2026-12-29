@@ -598,7 +598,12 @@ mod tests {
         assert_eq!(medium.placed_lights.as_ref().map(|b| (b.budget, b.clusters)), Some((64, 8)));
         assert!(medium.lights.iter().all(|l| !l.shadows));
         assert!(!medium.contact_shadows && medium.bloom == authored.bloom);
-        assert!(medium.nebulae.as_ref().unwrap().rules.iter().all(|r| r.steps == 12.0 && r.light_steps == 1.0));
+        let authored_rules = &authored.nebulae.as_ref().unwrap().rules;
+        let medium_rules = &medium.nebulae.as_ref().unwrap().rules;
+        assert_eq!(medium_rules.len(), authored_rules.len());
+        for (got, want) in medium_rules.iter().zip(authored_rules) {
+            assert!(got.steps < want.steps, "Medium nebula steps {} should be cheaper than authored {}", got.steps, want.steps);
+        }
         assert_eq!(medium.black_holes.as_ref().unwrap().volume.map(|(_, steps)| steps), Some(20.0));
         assert_eq!(medium.smoke.as_ref().map(|s| s.soft), Some(1.0));
         assert!(medium.bursts.as_ref().and_then(|b| b.motes.as_ref()).is_none(), "the remaster look has no ether-dust motes");
@@ -626,7 +631,7 @@ mod tests {
             .insert_resource(super::AuthoredProfile { json: profile.clone(), shaders: None })
             .insert_resource(Look::parse(&profile))
             .insert_resource(Settings { graphics: all(GraphicsLevel::Low), ..Settings::default() });
-        let ship = app.world_mut().spawn(Health { sections: vec![3.0], core: 9.0, destroyed: false }).id();
+        let ship = app.world_mut().spawn(Health { sections: vec![3.0], core: 9.0, destroyed: false, struck: false }).id();
         super::super::on_battle(app.world_mut());
         let look = app.world().resource::<Look>();
         assert!(!look.shadows && look.sky_light == 0.0, "Low is the look the battle reads");

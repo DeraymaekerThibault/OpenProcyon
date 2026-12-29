@@ -118,7 +118,10 @@ fn moving_ship() -> (App, Entity) {
     let mut app = clock();
     app.insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() })
         .add_systems(FixedUpdate, collision::sail.in_set(BattleSet::Simulate));
-    let e = app.world_mut().spawn((ship, Health { sections: vec![], core: 100.0, destroyed: false }, Transform::default(), collision::Drift::default(), PlayerShip)).id();
+    let e = app
+        .world_mut()
+        .spawn((ship, Health { sections: vec![], core: 100.0, destroyed: false, struck: false }, Transform::default(), collision::Drift::default(), PlayerShip))
+        .id();
     (app, e)
 }
 
@@ -138,7 +141,7 @@ fn ship_motion_is_identical_for_one_large_frame_and_ten_small_frames() {
     assert_eq!(large.world().resource::<Time<Fixed>>().elapsed(), BATTLE_TICK * 3);
 }
 
-fn frame_micros(app: &mut App, us: u64) {
+pub(crate) fn frame_micros(app: &mut App, us: u64) {
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_micros(us)));
     app.update();
 }
@@ -158,7 +161,7 @@ fn see_end(q: Query<&Transform, With<Ship>>, mut view: ResMut<TickView>) {
     view.end.push(*q.single().unwrap());
 }
 
-fn interpolated_ship() -> (App, Entity) {
+pub(crate) fn interpolated_ship() -> (App, Entity) {
     let (mut app, e) = moving_ship();
     app.add_plugins(interpolate::plugin).init_resource::<TickView>().add_systems(FixedUpdate, (see_start.in_set(BattleSet::Commands), see_end.after(BattleSet::Simulate)));
     (app, e)
@@ -331,7 +334,10 @@ fn a_mover_below_the_floor_is_queued_after_its_step_and_removed_next_tick() {
     let e = app.world_mut().spawn((rock, Transform::from_xyz(0.0, MAP_FLOOR + 0.1, 0.0))).id();
     app.add_systems(
         FixedUpdate,
-        ((move |mut q: Query<&mut Transform>| q.get_mut(e).iter_mut().for_each(|t| t.translation.y -= 0.2)).in_set(BattleSet::Forces), out_of_map.in_set(BattleSet::Simulate)),
+        (
+            (move |mut q: Query<&mut Transform>| q.get_mut(e).iter_mut().for_each(|t| t.translation.y -= 0.2)).in_set(BattleSet::Forces),
+            crate::battle::out_of_map.in_set(BattleSet::Simulate),
+        ),
     );
     frame(&mut app, 33);
     assert!(app.world().get::<Removed>(e).is_some(), "past the floor after its step: queued");

@@ -20,8 +20,7 @@ use serde_json::Value;
 use super::*;
 use apply::each_ship;
 pub use dev_console::enabled as console_enabled;
-pub use mission_ai::leash;
-use mission_ai::{follow_path, leash_player, mission_ai, path_points};
+use mission_ai::{follow_path, mission_ai, path_points};
 pub(super) use presentation::{EventFx, event_effect};
 pub use presentation::{MissionScreen, screen};
 use presentation::{music, nis_camera, presentation};
@@ -65,6 +64,8 @@ struct Extra<'w, 's> {
     fleets: Option<Res<'w, crate::ship::Fleets>>,
     /// The map's kind: on a campaign map a ship taken by boarding leaves its named groups (`Script::leave_groups`).
     battle: Option<Res<'w, crate::scenario::Battle>>,
+    /// The battle statistics: 'Player World Object Kill Count' reads their kill counts.
+    stats: Option<Res<'w, crate::stats::GameStats>>,
     /// `--script dock` skipped the briefing already.
     dock_smoke_skipped: Local<'s, bool>,
 }
@@ -108,7 +109,7 @@ pub fn plugin(app: &mut App) {
                 (crate::briefing::autoplay_skip.in_set(crate::battle::Step::Script), crate::smoke::autoplay_end.in_set(crate::battle::Step::End))
                     .run_if(resource_exists::<crate::campaign::CampaignRun>),
                 // The scripted-captain layer runs wherever a script does, as in the original (#939 step 7).
-                (mission_ai, leash_player).chain().after(crate::ai).in_set(crate::battle::Step::Captains),
+                mission_ai.after(crate::ai).before(crate::helm::steer).in_set(crate::battle::Step::Captains),
             )
                 .run_if(in_state(Screen::Battle))
                 .run_if(resource_exists::<BattleScript>),
@@ -154,13 +155,17 @@ pub struct RuleShip {
     pub boat: Has<crate::lifeboats::Lifeboat>,
     /// Its dock routine: 'Is Docked' reads what it is docked with.
     pub docker: Option<&'static crate::docking::Docker>,
-    /// A captain of a human's fleet: a hold ends its destination (`ship::hold_stop`).
-    pub pilot: Option<&'static mut crate::ship::FleetPilot>,
+    /// A captain of a human's fleet: whether it holds its formation slot (`follow_path`).
+    pub pilot: Option<&'static crate::ship::FleetPilot>,
+    /// Its one current order, which rule actions push (`helm::Order`).
+    pub order: &'static mut crate::helm::Order,
+    /// What the helm keeps for it (a path end's halt).
+    pub helmsman: &'static mut crate::helm::Helmsman,
 }
 
 /// The simulation position of a ship whose drawn pose is `tf` (interpolated between ticks when it has an `Interp`).
 pub fn sim_pos(tf: &Transform, interp: Option<&crate::interpolate::Interp>) -> Vec3 {
-    interp.map_or(tf.translation, |i| i.sim_pose(tf).translation)
+    crate::interpolate::tick_pose(tf, interp).translation
 }
 
 /// A mission base as a rule unit: its damage, its per-kind section damage (none without a class of sections) and whether it is alive.
@@ -194,7 +199,7 @@ pub(super) fn build_world(
     script: &mut Script,
     kind: WorldKind,
     ships: &Query<RuleShip>,
-    animals: &Query<(Entity, &mut crate::environment::SpaceAnimal, &mut Transform, &mut Visibility), Without<Ship>>,
+    animals: &apply::Animals,
     rocks: &Query<(Entity, &Transform, &Asteroid), (Without<Ship>, Without<crate::environment::SpaceAnimal>)>,
     fx: &apply::FxParam,
     lib: &Library,
@@ -205,7 +210,7 @@ pub(super) fn build_world(
     if kind != WorldKind::Console {
         script.keep_sunk(&mut world);
     }
-    world.extend(animals.iter().map(|(e, a, tf, _)| a.unit(e, tf)));
+    world.extend(animals.iter().map(|(e, a, tf, ..)| a.unit(e, tf)));
     world.extend(rocks.iter().map(|(e, tf, a)| a.unit(e, tf)));
     if kind == WorldKind::Battle {
         world.extend(fx.mines.iter().map(|(e, tf, m, _)| Unit { owner: GroupName::default(), ..m.unit(e, tf) }));
@@ -218,10 +223,8 @@ pub(super) fn build_world(
 fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Alliances) -> Vec<Unit> {
     ships
         .iter()
-        .map(|RuleShipReadOnlyItem { entity: e, ship, transform: tf, health: h, mission: m, primary, interp, cloak, boat, docker, .. }| {
+        .map(|RuleShipReadOnlyItem { entity: e, ship, transform: tf, health: h, mission: m, primary, interp, cloak, boat, docker, order, .. }| {
             let class = &lib.classes[ship.class];
-            let secs =
-                if h.sections.is_empty() { 0.0 } else { h.sections.iter().zip(&class.sections).map(|(x, c)| 1.0 - x / c.hp.max(1.0)).sum::<f32>() / h.sections.len() as f32 };
             Unit {
                 name: m.name.as_str().into(),
                 owner: table.owner(ship.side).as_str().into(),
@@ -229,11 +232,11 @@ fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Allian
                 visible: m.visible,
                 primary,
                 flag: m.flag.clone(),
-                attack: m.attack.clone(),
+                attack: order.groups().to_vec(),
                 heading: ship.heading,
                 speed: Some(ship.speed.abs()),
                 cloaked: cloak.is_some_and(|c| c.state == crate::cloak::State::Full),
-                damage: (1.0 - h.core / class.core_hp).max(secs).clamp(0.0, 1.0),
+                damage: ship_damage(class, h),
                 vital: Some(crate::combat::vital_damage(&class.sections, &h.sections)),
                 docked_at: docker.and_then(crate::docking::Docker::docked_with),
                 lifeboat: boat,
@@ -241,6 +244,14 @@ fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Allian
             }
         })
         .collect()
+}
+
+/// A ship's damage as the rules read it ('Group/Unit has X damage', docs/re/campaign.md): 1 - current over maximum hit points, each the
+/// sum over its sections plus its core, truncated to a whole number.
+pub(crate) fn ship_damage(class: &crate::data::Class, h: &Health) -> f32 {
+    let max = (class.sections.iter().map(|c| c.hp).sum::<f32>() + class.core_hp).trunc();
+    let now = (h.sections.iter().sum::<f32>() + h.core).trunc();
+    if max > 0.0 { 1.0 - now / max } else { 0.0 }
 }
 
 /// One frame of the battle's script, a mission's or a skirmish map's: the same unit list, events and effects for both.
@@ -255,7 +266,7 @@ fn update(
     mut fired: MessageReader<Fired>,
     mut killed: MessageReader<Destroyed>,
     rocks: Query<(Entity, &Transform, &Asteroid), (Without<Ship>, Without<crate::environment::SpaceAnimal>)>,
-    mut animals: Query<(Entity, &mut crate::environment::SpaceAnimal, &mut Transform, &mut Visibility), Without<Ship>>,
+    mut animals: apply::Animals,
     mut commands: Commands,
     assets: Res<AssetServer>,
     mut ships: Query<RuleShip>,
@@ -299,7 +310,7 @@ fn update(
     let world = build_world(script, WorldKind::Battle, &ships, &animals, &rocks, &extra.fx, &lib);
     let owner_of = |e: Entity| world.iter().find(|u| u.e == e).map(|u| u.owner.to_string());
     for h in hits.read() {
-        script.record_hit(owner_of(h.shooter).as_deref(), h.victim);
+        script.record_hit(owner_of(h.shooter).as_deref(), h.victim, h.gun);
     }
     for fr in fired.read() {
         script.record_fire(fr.shooter, fr.target);
@@ -326,6 +337,9 @@ fn update(
             commands.entity(e).despawn();
         }
     }
+    if let Some(stats) = extra.stats.as_deref() {
+        script.kill_counts = stats.players.iter().flat_map(|(p, l)| l.kills.iter().map(move |(k, n)| ((p.clone(), *k), *n))).collect();
+    }
     script.in_nebula = extra.in_nebula.as_ref().map(|n| n.0.clone()).unwrap_or_default();
     let (fxs, voice) = script.step(&world, dt, opening);
     if let Some(file) = voice {
@@ -346,10 +360,9 @@ fn update(
     }
     // Mission 1's refit task: the scripted smokes dock with the weapons tender once it is in range (docking itself is docking.rs).
     // `world` is last frame-start's snapshot: good enough for this and the dev autopilot.
-    script.hint.clear();
     if let (Some(p), Some(t)) = (world.iter().find(|u| u.primary && u.alive), world.iter().find(|u| u.name == "RLS Bounty")) {
         let wants = battle_script.script.task_active("Dock With Tender");
-        let near = extra.sensors.in_sight(p.e, t.e, Some(&*battle_script)) && p.docked_at != Some(t.e);
+        let near = extra.sensors.in_scan(p.e, t.e) && p.docked_at != Some(t.e);
         if near && wants && matches!(cfg.script, Some(crate::smoke::Script::Mission | crate::smoke::Script::Dock)) {
             extra.fx.dock.write(DockMsg::Dock { docker: p.e, dockee: t.e });
         }

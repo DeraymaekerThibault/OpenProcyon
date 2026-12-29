@@ -3,6 +3,7 @@
 //! Views (`classic/menu.rs` retail screens) draw the current screen in `BuildMenu` from `MenuModel`
 //! and tag their buttons with an `Action`; `buttons` / `save_actions` here run them. Maps: assets/maps/<id> (tools/export_maps.py).
 
+pub mod journal;
 mod lobby_scenario;
 mod missions;
 mod mods;
@@ -214,6 +215,8 @@ pub enum Page {
     Comfort,
     /// Game Summary (`Multiplayer Stats Screen.tst`): opened by the in-game menu's Summary button and when a skirmish is decided.
     Summary,
+    /// The mission's journal (`Journal Screen.tst`, `journal.rs`): the layout draws it, not the menu view.
+    Journal,
 }
 /// The in-game menu is an overlay on the running battle (not a `Screen`), so the battle stays loaded; it pauses the simulation.
 /// A sub-state of `Screen::Battle`: it exists only there and starts closed. A change set this frame takes effect next frame.
@@ -373,15 +376,19 @@ pub fn menu_active(state: Res<State<Screen>>, ig: InGame) -> bool {
     *state.get() != Screen::Battle || ig.page().is_some()
 }
 /// Run condition: the battle's own pointer is in charge (the layout's drawn pointer and the context cursors over ships, with the
-/// system pointer hidden): a battle with no in-game menu page and no network dialog over it. Otherwise the system pointer shows. A
-/// network dialog over a battle (Connection Lost, with a match's report offer above it) is drawn above the battle's pointer, so the
-/// battle's pointer would be hidden under it (#849).
-pub fn battle_pointer(state: Res<State<Screen>>, ig: InGame, dialog: Option<Res<crate::commands::net::NetDialog>>) -> bool {
-    battle_owns_pointer(*state.get(), ig.page(), dialog.is_some_and(|d| d.0.is_some()))
+/// system pointer hidden): a battle with no in-game menu page and nothing covering it. Otherwise the system pointer shows. A
+/// network dialog over a battle (Connection Lost, with a match's report offer above it, #849) and the campaign's Crew & Arms screen
+/// (#984) are drawn above the battle's pointer, so the battle's pointer would be hidden under them.
+pub fn battle_pointer(state: Res<State<Screen>>, ig: InGame, dialog: Option<Res<crate::commands::net::NetDialog>>, crew: Option<Res<crate::crew_arms::ScreenModel>>) -> bool {
+    battle_owns_pointer(*state.get(), ig.page(), covered(dialog.as_deref(), crew.as_deref()))
+}
+/// A network dialog or the Crew & Arms screen is over the battle.
+pub fn covered(dialog: Option<&crate::commands::net::NetDialog>, crew: Option<&crate::crew_arms::ScreenModel>) -> bool {
+    dialog.is_some_and(|d| d.0.is_some()) || crew.is_some_and(|m| m.open)
 }
 /// [`battle_pointer`] from its inputs.
-pub fn battle_owns_pointer(screen: Screen, page: Option<Page>, dialog: bool) -> bool {
-    screen == Screen::Battle && page.is_none() && !dialog
+pub fn battle_owns_pointer(screen: Screen, page: Option<Page>, covered: bool) -> bool {
+    screen == Screen::Battle && page.is_none() && !covered
 }
 
 /// Control Options screen: first visible row and the row waiting for a key press.
@@ -525,6 +532,8 @@ pub fn plugin(app: &mut App) {
                 profile_keys.run_if(menu_active),
             ),
         )
+        .init_resource::<journal::Journal>()
+        .add_systems(Update, (journal::input, journal::sound).chain().run_if(in_state(Screen::Battle)))
         .add_systems(PostUpdate, (summary_on_end, esc_menu).chain().run_if(in_state(Screen::Battle)))
         .add_systems(Update, (lobby_scenario, autolaunch).chain().run_if(in_state(Screen::Lobby)))
         .add_systems(Update, (scroll_controls, scroll_saves, scroll_mods, scroll_missions, scroll_games).before(BuildMenu).run_if(menu_active))
@@ -878,7 +887,8 @@ fn esc_menu(
     roots: Query<Entity, With<MenuRoot>>,
     players: Option<Res<crate::commands::Players>>,
 ) {
-    if mission.as_ref().is_some_and(|m| m.script.crew_screen) {
+    // The crew screen, and the journal, which takes its own Esc (`journal::input`).
+    if mission.as_ref().is_some_and(|m| m.script.crew_screen) || ig.page() == Some(Page::Journal) {
         return;
     }
     // In a match the menu opens over a battle that plays on (#369 phase 3 F).
@@ -917,9 +927,12 @@ fn esc_menu(
 
 /// A decided battle plays on under the end line (`scenario::EndLine`) for `END_LINE_SECS`, then shows the Game Summary when its end
 /// rule asks for it ('End Game' `Show Stats Screen`, `scenario::EndSummary`), on every map. Without it the campaign's next mission
-/// starts after a won mission, and otherwise the game goes back to the main menu (mission 13's credits).
+/// starts after a won mission, and otherwise the game goes back to the main menu (mission 13's credits). A mission won by 'Goto Next
+/// Level' opens its journal instead (#913), whose exit goes on to the next mission.
+#[allow(clippy::too_many_arguments)]
 fn summary_on_end(
     (run, out, summary): (Option<Res<crate::campaign::CampaignRun>>, Res<crate::scenario::Outcome>, Res<crate::scenario::EndSummary>),
+    (script, mut book): (Option<Res<crate::rules::BattleScript>>, ResMut<journal::Journal>),
     (mut paused, mut next, mut screen): (ResMut<PausedByMenu>, ResMut<NextState<Overlay>>, ResMut<NextState<Screen>>),
     mut commands: Commands,
     mut vtime: ResMut<Time<Virtual>>,
@@ -935,6 +948,11 @@ fn summary_on_end(
     if before >= crate::scenario::END_LINE_SECS || *waited < crate::scenario::END_LINE_SECS {
         return;
     }
+    let pausable = crate::gametime::pausable(players.as_deref());
+    if let Some(j) = journal::at_end(script.as_deref(), *out).filter(|_| pausable) {
+        journal::open(j, &mut book, &mut next, &mut paused, &mut vtime, pausable);
+        return;
+    }
     if !summary.0 {
         if crate::scenario::next_mission(run.as_deref(), *out).is_some() {
             commands.insert_resource(crate::scenario::NextMission(true));
@@ -945,7 +963,7 @@ fn summary_on_end(
     }
     *next = NextState::Pending(Overlay::Open(Page::Summary));
     // PROVISIONAL: in a match the battle plays on under the summary, as under the in-game menu.
-    if crate::gametime::pausable(players.as_deref()) {
+    if pausable {
         paused.0.claim_afresh(&mut vtime);
     }
 }

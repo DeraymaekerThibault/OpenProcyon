@@ -2,37 +2,56 @@
 
 ## Status
 
-**Implemented, with explicit fidelity limits:** shared range/group/contact checks now drive radar, star map, world labels/reticles, world picking, context menus, Focus, docking and ship/base target acquisition. An unseen ship's own effects stop drawing (§5); its hull is not hidden by sight, as in the original. Existing script visibility and cloak rendering remain separate.
+**Implemented (#954):** the human's interface and the computer's scans are separate tests. The interface test (§1) drives radar, star
+map, world labels/reticles, world picking, context menus, Focus, Dock and the effects of unseen ships (§5); computer captains, island
+and base AI, repair-dock scans and ships' guns use their own scan (§4). Script visibility and cloak rendering remain separate.
 
 Camera visibility, gun range, script visibility, sight range and nebula occlusion are different things. Detection is not a camera-distance or radar-disk test.
 
-Source: observed behaviour of the original game and its retail data files, described in our own words. Related: [docking-and-orders.md](docking-and-orders.md), [nebula-landmark.md](nebula-landmark.md), [starmap.md](starmap.md), [cloaking.md](cloaking.md).
+Source: observed behaviour of the original game and its retail data files, described in our own words; the split and the numbers below
+are from #954. Related: [docking-and-orders.md](docking-and-orders.md), [nebula-landmark.md](nebula-landmark.md), [starmap.md](starmap.md),
+[cloaking.md](cloaking.md), [volcanoes.md](volcanoes.md).
 
-## 1. Sight test
+## Distance rule
 
-The Dock/Focus "in sight" test and the list of objects the player's UI may show use one sight test.
+Every range test of a captain's scan, of an island or base AI, of the human's ship sight and of the island interface range uses
+**surface distance**: the distance between the two collision bounding-sphere centres minus both radii, so a larger object is reached
+from farther. This is 3D distance, so altitude matters. Scans accept a surface distance **at most** the range; the interface's tests
+need it **strictly below**. The one centre-distance test is the volcano's ([volcanoes.md](volcanoes.md)).
 
-For the current ship, then each ship in its group:
+## 1. The interface's sight test
 
-1. Read the observer's AI `Default SightRange` (→ AI).
-2. Measure **surface distance**: the distance between the two collision bounding-sphere centres minus both radii.
-3. Require distance **strictly less than** that observer's range.
-4. Require that no occluder (§2) blocks the line between them.
-5. Succeed if any observer qualifies. With no current ship, the test passes.
+Only the interface asks it: labels, radar, picking, the exhaust, wake, smoke, fire and carried effects of other ships, the camera
+refocus, and the Dock and Focus items. The hull is drawn regardless (§5).
 
-Thus a large object's centre can lie beyond the sight range while its surface remains in range. This is 3D distance, so altitude matters. Sharing is established for the current group, **not an all-allied-fleets intelligence network**. Last-known-contact positions are not established.
+**Ships and animals.** With no primary ship, every object passes. A ship fully cloaked whose cloak list does not hold the human's side
+(its hull is invisible to the human) does not. Otherwise the human's primary ship, then each other ship of the human's fleet (the
+primary's owner), supplies a range: its current scan range (sight x lookout factor, the value its captain scans with, §3). The target
+is seen when, for one of them, the surface distance is below that range and no nebula (§2) blocks the line. Allied fleets of other
+players share nothing. There is no cinematic or briefing branch.
+
+**Islands, bases and asteroids** skip the ship test. They are listed while their surface distance from the camera's focus object (the
+object the camera follows, normally the selected or primary ship) is below **L = 500 + 500 x the draw-distance option** (0 gives 500,
+1 gives 1000; the default is 1) and no occluder blocks the line from it. With no focus object they are always listed.
+
+**Switches.** The list filter has two: the player's "show ship sight range" key (when on, no distance test, everything is listed; replay
+playback turns it on) and a camera-based mode nothing in the game raises (off).
+
+**Candidates.** The original gathers candidates in a sphere at the centre of the human's group of radius = the largest of (member's
+distance from that centre + its scan range), or with no primary a sphere of radius 300 at the camera, plus a separate always-tested list.
+The sphere always contains every member's own sight, so it never changes the result: it only bounds the work.
+
+Remake: `environment::Sensors::sees_now`, re-tested once a second (§5). PROVISIONAL: the human's own fleet is exempt from the
+cloak drop (a cloak's list loses its owner's side when it starts, [cloaking.md](cloaking.md), so the rule as read would take the
+human's own cloaked ship out of its menus, picking and camera). The remake has no draw-distance option yet: `Sensors::
+draw_distance` holds the retail default 1 (`scenery_range`). The "show ship sight range" key and replay's use of it are not built.
 
 Retail ranges vary: the inspected ship catalogue includes 300, 400, 450, 500, 600, 800, 1000, 2000, 5000 and 10000 (including special/variant objects). AbandonedCamp and SmugglersCamp each specify 3000. Do not substitute one global range.
 
-### Separate scenery policy
-
-Islands are treated separately by the UI list: they carry their own distance/occlusion rule rather than the ship sight test, and its constants are unknown.
-
-The remake therefore retains scenery as known UI objects with nebula gating, rather than applying an unverified ship-range disappearance rule. Dock/Focus actions still require the ship group's sight, except Focus on an uninhabited island (no guns, no docks), which follows the player's view like its hover cursor (PROVISIONAL). Context selection and the context cursor also use the sight test.
-
 ## 2. Occlusion: authored polygons, not island triangle raycasts
 
-Occluders are islands and nebulae; each tests whether a line between two points is clear. Islands are skipped for lines that start or end at scenery.
+Occluders are islands and nebulae; each tests whether a line between two points is clear. Only the interface's tests (§1) ask them;
+computer scans have no line test.
 
 ### Shipped island polygons are disabled
 
@@ -48,34 +67,50 @@ No island mesh-based sensor blocking has been added. Physical collision/projecti
 
 A nebula blocks when occlusion is enabled and the two endpoints are not both inside (or both outside) the same cloud, or the line crosses its boundary polygon. Boundary and overlapping-cloud details are unverified.
 
-The shared nebula gate now:
+The shared nebula gate:
 
 - Obeys `Nebula Occlusion On/Off`.
 - Rejects inside/outside pairs and segments crossing the boundary.
 - Allows a segment wholly inside the same cloud; concave-cloud segments that exit/re-enter still block.
-- Has **no unverified 40-unit nebula bypass**. The existing 40-unit *cloak* exception remains a separate provisional rule.
+- Has no short-distance bypass (neither for nebulae nor for cloaked ships).
 - Reads the nebulae from the battle's script, a campaign mission's or a skirmish map's alike (Border Dispute, Convoy Raid, Red Rover and Shadow Dance have occluding clouds). The crew's nebula and solar storm callouts read the same list.
 
 Moving storms' sensor polygons still use the authored mission volumes rather than the live storm displacement. That and nested/overlapping clouds remain provisional; cloud energy/rule volumes and rendering are separate consumers.
 
-## 3. Human-player visibility spheres
+## 3. Scan range
 
-The UI first gathers candidate objects inside per-group visibility spheres, then applies the sight test (§1) to them. A group's sphere grows from each member's AI sight times a modifier plus the member's distance from the group centre. Retail saves store each computer ship's **scan range = WOT sight × its crew factor** (a Barque's 500 as 575 / 687.5 / 737.5 with Green / Average / Elite generic crews; the factors equal the ships' engineer/navigator factors), so the modifier is the crew's. Remake: `environment::ScanFactor` multiplies the sight used by the sight test (mission ships by crew level 1.15 / 1.30 / 1.40; every skirmish ship and the campaign player's ships by their lookout post: sight x 1.125 with an empty post, x (1.075 + 0.05 x the lookout's spotting rating) with a lookout, a class with no lookout post rated on its captain, see crew.md; scripted-map computer ships without crew data 1.35, PROVISIONAL). The owner confirms that the spotter crew changes sight range for the player too. Candidate bounds and final detection are distinct; the remake does not invent a final range multiplier.
+A ship's scan range = its WOT sight x its lookout factor. Retail saves store each computer ship's **scan range = WOT sight × its crew
+factor** (a Barque's 500 as 575 / 687.5 / 737.5 with Green / Average / Elite generic crews), rewritten whenever its crew changes. Remake:
+`environment::ScanFactor` (mission ships by crew level 1.15 / 1.30 / 1.40; every skirmish ship and the campaign player's ships by their
+lookout post: sight x 1.125 with an empty post, x (1.075 + 0.05 x the lookout's spotting rating) with a lookout, a class with no lookout
+post rated on its captain, see crew.md; scripted-map computer ships without crew data 1.35, PROVISIONAL). An island or base scans with its
+class's sight.
 
-## 4. Shared runtime implementation
+## 4. Computer scans
 
-`environment.rs::Sensors` is a **PreUpdate frame-boundary snapshot**, refreshed after scripted fleet-smoke positioning and before HUD input. It collects ship and gameplay-object positions, collision spheres, class sight, group membership, script/life state and cloak state. It avoids reading mutable ship queries from AI/input systems and keeps view-specific code out of the sensing rules. Scenario reset clears it; each refresh discards despawned contacts.
+Captains, island and base AI and the volcano use no sight test: candidates come from the world's lists by kind, then the filters:
+relation, not script-hidden (render flag on), not fully cloaked from the scanner's side, alive; then the nearest by surface distance
+within the scanner's **own** range (§3). No occlusion, no sharing with fleet mates. A captain's choice of target and its fallbacks
+(a fleet mate's, an allied player's target) are in [movement.md](movement.md) "Computer captains".
 
-- `in_sight(observer, target, mission)` uses the original's strict surface distance and live/script-visible observers in the same shared fleet group (mission owner fallback for units without fleet membership), plus the target's script/life state, cloak gate and nebula clear-line test.
-- `in_scan(observer, target)` is the same test without nebulae, for the computer captain's target and repair-dock scan. The original's captain takes the nearest candidate after its relation, hidden/cloak and alive filters, with no line test, so nebulae never block either scan.
-- Ships use `Class::sphere`, including its local centre transformed into world space. Some class spheres are exporter-derived fallbacks rather than authored spheres. Unarmed scenery without an exported sphere uses its world collision bounds (provisional), **not offshore dock-point distance**. Collider-free mod docks retain the previous dock-point-bound fallback so they remain usable; all shipped dockable scenery has a collider.
-- `player_sees` uses the primary ship's group. Its own group remains known, script-hidden/dead targets do not qualify, and scenery retains its separate policy. Missing-primary and cinematic reveal exceptions are explicit. Blanket cinematic reveal of scripted-visible units remains provisional pending comparison with the original.
-- Radar and star map contacts, names, reticles, left/right picking and context cursors use the same result. Stale ship menus close after contact loss; Focus/Dock are checked again when clicked. Focus is greyed without group sight, and the camera falls back from an unseen ship/animal focus rather than tracking its hidden coordinates. Projectile debug focus still works.
-- Automatic skirmish/mission ship acquisition and ship/base gun target selection use sensing separately from gun range/arc. Explicit fleet/script attack orders may retain a destination outside sight so units can approach it; firing still needs detection. AI stance/path/contact-loss fidelity remains provisional, as before.
-- Crew enemy-spotted speech now consumes shared detection, rather than an independent centre-distance heuristic. Its destruction callout requires a previously detected enemy. Dragon brains and homing/point-defence projectiles retain their specialized existing acquisition rules.
-- Rules' actual unit/script visibility is **not overwritten by player detection**. Mission conditions must still know about distant units.
+Remake: `Sensors::in_scan(observer, target)` (captains' target and repair-dock scans, and the guns' contact list: a ship's guns fire
+only at what its own scan reaches, PROVISIONAL); island and base AI scan in `combat::islands`, dragons in `dragons`.
 
-Snapshot changes become visible next frame; what the player's view shows follows the once-a-second re-test and fade of §5. No last-known-position/contact-memory system was invented. No new mesh range-culling or cloak timing/AI-override rules were added. Camera fallback on contact loss and the application of the recovered UI gate to automatic ship/base acquisition are coherent remake policies, not proof of every retail consumer's exact behaviour.
+`environment.rs::Sensors` is a snapshot taken each battle tick (and each frame for the interface): ship and object positions, collision
+spheres, scan ranges, fleets, script/life state and cloak state. Ships use `Class::sphere`, its local centre transformed into world
+space. Unarmed scenery without an exported sphere uses its world collision bounds (provisional), **not offshore dock-point distance**;
+collider-free mod docks keep a dock-point bound so they remain usable.
+
+### Script visibility
+
+"Set Group/Unit Visibility" acts on every object of the group, ships, bases, islands and animals alike: it sets the render flag
+(re-showing restarts its fade from 0, §5) and sets collision rejection to the opposite (hidden collides with nothing; shown collides
+again). Every island, base, volcano and armed asteroid type names a collision part, so the switch always applies. Scans skip a hidden
+object. A hidden object's own AI and guns still run, bases and islands included.
+
+Remake: ships carry `MissionShip::visible` and a `collision::Ghost` marker; bases, islands and rocks the `Visibility` the rule sets, which
+collision, scans and the island AI read; animals their own flag. Rules' unit/script visibility is never overwritten by the player's
+detection: mission conditions still know about distant units.
 
 ## 5. What is drawn of an unseen ship
 
@@ -85,7 +120,7 @@ The original keeps, for every object the interface may show, a **seen** flag and
 time (they go on while the game is paused or sped up).
 
 - **Re-test.** On the first frame more than **1.0 s** after the previous re-test, every object the view holds loses its seen flag,
-  then every candidate (§3) that passes the sight test (§1) is seen again. Objects that are neither seen nor fading are dropped from
+  then every candidate (§1) that passes the sight test (§1) is seen again. Objects that are neither seen nor fading are dropped from
   the view. A flag can force a re-test on the next frame.
 - **Appearing.** An object with a collision sphere that comes into the world already in sight is seen at once with fade **1** (no
   fade-in, no wait for the re-test). An object made visible by a script starts again from fade 0.
@@ -96,7 +131,7 @@ time (they go on while the game is paused or sped up).
   sight (up to 1 s late) and stays shown for up to 1 s plus 1.25 s after it leaves sight.
 
 Interface consumers (labels, reticles, radar contacts, picking, the camera refocus) and the effects below follow *shown*. The sight
-test itself (Dock, Focus, target acquisition) is asked directly and does not wait for the re-test.
+test itself (Dock, Focus) is asked directly, and computer scans (§4) never read the view; neither waits for the re-test.
 
 ### Effects of a ship that is not shown
 
@@ -114,7 +149,7 @@ A **line between two objects** (grapple and tow ropes) is drawn only while both 
 shown.
 
 **The hull mesh is not hidden by sight.** The ship draw only tests the camera frustum, script visibility and the model's own no-draw
-flag. What makes an unseen ship look absent is the combination: no effects, no label, reticle or radar contact (§4), it cannot be
+flag. What makes an unseen ship look absent is the combination: no effects, no label, reticle or radar contact (§1), it cannot be
 picked, and the camera leaves a focus it cannot see. At the widest battle zoom the view is about 550 units across, so a ship beyond a
 typical sight range is off screen anyway.
 
@@ -131,17 +166,13 @@ is false; the hull keeps drawing; grapple and tow lines need both ends shown. A 
 not read). Not modelled: in the original an object dropped from the view while script-hidden keeps its last seen flag while it
 stays out of the view.
 
-## Validation and remaining acceptance
+## Validation
 
-The default `tools/check.sh` gate passes (210 Rust tests; 75 Python tests, seven install/optional-fixture tests skipped). Re-running the same gate with the retail root enabled exposes an unrelated existing `test_combat.LocalCombatExportTests.test_cutter` failure: it assumes raw critical chances are in [0,1]. Neither that exporter nor its test was changed in this batch; the retail-enabled run has one failure and two optional-fixture skips. Regressions cover strict range equality, surface versus centre distance, altitude, unrelated group exclusion, group spotting, hidden/dead observers/targets, cloak, missing primary, scenery policy, sphere-centre transforms, despawn cleanup, enabled/disabled and short-distance cloud occlusion, same-cloud and concave segments, Focus availability and camera tracking. Existing tower-fire/tower-destruction and Mission 2 docking tests still pass.
+Unit tests (`environment::tests`, `ship::movement_tests`, `combat::islands`) cover the strict interface test and the inclusive scan,
+surface versus centre distance and altitude, fleet sharing for the interface only, cloak knowledge, no primary, the island range by
+draw-distance option and focus, a rule's hide and re-show, the captain's own range and its fleet and allied-player fallbacks, and hidden
+bases (no scan, still firing). The `sight` smoke (`tools/smokes.sh sight`) checks the interface's contact and radar through out-of-range,
+fleet-shared, unrelated-ally, cloaked and revealed states.
 
-Shared ECS/HUD smoke:
-
-```sh
-WAYLAND_DISPLAY= tools/shot.sh local/sight-classic.png --script sight \
-  --allies Ship_Navy_Cutter --enemies Ship_Pirate_Schooner --shot-frame 135 --late-frame 0
-```
-
-The script freezes three ships, disables their gun states and asserts detection and actual radar widget visibility through out-of-range → group-spotted → unrelated ally → cloaked → revealed states. It is a wiring check, not a combat or full campaign replay. Screenshots/logs: `local/sight-classic.*`. A separate Mission 2 launch reached initialization/NIS without an ECS error but timed out before capture; it is **not** counted as a completed mission runtime smoke.
-
-**Remaining:** the once-a-second list cadence and keep value (§5), two-ended effects, lost-contact memory/timing, precise NIS/cloak/crew-modifier semantics, scenery UI distance policy, live moving-storm/overlap geometry, and normal Mission 1/2 playthroughs after the matrix/detection corrections. Validate against original footage/screenshots before claiming full sensor parity.
+**Remaining:** the draw-distance option and the "show ship sight range" key, lost-contact memory, live moving-storm/overlap geometry,
+and a check against original footage of the island listing distance.

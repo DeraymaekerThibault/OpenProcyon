@@ -496,7 +496,7 @@ fn the_documented_example_mission_passes_the_checker_and_plays() {
     let warnings: Vec<String> = problems.iter().map(ToString::to_string).collect();
     assert!(warnings.is_empty(), "the example is meant to be clean: {warnings:#?}");
     let mut sc = Script::new(&mission, Value::Null);
-    let hero = |pos: Vec3| Unit { name: "Dauntless".into(), owner: "Hero".into(), primary: true, ..Unit::new(e(10), 10, pos) };
+    let hero = |pos: Vec3| Unit { name: "Dauntless".into(), owner: "Hero".into(), primary: true, speed: Some(0.0), ..Unit::new(e(10), 10, pos) };
     let (fx, _) = sc.step(&[hero(Vec3::ZERO)], 0.1, false);
     assert!(fx.is_empty());
     assert!(sc.task_active("Reach the gate"), "the Start rule activates the first task");
@@ -850,4 +850,22 @@ fn pasted_text_joins_the_line_on_one_line_and_within_its_limit() {
     assert_eq!(c.line, "give gold 100", "breaks and tabs become spaces, the trailing break is dropped");
     c.paste(&"x".repeat(MAX_LINE));
     assert_eq!(c.line.chars().count(), MAX_LINE);
+}
+
+/// `why` reads a rule's own edge latch: a ship that has just come into the volume is reported as entering.
+#[test]
+fn why_reads_the_rules_own_volume_latch() {
+    let data = json!({
+        "volumes": {"v": [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]},
+        "rules": [{"name": "Arrive", "conditions": [
+            {"Type": "Enter Volume", "Group Name": "g", "Volume Name": "v"},
+            {"Type": "Flag Condition", "Flag Name": "never", "Boolean Value": "TRUE"}], "actions": []}],
+    });
+    let mut sc = script_with(data);
+    let at = |x: f32| vec![Unit { owner: "g".into(), speed: Some(0.0), ..Unit::new(e(1), -1, Vec3::new(x, 0.0, -5.0)) }];
+    sc.step(&at(50.0), 0.1, false);
+    let lines = sc.why(0, &at(5.0));
+    assert!(lines[1].starts_with("  yes"), "{lines:?}");
+    assert!(sc.why(0, &at(5.0))[1].starts_with("  yes"), "asking changes no latch");
+    assert_eq!(sc.rules[0].conds.len(), 2, "the conditions are put back");
 }

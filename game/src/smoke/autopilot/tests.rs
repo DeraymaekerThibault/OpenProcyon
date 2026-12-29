@@ -150,6 +150,7 @@ fn a_tow_task_names_its_ship_by_name_suffix_or_in_its_text() {
         vital: None,
         docked_at: None,
         lifeboat: false,
+        removed: false,
     };
     let w = [unit(1, "RLS Sea Sparrow"), unit(2, ""), unit(3, "RLS Bachanalia"), unit(4, "Harvester")];
     let me = w[0].e;

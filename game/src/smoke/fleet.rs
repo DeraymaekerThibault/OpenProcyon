@@ -6,7 +6,7 @@ use bevy::window::PrimaryWindow;
 /// ECS/UI self-check through shared keys and widget markers, usable with either presentation.
 /// Each frame's step runs once: the count stops while a battle loads (and is advanced after this system), so without the check a
 /// step that re-enters the battle (`fleet` at 230) would restart it on every frame until the run is killed (#568).
-pub fn fleet_smoke(world: &mut World, mut previous: Local<Option<Entity>>, mut done: Local<Option<u32>>) {
+pub fn fleet_smoke(world: &mut World, mut previous: Local<Option<Entity>>, mut done: Local<Option<u32>>, mut opening: Local<Option<(f32, Vec3, f32)>>) {
     let cfg = world.resource::<Config>();
     let frame = cfg.frame;
     if done.replace(frame) == Some(frame) {
@@ -15,6 +15,7 @@ pub fn fleet_smoke(world: &mut World, mut previous: Local<Option<Entity>>, mut d
     use crate::smoke::Script as S;
     match cfg.script {
         Some(S::CurrentM3) => current_m3(world, frame),
+        Some(S::OpeningM4) => opening_m4(world, &mut opening),
         Some(S::HuntM3) => hunt_m3(world, frame),
         Some(S::StormM3 | S::StormM3Damage) => storm_m3(world, frame),
         Some(S::FleetPrimary) => fleet_primary(world, frame),
@@ -24,6 +25,26 @@ pub fn fleet_smoke(world: &mut World, mut previous: Local<Option<Entity>>, mut d
         Some(S::FleetCrew) => crew_clicks(world, frame),
         Some(S::FleetArms) => arms_clicks(world, frame),
         _ => {}
+    }
+}
+
+/// #979: mission 4's opening sends the player's sloop along "player start path", whose first point lies 7.8 units behind it on the
+/// northbound first leg. The sloop takes that point at once (it is past the line through it) and sails north: its heading never strays
+/// more than 30 degrees from north in the first 25 s of game time (it turned a full circle when a point had to be touched), and it has
+/// sailed at least 50 units north by then (about 90 in a run). `state`: the game time the battle started at, the sloop's start
+/// position and the largest turn off north so far.
+fn opening_m4(world: &mut World, state: &mut Option<(f32, Vec3, f32)>) {
+    let Some(e) = world.get_resource::<ship::Fleets>().and_then(ship::Fleets::primary) else { return };
+    let (Some(heading), Some(pos)) = (world.get::<Ship>(e).map(|s| s.heading), world.get::<Transform>(e).map(|t| t.translation)) else { return };
+    let now = world.resource::<Time<Virtual>>().elapsed_secs();
+    let (start, from, worst) = state.get_or_insert((now, pos, 0.0));
+    *worst = worst.max(ship::angdiff(heading, 0.0).abs().to_degrees());
+    assert!(*worst <= 30.0, "mission 4 opening: the sloop turned {worst:.0} degrees off north at {:.1} s", now - *start);
+    if now - *start >= 25.0 {
+        let north = from.z - pos.z;
+        assert!(north >= 50.0, "mission 4 opening: the sloop sailed only {north:.0} units north in 25 s");
+        info!("opening-m4: PASS (at most {worst:.1} degrees off north, {north:.0} units north in {:.1} s)", now - *start);
+        crate::exit::request(world, 0);
     }
 }
 
@@ -114,8 +135,8 @@ fn hunt_m3(world: &mut World, frame: u32) {
     if frame == 80 {
         assert!(world.resource::<crate::rules::BattleScript>().script.nis, "spotting starts NIS");
         assert_eq!(world.get::<Ship>(primary).unwrap().speed, 0.0, "helm motion stops during NIS");
-        let pirate = world.get::<campaign::MissionShip>(exile).unwrap();
-        assert!(pirate.looping.is_none() && pirate.stop_at_end, "Exile retreats instead of patrolling/attacking");
+        let pirate = world.get::<crate::helm::Helmsman>(exile).unwrap();
+        assert!(world.get::<crate::helm::Order>(exile).unwrap().looping().is_none() && pirate.stop_at_end, "Exile retreats instead of patrolling/attacking");
         assert!(world.get::<crate::ship::TargetSlot>(exile).and_then(crate::ship::TargetSlot::target).is_none(), "Exile must not engage");
     }
     if frame == 90 {
@@ -133,9 +154,9 @@ fn hunt_m3(world: &mut World, frame: u32) {
             world.get::<Ship>(exile).unwrap().waypoints
         );
         assert!(world.query::<&campaign::MissionShip>().iter(world).filter(|m| [247, 362, 42, 44].contains(&m.id)).all(|m| m.visible));
-        for (_, ship, mission_ship) in world.query::<(&Transform, &Ship, &campaign::MissionShip)>().iter(world).filter(|(_, _, m)| [41, 89].contains(&m.id)) {
+        for (order, ship, mission_ship) in world.query::<(&crate::helm::Order, &Ship, &campaign::MissionShip)>().iter(world).filter(|(_, _, m)| [41, 89].contains(&m.id)) {
             assert_eq!(mission_ship.stance, rules::Stance::Dummy, "intercept ships wait for the chase trigger");
-            assert!(ship.waypoints.is_empty() && mission_ship.attack.is_empty());
+            assert!(ship.waypoints.is_empty() && order.groups().is_empty());
         }
     }
     if frame == 120 {
@@ -144,16 +165,16 @@ fn hunt_m3(world: &mut World, frame: u32) {
         world.get_mut::<Transform>(primary).unwrap().translation = center;
     }
     if frame == 130 {
-        for m in world.query::<&campaign::MissionShip>().iter(world).filter(|m| [41, 89].contains(&m.id)) {
+        for (m, order) in world.query::<(&campaign::MissionShip, &crate::helm::Order)>().iter(world).filter(|(m, _)| [41, 89].contains(&m.id)) {
             assert_eq!(m.stance, rules::Stance::Aggressive);
-            assert!(!m.attack.is_empty(), "the chase trigger launches the intercept ships");
+            assert!(!order.groups().is_empty(), "the chase trigger launches the intercept ships");
         }
-        let punishers: Vec<_> = world.query::<(&Ship, &campaign::MissionShip)>().iter(world).filter(|(_, m)| [422, 423, 424].contains(&m.id)).collect();
+        let punishers: Vec<_> = world.query::<(&Ship, &campaign::MissionShip, &crate::helm::Order)>().iter(world).filter(|(_, m, _)| [422, 423, 424].contains(&m.id)).collect();
         assert_eq!(punishers.len(), 3);
-        for (ship, m) in punishers {
+        for (ship, m, order) in punishers {
             assert!(!m.visible, "normal mission flow keeps Punishers hidden");
             assert_eq!(m.stance, rules::Stance::Dummy);
-            assert!(ship.waypoints.is_empty() && m.attack.is_empty());
+            assert!(ship.waypoints.is_empty() && order.groups().is_empty());
         }
         info!("mission 3 reveal, patrol, spotting NIS halt, retreat, fleet hunt, delayed intercept and inactive Punishers ECS smoke passed");
     }
@@ -397,7 +418,7 @@ fn fleet(world: &mut World, frame: u32, previous: &mut Option<Entity>) {
             let f = world.resource::<ship::Fleets>();
             let actor = f.selected.unwrap();
             let p = world.get::<ship::FleetPilot>(actor).unwrap();
-            assert!(p.destination.is_some() && !p.hold, "secondary plane click must detach only its captain");
+            assert!(world.get::<crate::helm::Order>(actor).unwrap().destination().is_some() && !p.hold, "secondary plane click must detach only its captain");
             assert!(f.roster().iter().skip(1).filter(|e| **e != actor).all(|e| world.get::<ship::FleetPilot>(*e).unwrap().hold));
             assert!(world.get::<PlayerShip>(actor).is_none());
         }
@@ -410,7 +431,7 @@ fn fleet(world: &mut World, frame: u32, previous: &mut Option<Entity>) {
         72 => assert!(world.resource::<ship::Fleets>().commands_open),
         137 => {
             let actor = world.resource::<ship::Fleets>().selected.unwrap();
-            world.get_mut::<ship::FleetPilot>(actor).unwrap().move_to(Vec3::X * 100.0);
+            ship::FleetPilot::move_to(world, actor, Vec3::X * 100.0);
         }
         139 => assert!(world.resource::<crate::panels::FleetHud>().active.is_none()),
         143 => assert_eq!(world.resource::<crate::panels::FleetHud>().active, Some(ship::Formation::Convoy)),

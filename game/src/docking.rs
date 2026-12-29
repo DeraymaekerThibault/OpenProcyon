@@ -158,6 +158,12 @@ pub fn ship_docks(id: &str) -> Option<crate::data::scenery_docs::DocksDoc> {
         }
     }
 }
+/// The number of a dock point's `label` (`DockPoint3` -> 3): the digits after its leading non-digits, 0 when they are not a number.
+/// It picks the base's `CRANESnn` clip for a ship docked there.
+pub fn dock_number(label: &str) -> u32 {
+    label.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0)
+}
+
 /// `Dockable` for an entity type from `load_docks` (tools/export_docks.py), if it has dock points. Non-ship types (bases,
 /// islands) are always dockable; ships only when they are tenders.
 pub fn dockable_for(docks: &Docks, entity: &str) -> Option<Dockable> {
@@ -168,7 +174,7 @@ pub fn dockable_for(docks: &Docks, entity: &str) -> Option<Dockable> {
         .map(|p| DockPoint { pos: crate::authoring::game_to_bevy(p.pos.unwrap_or_default()), fwd: Quat::from_rotation_y(p.yaw.unwrap_or(0.0) as f32) * Vec3::NEG_Z })
         .collect();
     let enabled = !entity.starts_with("Ship_") || d.tender.unwrap_or(false);
-    let numbers: Vec<u32> = list.iter().map(|p| p.label.as_deref().unwrap_or("").trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0)).collect();
+    let numbers: Vec<u32> = list.iter().map(|p| dock_number(p.label.as_deref().unwrap_or(""))).collect();
     let layers = list.iter().map(|p| p.layer.clone()).collect();
     (!points.is_empty()).then(|| Dockable { numbers, layers, ..Dockable::new(points, enabled) })
 }
@@ -200,8 +206,10 @@ pub enum DockMsg {
     },
 }
 
-/// A ship on its way to tow `towee` (PROVISIONAL approach). It becomes a rules tow link once in range.
+/// A ship on its way to tow `towee` (PROVISIONAL approach), the routine of its tow order (`helm::Order::Tow`, pushed when this is
+/// inserted, ended when it goes). It becomes a rules tow link once in range.
 #[derive(Component)]
+#[component(on_insert = tow_started, on_discard = tow_ended)]
 pub struct Tower {
     towee: Entity,
 }
@@ -209,6 +217,15 @@ impl Tower {
     pub fn towee(&self) -> Entity {
         self.towee
     }
+}
+
+fn tow_started(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs::lifecycle::HookContext) {
+    let Some(towee) = world.get::<Tower>(ctx.entity).map(|t| t.towee) else { return };
+    crate::helm::routine_started(&mut world, ctx.entity, crate::helm::Order::Tow(towee));
+}
+fn tow_ended(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs::lifecycle::HookContext) {
+    let Some(towee) = world.get::<Tower>(ctx.entity).map(|t| t.towee) else { return };
+    crate::helm::routine_ended(&mut world, ctx.entity, &crate::helm::Order::Tow(towee));
 }
 
 /// True when two hulls (centres `here` / `there`, collision radii) are within the tow range of each other.
@@ -228,7 +245,7 @@ fn dock_duration(time: Option<f32>, effect: f32) -> f32 {
 
 /// The dock a computer ship picks for repair: the nearest by surface gap (centre distance minus both radii) over (object, sphere) pairs.
 fn nearest_dock(own: (Vec3, f32), docks: impl IntoIterator<Item = (Entity, (Vec3, f32))>) -> Option<Entity> {
-    docks.into_iter().min_by(|a, b| crate::lifeboats::surface_distance(own, a.1).total_cmp(&crate::lifeboats::surface_distance(own, b.1))).map(|d| d.0)
+    docks.into_iter().min_by(|a, b| crate::geom::surface_distance(own, a.1).total_cmp(&crate::geom::surface_distance(own, b.1))).map(|d| d.0)
 }
 
 /// The retail dock phases: waiting to dock, approach (+ pre-docked), docked, moving away, turning to return, returning.
@@ -243,8 +260,10 @@ enum Phase {
     Turn,
     Return,
 }
-/// The dock routine of one ship.
+/// The dock routine of one ship, the routine of its dock order (`helm::Order::Dock`, pushed when this is inserted, ended when it
+/// goes). A new order ends it (`routine`); the ship may keep this in the `Clear` phase after that, to sail clear of the dockee.
 #[derive(Component)]
+#[component(on_insert = dock_started, on_discard = dock_ended)]
 pub struct Docker {
     dockee: Entity,
     point: Option<usize>,
@@ -312,6 +331,11 @@ impl Docker {
     pub fn avoids(&self) -> bool {
         matches!(self.phase, Phase::Wait | Phase::Return) || (self.phase == Phase::Approach && !self.final_leg)
     }
+    /// Whether the ship's order is still this dock: a new order ends the routine (`routine`), and until it has, the glide and the
+    /// docked hold leave the ship alone.
+    fn ordered(&self, order: &crate::helm::Order) -> bool {
+        *order == crate::helm::Order::Dock(self.dockee)
+    }
     /// A dock the ship chose itself for repair and has not yet docked at: a nearer dock replaces it.
     fn retargets(&self) -> bool {
         self.chosen && matches!(self.phase, Phase::Wait | Phase::Approach)
@@ -321,6 +345,15 @@ impl Docker {
         self.dockee == other && (matches!(self.phase, Phase::Docked | Phase::Clear | Phase::Away) || (self.phase == Phase::Approach && self.final_leg))
     }
 }
+fn dock_started(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs::lifecycle::HookContext) {
+    let Some(dockee) = world.get::<Docker>(ctx.entity).map(|d| d.dockee) else { return };
+    crate::helm::routine_started(&mut world, ctx.entity, crate::helm::Order::Dock(dockee));
+}
+fn dock_ended(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs::lifecycle::HookContext) {
+    let Some(dockee) = world.get::<Docker>(ctx.entity).map(|d| d.dockee) else { return };
+    crate::helm::routine_ended(&mut world, ctx.entity, &crate::helm::Order::Dock(dockee));
+}
+
 /// The battle's tow links (tower, towee), in every battle: the menu's Tow, the rules' Tow Ship / Break Tow / Is Ship In Tow, the cable
 /// physics and the tow line read this one list. The rules borrow it while they run (`rules::Script::lend_tows`). Cleared at each battle
 /// start (`scenario::reset_sim`).
@@ -367,7 +400,10 @@ pub fn plugin(app: &mut App) {
         .init_resource::<crate::commands::Outbox>()
         .add_systems(FixedUpdate, handle_messages.in_set(crate::battle::Step::Orders).in_set(crate::battle::BattleActive))
         .add_systems(FixedUpdate, docked_hold.in_set(crate::battle::Step::Links).in_set(crate::battle::BattleActive))
-        .add_systems(FixedUpdate, dock_glide.in_set(crate::battle::Step::Ships).after(crate::collision::sail).before(crate::out_of_map).in_set(crate::battle::BattleActive))
+        .add_systems(
+            FixedUpdate,
+            dock_glide.in_set(crate::battle::Step::Ships).after(crate::collision::sail).before(crate::environment::swim::contact).in_set(crate::battle::BattleActive),
+        )
         .add_systems(FixedUpdate, (ai_repair_dock, routine, tow_routine).chain().in_set(crate::battle::Step::Routines).in_set(crate::battle::BattleActive))
         .add_systems(FixedUpdate, docks_lost.in_set(crate::battle::Step::Repair).before(docked_repair).run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(FixedUpdate, docked_repair.in_set(crate::battle::Step::Repair).in_set(crate::battle::BattleActive))
@@ -435,7 +471,7 @@ fn handle_messages(
     mut commands: Commands,
     pos: Query<&Transform, With<Ship>>,
     mut dockables: Query<&mut Dockable>,
-    dockers: Query<&Docker>,
+    (dockers, orders): (Query<(&Docker, &crate::helm::Order)>, Query<&crate::helm::Order>),
     mut tows: ResMut<Tows>,
 ) {
     for m in msgs.read() {
@@ -453,11 +489,17 @@ fn handle_messages(
             }
             DockMsg::Dock { docker, dockee } | DockMsg::Repair { docker, dockee } => {
                 let chosen = matches!(*m, DockMsg::Repair { .. });
-                if docker == dockee || dockers.get(docker).is_ok_and(|d| d.dockee == dockee) || !dockables.get(dockee).is_ok_and(Dockable::open) {
+                // The dock it is ordered to already (one a new order broke off, leaving it to sail clear, is none).
+                let current = dockers.get(docker).ok().filter(|(d, o)| d.ordered(o));
+                if docker == dockee || current.is_some_and(|(d, _)| d.dockee == dockee) || !dockables.get(dockee).is_ok_and(Dockable::open) {
+                    continue;
+                }
+                // A repair dock is the captain's own choice: an order given since it chose (a rule's) stands (#288).
+                if chosen && current.is_none_or(|(d, _)| !d.chosen) && orders.get(docker).is_ok_and(|o| *o != crate::helm::Order::None) {
                     continue;
                 }
                 let Ok(start) = pos.get(docker).map(|t| t.translation) else { continue };
-                if let Ok(old) = dockers.get(docker)
+                if let Ok((old, _)) = dockers.get(docker)
                     && let Ok(mut od) = dockables.get_mut(old.dockee)
                 {
                     od.release(docker);
@@ -491,7 +533,7 @@ fn handle_messages(
             }
             DockMsg::CancelShip(e) => {
                 commands.entity(e).remove::<Tower>();
-                if let Ok(d) = dockers.get(e)
+                if let Ok((d, _)) = dockers.get(e)
                     && matches!(d.phase, Phase::Wait | Phase::Approach)
                 {
                     if let Ok(mut dk) = dockables.get_mut(d.dockee) {
@@ -510,7 +552,7 @@ fn tow_routine(
     mut commands: Commands,
     lib: Res<Library>,
     mut tows: ResMut<Tows>,
-    mut ships: ParamSet<(Query<(Entity, &Transform, &Ship, &Health)>, Query<(Entity, &Tower, &mut Ship)>)>,
+    mut ships: ParamSet<(Query<(Entity, &Transform, &Ship, &Health)>, Query<(Entity, &Tower, &crate::helm::Order, &mut Ship)>)>,
 ) {
     let live = ships.p0();
     tows.0.retain(|t| [t.0, t.1].iter().all(|e| live.get(*e).is_ok_and(|s| !s.3.destroyed)));
@@ -522,10 +564,15 @@ fn tow_routine(
             (e, tf.translation, class.radius, h.destroyed, tf.transform_point(class.tow_points[0]), tf.transform_point(class.tow_points[1]))
         })
         .collect();
-    let towers: Vec<(Entity, Entity)> = ships.p1().iter().map(|(e, t, _)| (e, t.towee)).collect();
+    // A new order ended the tow (#288): the approach stops, with no link made.
+    let towers: Vec<(Entity, Entity, bool)> = ships.p1().iter().map(|(e, t, o, _)| (e, t.towee, *o == crate::helm::Order::Tow(t.towee))).collect();
     let find = |e: Entity| snap.iter().find(|s| s.0 == e).copied();
     let mut movers = ships.p1();
-    for (tower, towee) in towers {
+    for (tower, towee, ordered) in towers {
+        if !ordered {
+            commands.entity(tower).remove::<Tower>();
+            continue;
+        }
         let (Some((_, here, rh, hd, rear, _)), Some((_, there, rt, td, _, front))) = (find(tower), find(towee)) else {
             commands.entity(tower).remove::<Tower>();
             continue;
@@ -534,16 +581,14 @@ fn tow_routine(
             commands.entity(tower).remove::<Tower>();
             continue;
         }
-        let Ok((_, _, mut sh)) = movers.get_mut(tower) else { continue };
+        let Ok((_, _, _, mut sh)) = movers.get_mut(tower) else { continue };
         if tow_in_range(here, there, rh, rt) {
             info!("tow: {tower} tows {towee}");
             tows.set(tower, towee, true);
             commands.entity(tower).remove::<Tower>();
-            sh.halt();
+            crate::helm::halt(&mut sh);
         } else {
-            sh.waypoints = vec![(front - (rear - here)).with_y(here.y)];
-            sh.goal = None;
-            sh.order = EngineOrder::Full;
+            crate::helm::sail_from(&mut sh, here, [(front - (rear - here)).with_y(here.y)], EngineOrder::Full);
         }
     }
 }
@@ -602,7 +647,7 @@ fn glide(ship: &mut Ship, tf: &mut Transform, to: Vec3, top: f32, turn_only: boo
     } else {
         GLIDE_TURNING
     };
-    (ship.waypoints, ship.goal, ship.order) = (vec![], None, EngineOrder::Stop);
+    crate::helm::halt(ship);
     tf.translation += Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading)) * ship.speed * dt;
     tf.rotation = Quat::from_rotation_y(ship.heading);
 }
@@ -615,9 +660,10 @@ fn away_target(p: Vec3, fwd: Vec3, heading: f32, lengths: f32, y: f32) -> Vec3 {
 }
 
 /// The link keeper's hold on a docked ship (step 7.1): it stays where the glide left it, carried along by a moving dockee.
-pub(crate) fn docked_hold(mut dockers: Query<(&Docker, &mut Transform)>, dockees: Query<&Transform, Without<Docker>>) {
-    for (docker, mut tf) in &mut dockers {
+pub(crate) fn docked_hold(mut dockers: Query<(&Docker, &crate::helm::Order, &mut Transform)>, dockees: Query<&Transform, Without<Docker>>) {
+    for (docker, order, mut tf) in &mut dockers {
         if docker.phase == Phase::Docked
+            && docker.ordered(order)
             && let Ok(dockee_tf) = dockees.get(docker.dockee)
         {
             tf.translation = dockee_tf.transform_point(docker.offset);
@@ -630,12 +676,12 @@ pub(crate) fn docked_hold(mut dockers: Query<(&Docker, &mut Transform)>, dockees
 fn dock_glide(
     time: Res<Time>,
     lib: Res<Library>,
-    mut dockers: Query<(&Docker, &mut Ship, &mut Transform)>,
+    mut dockers: Query<(&Docker, &crate::helm::Order, &mut Ship, &mut Transform)>,
     dockees: Query<(&Transform, &Dockable, Option<&Ship>), Without<Docker>>,
 ) {
     let dt = time.delta_secs();
-    for (docker, mut ship, mut tf) in &mut dockers {
-        if !docker.gliding() {
+    for (docker, order, mut ship, mut tf) in &mut dockers {
+        if !docker.gliding() || !docker.ordered(order) {
             continue;
         }
         let Ok((dockee_tf, dockable, dockee_ship)) = dockees.get(docker.dockee) else { continue };
@@ -714,12 +760,10 @@ fn wait_phase(st: &Step, dockable: &mut Dockable, docker: &mut Docker, ship: &mu
         claim(dockable, docker, e, i);
         return bumped;
     } else if here.distance(p) < WAIT_DIST {
-        ship.waypoints.clear();
-        ship.order = EngineOrder::Stop;
+        crate::helm::drop_course(ship);
+        crate::helm::stop(ship);
     } else {
-        ship.waypoints = vec![p.with_y(here.y)];
-        ship.goal = None;
-        ship.order = EngineOrder::Emergency;
+        crate::helm::sail_from(ship, here, [p.with_y(here.y)], EngineOrder::Emergency);
     }
     None
 }
@@ -749,7 +793,7 @@ fn arrive(
     commands.entity(e).insert(DockTime(docker.duration));
     docker.offset = dockee_tf.compute_affine().inverse().transform_point3(here);
     info!("docking: {e} docked with {} for {:.1} s (repair {:.1} s)", docker.dockee, docker.duration, docker.repair_secs);
-    ship.halt();
+    crate::helm::halt(ship);
     ship.speed = 0.0;
     // The rules' 'Is Docked' reads the dock routine (`Docker::docked_with`), so a base or island counts as well: mission 11's Cydonia
     // shipyard starts its cutscene and the Man-O-War handover from it.
@@ -782,7 +826,7 @@ fn approach_phase(st: &Step, dockable: &Dockable, docker: &mut Docker, ship: &mu
     }
     // The final leg's glide is movement: `dock_glide` runs it in the next tick's step.
     if !docker.final_leg {
-        (ship.waypoints, ship.goal, ship.order) = (vec![ap], None, EngineOrder::Emergency);
+        crate::helm::sail(ship, vec![ap], EngineOrder::Emergency);
     }
     false
 }
@@ -792,7 +836,7 @@ fn docked_phase(st: &Step, docker: &mut Docker, ship: &mut Ship) -> bool {
     docker.timer += st.dt;
     // Retail: the ship stays where the glide left it (within 10 units, any heading); the link pull (`docked_hold`) keeps it on
     // station on a moving dockee, and the heal (`docked_repair`) is the upkeep armed at docking.
-    ship.order = EngineOrder::Stop;
+    crate::helm::stop(ship);
     ship.speed = 0.0;
     if docker.timer < docker.duration {
         return false;
@@ -837,7 +881,7 @@ fn leave_phase(st: &Step, dockable: &Dockable, docker: &mut Docker, ship: &mut S
             if crate::ship::angdiff(bearing(here, docker.start), ship.heading).abs() < TURN_DONE || docker.timer >= LEG_SECS {
                 // Retail: one leg of 100 units toward where the ship came from, not back to that point.
                 let dir = (docker.start - here).with_y(0.0).normalize_or_zero();
-                (ship.waypoints, ship.order) = (vec![here + dir * RETURN_LEG], EngineOrder::Emergency);
+                crate::helm::sail(ship, vec![here + dir * RETURN_LEG], EngineOrder::Emergency);
                 docker.phase = Phase::Return;
             }
             false
@@ -845,7 +889,7 @@ fn leave_phase(st: &Step, dockable: &Dockable, docker: &mut Docker, ship: &mut S
         Phase::Return => {
             let done = ship.waypoints.is_empty();
             if done {
-                ship.order = EngineOrder::Stop;
+                crate::helm::stop(ship);
             }
             done
         }
@@ -861,7 +905,7 @@ fn routine(
     mut sfx: MessageWriter<Sfx>,
     battle: Option<Res<crate::scenario::Battle>>,
     mut tows: ResMut<Tows>,
-    mut dockers: Query<(Entity, &Transform, &mut Ship, &Health, &mut Docker, Has<crate::commands::Commander>, Option<&DockTime>)>,
+    mut dockers: Query<(Entity, &Transform, &mut Ship, &Health, &mut Docker, &crate::helm::Order, Has<crate::commands::Commander>, Option<&DockTime>)>,
     mut dockees: Query<(&Transform, &mut Dockable, Option<&Ship>, Option<&Health>), Without<Docker>>,
     mut tally: crate::stats::Tallies,
 ) {
@@ -869,7 +913,7 @@ fn routine(
     let positions: Vec<(Entity, Vec3)> = dockers.iter().map(|(e, tf, ..)| (e, tf.translation)).collect();
     let pos_of = |e: Entity| positions.iter().find(|w| w.0 == e).map(|w| w.1);
     let mut bumped = vec![];
-    for (e, tf, mut ship, health, mut docker, human, kept) in &mut dockers {
+    for (e, tf, mut ship, health, mut docker, order, human, kept) in &mut dockers {
         let Ok((dockee_tf, mut dockable, dockee_ship, dockee_health)) = dockees.get_mut(docker.dockee) else {
             commands.entity(e).remove::<Docker>();
             continue;
@@ -878,6 +922,20 @@ fn routine(
             release_dock(&mut tows, e, &mut dockable, &docker);
             commands.entity(e).remove::<Docker>();
             continue;
+        }
+        if !docker.ordered(order) && docker.phase != Phase::Clear {
+            // A new order ended the dock (#288): a point it holds is released and any link between the pair goes, as at a cancel or
+            // the end of the dock time. A ship not yet docked is free at once; a docked one, or one already leaving, sails clear of
+            // the dockee on its new order (`Clear`: no collision with the dockee until it is out, at most `LEG_SECS`). PROVISIONAL:
+            // what the original does with a docked ship given a new order is not observed; a repair not yet landed is lost.
+            if matches!(docker.phase, Phase::Wait | Phase::Approach | Phase::Docked) {
+                release_dock(&mut tows, e, &mut dockable, &docker);
+            }
+            if matches!(docker.phase, Phase::Wait | Phase::Approach) {
+                commands.entity(e).remove::<Docker>();
+                continue;
+            }
+            (docker.phase, docker.timer) = (Phase::Clear, 0.0);
         }
         let st = Step {
             e,
@@ -992,14 +1050,15 @@ pub fn needs_repair(lib: &Library, ship: &Ship, h: &Health) -> bool {
 /// Persistent captains never decide this (scripted convoys keep their route: mission 10's damaged merchants), and on a campaign map
 /// (`scenario::Battle`) the dock must be within the ship's scan range; elsewhere there is no limit. The nearest dock by surface gap
 /// (centre distance minus both collision radii) is picked at every think while the ship has not yet docked, so a nearer dock replaces
-/// an earlier pick; once docked the routine runs to its end.
+/// an earlier pick; once docked the routine runs to its end. The repair dock is the computer captain's own choice, so it only fills an
+/// empty order (#288): a ship under any order (a script's path, follow or attack order) keeps it.
 #[expect(clippy::type_complexity, reason = "a Bevy query")]
 fn ai_repair_dock(
     lib: Res<Library>,
     mut msg: MessageWriter<DockMsg>,
     sensors: Option<Res<crate::environment::Sensors>>,
     ships: Query<
-        (Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>, Option<&Docker>, Option<&crate::ship::FleetMember>),
+        (Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>, (Option<&Docker>, &crate::helm::Order), Option<&crate::ship::FleetMember>),
         // A lifeboat is never computer-captained (it keeps its owner since #940, so it may be a computer player's).
         (Without<crate::commands::Commander>, Without<crate::lifeboats::Lifeboat>),
     >,
@@ -1007,8 +1066,9 @@ fn ai_repair_dock(
     (table, players, battle): (crate::alliance::Hostility, Option<Res<crate::commands::Players>>, Option<Res<crate::scenario::Battle>>),
 ) {
     let factors = crate::combat::difficulty::Factors::new(0, players.as_deref(), None);
-    for (e, ship, h, tf, ms, docking, member) in &ships {
-        if docking.is_some_and(|d| !d.retargets()) {
+    for (e, ship, h, tf, ms, (docking, order), member) in &ships {
+        let own_dock = docking.filter(|d| d.ordered(order));
+        if own_dock.is_some_and(|d| !d.retargets()) || (own_dock.is_none() && *order != crate::helm::Order::None) {
             continue;
         }
         // Computer players only (#719: per owner player, not per side): mission ships the human does not own, and in a skirmish every
@@ -1027,7 +1087,7 @@ fn ai_repair_dock(
         let own = sphere(e, tf);
         let nearest = nearest_dock(own, candidates.map(|d| (d.0, sphere(d.0, d.1))));
         if let Some(dockee) = nearest
-            && docking.is_none_or(|d| d.dockee != dockee)
+            && own_dock.is_none_or(|d| d.dockee != dockee)
         {
             info!("docking: {e} needs repair, sails for {dockee}");
             msg.write(DockMsg::Repair { docker: e, dockee });
@@ -1066,12 +1126,12 @@ impl<'w> Dockees<'w, '_> {
     fn base_hostile(&self, base: Option<&MissionBase>) -> bool {
         hostile_base(&self.table, base)
     }
-    pub fn can_dock(&self, actor: Entity, dockee: Entity) -> bool {
+    pub fn can_dock(&self, dockee: Entity) -> bool {
         let Ok((_, _, d, ship, base)) = self.q.get(dockee) else { return false };
-        d.open() && !self.base_hostile(base) && ship.is_none_or(|s| self.table.friendly(s.side)) && self.sensors.in_sight(actor, dockee, self.mission.as_deref())
+        d.open() && !self.base_hostile(base) && ship.is_none_or(|s| self.table.friendly(s.side)) && self.sensors.sees_now(dockee)
     }
-    /// Dockable ally under the ray, with whether the selected ship's group has sight (no separate dock range).
-    pub fn under(&self, ray: Ray3d, actor: Entity) -> Option<(Entity, bool)> {
+    /// Dockable ally under the ray, with whether the interface's sight test passes (no separate dock range).
+    pub fn under(&self, ray: Ray3d) -> Option<(Entity, bool)> {
         self.q
             .iter()
             .filter(|(e, _, _, ship, base)| ship.is_none_or(|s| self.table.friendly(s.side)) && !self.base_hostile(*base) && self.sensors.player_sees(*e, self.mission.as_deref()))
@@ -1085,7 +1145,7 @@ impl<'w> Dockees<'w, '_> {
                         ray_sphere(ray, tf.translation, r)?
                     }
                 };
-                Some((e, t, self.can_dock(actor, e)))
+                Some((e, t, self.can_dock(e)))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(e, _, ok)| (e, ok))

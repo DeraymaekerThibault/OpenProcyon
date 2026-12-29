@@ -1,0 +1,7 @@
+{
+  "id": "canister-shot",
+  "name": "Canister shot",
+  "version": "1.0",
+  "category": "Gameplay",
+  "description": "Not in the original: a heavy canister gun for the Arms screen. Its shell bursts a second after firing into a level fan of seven light cannonballs (an example of a bullet's cluster list)."
+}

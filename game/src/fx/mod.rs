@@ -129,8 +129,10 @@ pub fn set_ribbons_if_changed(meshes: &mut Assets<Mesh>, handle: &Handle<Mesh>, 
 
 #[derive(Resource, Default)]
 struct FxTextures(Vec<Handle<Image>>);
+/// The effect stream's generator: the particle simulation's draws and the other cosmetic choices (a section effect's gate, a scar's
+/// texture and the damage action's scatter, #964). Never the battle generator: nothing here may shift a battle roll.
 #[derive(Resource)]
-struct FxRng(u64);
+pub(crate) struct FxRng(pub(crate) u64);
 
 /// The effect-detail option's particle factor as it stood when the battle started (`scenario::reset_sim`), not the live option:
 /// the particle count feeds the effect random stream, so it must not change under a battle. PROVISIONAL: the original may apply
@@ -144,7 +146,7 @@ impl Default for DetailScale {
     }
 }
 impl FxRng {
-    fn f(&mut self) -> f32 {
+    pub(crate) fn f(&mut self) -> f32 {
         crate::combat::xorshift_unit(&mut self.0)
     }
     fn sphere(&mut self) -> Vec3 {
@@ -202,6 +204,25 @@ pub struct Fx {
 impl Fx {
     pub fn particle_count(&self) -> usize {
         self.prims.iter().map(|p| p.parts.len()).sum()
+    }
+    /// An effect with no particles, emitting or not, for tests of drawing that reads `emitting`.
+    #[cfg(test)]
+    pub(crate) fn stub(emitting: bool) -> Self {
+        Fx {
+            eff: 0,
+            age: 0.0,
+            tick_acc: 0.0,
+            move_acc: 0.0,
+            previous_world: Transform::default(),
+            prims: vec![],
+            rate_scale: 1.0,
+            size_scale: 1.0,
+            vel_scale: 1.0,
+            emitting,
+            vertices: vec![],
+            meshes: vec![],
+            mesh_keys: vec![],
+        }
     }
 }
 
@@ -307,10 +328,63 @@ pub fn spawn_with(commands: &mut Commands, lib: &FxLib, name: &str, parent: Opti
     Some(entity)
 }
 
+/// The squared camera distance under which a struck section's material effect plays (decoded, #964: 300 units).
+const SECTION_FX_RANGE_SQ: f32 = 90_000.0;
+
+/// The gate of a struck section's material effect (#964): one draw from the effect stream, below 0.5 passes, then the hit must be
+/// within 300 units of the camera (`cam`; none, as in a test world, counts as near). The draw is spent before the distance test.
+fn section_fx_passes(rng: &mut FxRng, cam: Option<Vec3>, at: Vec3) -> bool {
+    rng.f() < 0.5 && cam.is_none_or(|c| c.distance_squared(at) < SECTION_FX_RANGE_SQ)
+}
+
+/// Plays a struck section's material effect (`Splintering_Wood`, `Rock_Chunks`) at `world` (the hit point, the shell's orientation),
+/// riding on `host` (entity, its transform) when given, if it passes `section_fx_passes`. Cosmetic: it draws from the effect stream,
+/// never the battle generator, so it shifts no battle roll and may differ between machines. Queued, so the simulation code that
+/// calls it does not read the camera.
+pub fn spawn_section_fx(commands: &mut Commands, name: &'static str, world: Transform, host: Option<(Entity, Transform)>) {
+    commands.queue(move |w: &mut World| {
+        let cam = w.query_filtered::<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>().iter(w).next().map(GlobalTransform::translation);
+        let Some(mut rng) = w.get_resource_mut::<FxRng>() else { return };
+        if !section_fx_passes(&mut rng, cam, world.translation) || !w.contains_resource::<FxLib>() {
+            return;
+        }
+        w.resource_scope(|w, lib: Mut<FxLib>| {
+            let mut commands = w.commands();
+            let origin = Origin { host: host.map(|h| h.0), ..default() };
+            match host {
+                Some((e, htf)) => spawn_with(&mut commands, &lib, name, Some(e), Transform::from_matrix(htf.to_matrix().inverse() * world.to_matrix()), world, true, origin),
+                None => spawn_with(&mut commands, &lib, name, None, world, world, true, origin),
+            };
+        });
+        w.flush();
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use bevy::asset::RenderAssetUsages;
+
+    #[test]
+    fn a_section_effect_draws_first_and_plays_only_within_300_units_of_the_camera() {
+        // Find a seed whose first draw passes (< 0.5), then the same draw near and far.
+        let seeds = || (1..1000u64).map(|s| s.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let seed = seeds().find(|&s| FxRng(s).f() < 0.5).unwrap();
+        let near = Vec3::new(0.0, 0.0, 299.0);
+        let far = Vec3::new(0.0, 0.0, 300.0);
+        assert!(section_fx_passes(&mut FxRng(seed), Some(Vec3::ZERO), near));
+        assert!(!section_fx_passes(&mut FxRng(seed), Some(Vec3::ZERO), far), "300 units or more: never");
+        assert!(section_fx_passes(&mut FxRng(seed), None, far), "no camera: near");
+        // The draw is spent even when the hit is out of range.
+        let mut a = FxRng(seed);
+        section_fx_passes(&mut a, Some(Vec3::ZERO), far);
+        let mut b = FxRng(seed);
+        b.f();
+        assert_eq!(a.0, b.0);
+        // A failing draw: nothing plays, near or not.
+        let bad = seeds().find(|&s| FxRng(s).f() >= 0.5).unwrap();
+        assert!(!section_fx_passes(&mut FxRng(bad), Some(Vec3::ZERO), near));
+    }
     use bevy::mesh::PrimitiveTopology;
 
     #[test]

@@ -25,10 +25,20 @@ impl Interp {
     pub fn new(at: Transform) -> Self {
         Interp { prev: at, sim: None, drawn: at }
     }
-    /// The simulation's pose: the stored one while an interpolated pose is drawn, else `current` (the entity's `Transform`).
+    /// The simulation's pose: the stored one while an interpolated pose is drawn, else `current` (the entity's `Transform`). A
+    /// `Transform` written since it was drawn (a teleport from `Update`) is the new simulation pose, as `restore` will take it.
     pub fn sim_pose(&self, current: &Transform) -> Transform {
-        self.sim.unwrap_or(*current)
+        match self.sim {
+            Some(sim) if *current == self.drawn => sim,
+            _ => *current,
+        }
     }
+}
+
+/// The simulation's pose of an entity whose `Transform` is `tf`: outside the fixed loop a tracked entity's `Transform` is the
+/// drawn pose, which depends on where the frame falls between ticks, so anything that feeds the simulation reads this instead.
+pub fn tick_pose(tf: &Transform, interp: Option<&Interp>) -> Transform {
+    interp.map_or(*tf, |i| i.sim_pose(tf))
 }
 
 /// `previous.lerp(current, t)`: translation and scale linearly, rotation by slerp.

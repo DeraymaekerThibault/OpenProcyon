@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -24,7 +23,7 @@ const FILES: [&str; 8] = [
 ];
 
 /// One template file.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Template {
     /// Stable id (the file name without `.json`).
     pub id: String,
@@ -45,7 +44,7 @@ pub struct Template {
 }
 
 /// A name the author fills in.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Parameter {
     /// The name inside `{}` in the template's strings.
     pub name: String,
@@ -69,9 +68,6 @@ pub struct Expansion {
     pub mission: Map<String, Value>,
 }
 
-/// The kinds a parameter may have.
-pub const PARAMETER_KINDS: [&str; 8] = ["text", "number", "group", "volume", "point", "point_set", "speech_event", "rule"];
-
 /// The parameter kinds that name a place drawn on the map (an area, an objective point, a point set): what a mission with players and
 /// ships only does not have yet.
 const GEOMETRY_KINDS: [&str; 3] = ["volume", "point", "point_set"];
@@ -85,7 +81,7 @@ impl Template {
         self.mission.get("victory").and_then(Value::as_str) == Some("objectives") && self.tasks.iter().any(|t| required(&t["required"]))
     }
 
-    /// The kinds of names the mission must define before the template can be filled in: the [`PARAMETER_KINDS`] of its parameters other
+    /// The kinds of names the mission must define before the template can be filled in: the kinds of its parameters other
     /// than `text` and `number` (which the author types), in parameter order, each once. `["group"]` for `sink-group`.
     pub fn needs(&self) -> Vec<&str> {
         let mut out: Vec<&str> = vec![];
@@ -109,18 +105,18 @@ pub fn templates() -> Vec<Template> {
     FILES.iter().map(|f| serde_json::from_str(f).expect("content/templates/*.json parses (tested)")).collect()
 }
 
-/// The JSON Schema (draft 2020-12) of a template file, for a tool that validates or offers templates written by others.
-pub fn template_schema() -> Value {
-    serde_json::to_value(schemars::schema_for!(Template)).expect("a schema is JSON")
-}
-
 /// The template with `params` filled in. `params` maps a parameter name to its value; a parameter left out takes its default.
 /// Errors: a name in `params` the template does not declare, a parameter with neither a value nor a default (or an empty one), a
-/// `number` that is not a number, or a placeholder the template does not declare (a broken file).
+/// `number` that is not a number, or a placeholder the template does not declare (a broken file); each a [`super::Finding`] about
+/// no file.
 ///
 /// A string that is exactly `{name}` of a `number` parameter becomes a JSON number; in any other string each `{name}` is replaced by
 /// the text. Object keys are never changed. A value is inserted as it is: braces in it are not expanded again.
-pub fn expand_template(template: &Template, params: &BTreeMap<String, String>) -> Result<Expansion, String> {
+pub fn expand_template(template: &Template, params: &BTreeMap<String, String>) -> Result<Expansion, super::Finding> {
+    expand(template, params).map_err(|e| super::failure("", e))
+}
+
+fn expand(template: &Template, params: &BTreeMap<String, String>) -> Result<Expansion, String> {
     let declared: BTreeSet<&str> = template.parameters.iter().map(|p| p.name.as_str()).collect();
     if let Some(unknown) = params.keys().find(|k| !declared.contains(k.as_str())) {
         return Err(format!("template '{}' has no parameter '{unknown}'", template.id));
@@ -227,6 +223,8 @@ mod tests {
 
     #[test]
     fn every_template_parses_and_is_listed() {
+        // The kinds a parameter may have ([`Parameter::kind`]).
+        const PARAMETER_KINDS: [&str; 8] = ["text", "number", "group", "volume", "point", "point_set", "speech_event", "rule"];
         let all = templates();
         let ids: Vec<&str> = all.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, ["dialogue", "cutscene", "failsafe", "reach-point", "ambush-on-arrival", "escort-to-gate", "sink-group", "survive"]);
@@ -241,7 +239,6 @@ mod tests {
                 assert!(is_name(&p.name) && !p.label.is_empty(), "{}: {}", t.id, p.name);
             }
         }
-        assert!(template_schema()["properties"]["parameters"].is_object());
     }
 
     #[test]
@@ -337,19 +334,19 @@ mod tests {
         let ok = test_params(&t);
         let mut unknown = ok.clone();
         unknown.insert("colour".into(), "red".into());
-        assert!(expand_template(&t, &unknown).unwrap_err().contains("no parameter 'colour'"));
+        assert!(expand_template(&t, &unknown).unwrap_err().message.contains("no parameter 'colour'"));
         let mut missing = ok.clone();
         missing.remove("volume");
-        assert!(expand_template(&t, &missing).unwrap_err().contains("'volume'"));
+        assert!(expand_template(&t, &missing).unwrap_err().message.contains("'volume'"));
         let mut blank = ok;
         blank.insert("group".into(), "  ".into());
         assert!(expand_template(&t, &blank).is_err());
         let f = templates().into_iter().find(|t| t.id == "failsafe").unwrap();
         let mut bad = test_params(&f);
         bad.insert("seconds".into(), "soon".into());
-        assert!(expand_template(&f, &bad).unwrap_err().contains("not a number"));
+        assert!(expand_template(&f, &bad).unwrap_err().message.contains("not a number"));
         let broken = Template { rules: vec![json!({"name": "{nope}"})], ..t };
-        assert!(expand_template(&broken, &test_params(&broken)).unwrap_err().contains("'{nope}'"));
+        assert!(expand_template(&broken, &test_params(&broken)).unwrap_err().message.contains("'{nope}'"));
     }
 
     #[test]
@@ -393,7 +390,7 @@ mod tests {
         for bad in ["inf", "-infinity", "NaN", "1e400", "ten"] {
             let mut params = test_params(&t);
             params.insert(name.clone(), bad.into());
-            let e = expand_template(&t, &params).unwrap_err();
+            let e = expand_template(&t, &params).unwrap_err().message;
             assert!(e.contains("is not a number"), "{bad}: {e}");
         }
     }

@@ -54,19 +54,20 @@ macro_rules! scripts {
 
 scripts! {
     Animals => "animals", Asteroid => "asteroid", Board => "board", BriefingSkip => "briefing-skip",
-    Cloak => "cloak", Commands => "commands", Console => "console", ConsoleView => "console-view", Course => "course", CurrentM3 => "current-m3", Damage => "damage", Defeat => "defeat", EndToMenu => "end-to-menu", ReportOffer => "report-offer",
+    Cloak => "cloak", Commands => "commands", Detonate => "detonate", Console => "console", ConsoleView => "console-view", Course => "course", CurrentM3 => "current-m3", Damage => "damage", Defeat => "defeat", EndToMenu => "end-to-menu", ReportOffer => "report-offer",
     Dock => "dock", DockClick => "dock-click", DockMenu => "dock-menu",
     Fleet => "fleet", FleetPrimary => "fleet-primary", FleetCrew => "fleet-crew", FleetArms => "fleet-arms", FleetProfile => "fleet-profile", FleetProfileCrew => "fleet-profile-crew", FleetProfileArms => "fleet-profile-arms", FleetShips => "fleet-ships",
     Fire => "fire", FxTest => "fxtest", HudParts => "hud-parts", HuntM3 => "hunt-m3", Impacts => "impacts",
+    Journal => "journal", JournalEnd => "journal-end",
     Ingame => "ingame", IngameLoad => "ingame-load", IngameDoLoad => "ingame-do-load", IngameQuit => "ingame-quit",
     IngameSave => "ingame-save", IngameOptions => "ingame-options", IngameControls => "ingame-controls",
     LifeboatM1 => "lifeboat-m1", LifeboatM1Fallback => "lifeboat-m1-fallback",
     LifeboatM2 => "lifeboat-m2", LifeboatM2Ladyj => "lifeboat-m2-ladyj",
     LifeboatM4 => "lifeboat-m4", LifeboatM9 => "lifeboat-m9", LifeboatKill => "lifeboat-kill",
     MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake", ModsPick => "mods-pick", NetJoin => "net-join", NetMenuHost => "net-menu-host", NetMenuJoin => "net-menu-join", NetPlayHost => "net-play-host", NetPlayJoin => "net-play-join", WaitingScreen => "waiting-screen", NetDialogs => "net-dialogs", NetDialogBattle => "net-dialog-battle", GameListVersions => "game-list-versions", RelayOption => "relay-option",
-    Mission => "mission", Pause => "pause", PauseRestart => "pause-restart", Quick => "quick",
+    Mission => "mission", OpeningM4 => "opening-m4", Pause => "pause", PauseRestart => "pause-restart", Quick => "quick",
     Restart => "restart", Shells => "shells", Sight => "sight", Speedtest => "speedtest",
-    AllStop => "allstop", StormFlash => "stormflash", StormM3 => "storm-m3", StormM3Damage => "storm-m3-damage", Talk => "talk", Target => "target", Victory => "victory",
+    AllStop => "allstop", StormFlash => "stormflash", StormM3 => "storm-m3", StormM3Damage => "storm-m3-damage", Talk => "talk", Target => "target", TryWeapon => "try-weapon", Victory => "victory",
 }
 
 impl Script {
@@ -82,6 +83,7 @@ pub fn plugin(app: &mut App) {
     app.add_systems(PreUpdate, fleet::fleet_smoke.after(bevy::ui::UiSystems::Focus).before(crate::panels::hud_input))
         .add_systems(PreUpdate, lifeboats::smoke.after(bevy::ui::UiSystems::Focus))
         .add_systems(Update, hud_parts_map.before(crate::starmap::StarmapSet))
+        .add_systems(Update, journal.before(crate::menu::journal::input).run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(
             Update,
             (
@@ -89,6 +91,8 @@ pub fn plugin(app: &mut App) {
                 animals,
                 stormflash,
                 allstop,
+                detonate,
+                try_weapon,
                 fire,
                 impacts,
                 console,
@@ -391,7 +395,7 @@ pub fn autoplay_end(
         _ => return,
     };
     // Where the run stood, for triage: the objective point and the active tasks.
-    let point = sc.point.and_then(|i| mission.data["points"][i]["Name"].as_str()).unwrap_or("none");
+    let point = sc.objective().map_or("none", |(name, _)| name);
     info!("autoplay state point={point:?} tasks={:?}", sc.tasks_text());
     info!("autoplay end outcome={outcome:?} time={:.0} never_fired={:?}", sc.time, sc.never_fired());
     crate::rules::write_report(&mission.map, sc, None);
@@ -787,6 +791,101 @@ fn relay_option(
     }
 }
 
+/// `--script detonate --mod <a mod whose heavy or medium cannon shells the player may set off>` (#257, an engine extension): auto fire on and
+/// the nearest enemy targeted (again every 5 s), and half a second after a bank of the player's ship first has a shell in flight to
+/// set off, a click on its icon (`Kind::Detonate`, through the order path). PASS once a shell of the ship splits or bursts after the
+/// click (a separation's `Shoot` or a `Detonate` naming it; the mod's bullets do neither on their own before 100 s); exit 1 if no
+/// bank had a shell to set off within 300 s of game time, or nothing went off within 10 s of the click.
+fn detonate(
+    cfg: Res<Config>,
+    loading: Option<Res<crate::loading::Loading>>,
+    time: Res<Time>,
+    fused: Res<crate::combat::FusedBanks>,
+    me: Query<(Entity, &crate::Ship, &Transform), With<crate::PlayerShip>>,
+    ships: Query<(Entity, &crate::Ship, &crate::combat::Health, &Transform)>,
+    mut orders: crate::commands::Orders,
+    (mut clock, mut seen, mut sent): (Local<f32>, Local<Option<(usize, f32)>>, Local<Option<(usize, f32)>>),
+    (mut split, mut burst): (MessageReader<crate::combat::Shoot>, MessageReader<crate::combat::Detonate>),
+    mut exit: MessageWriter<AppExit>,
+) {
+    use crate::commands::Kind;
+    if cfg.script != Some(Script::Detonate) || loading.is_some() {
+        return;
+    }
+    let Ok((e, ship, tf)) = me.single() else { return };
+    let before = *clock;
+    *clock += time.delta_secs();
+    if before == 0.0 {
+        orders.send(Kind::AutoFire { ship: e, on: true });
+    }
+    if (before / 5.0).floor() != (*clock / 5.0).floor() || before == 0.0 {
+        let enemy = ships
+            .iter()
+            .filter(|(_, s, h, _)| s.side != ship.side && !h.destroyed)
+            .min_by(|a, b| a.3.translation.distance_squared(tf.translation).total_cmp(&b.3.translation.distance_squared(tf.translation)));
+        orders.send(Kind::Target { ship: e, target: enemy.map(|x| x.0), spot: None });
+    }
+    let went_off = split.read().filter(|m| m.shooter == e).count() + burst.read().filter(|m| m.shooter == Some(e)).count() > 0;
+    match (*sent, *seen) {
+        (Some((usize::MAX, _)), _) => {}
+        (Some((bank, _)), _) if went_off => {
+            info!("detonate: PASS bank {bank}'s shell was set off");
+            exit.write(AppExit::Success);
+            *sent = Some((usize::MAX, 0.0));
+        }
+        (Some((bank, at)), _) if *clock > at + 10.0 => {
+            error!("detonate: bank {bank}'s click set nothing off in 10 s");
+            exit.write(crate::exit::app_exit(1));
+            *sent = Some((usize::MAX, 0.0));
+        }
+        (Some(_), _) => {}
+        (None, None) => *seen = fused.0.first().map(|b| (*b, *clock)),
+        (None, Some((bank, at))) if *clock >= at + 0.5 => {
+            info!("detonate: bank {bank} has a shell in flight, clicking its icon");
+            orders.send(Kind::Detonate { ship: e, bank });
+            *sent = Some((bank, *clock));
+        }
+        (None, Some(_)) => {}
+    }
+    if sent.is_none() && *clock > 300.0 {
+        error!("detonate: no bank had a shell to set off in 300 s");
+        exit.write(crate::exit::app_exit(1));
+        *sent = Some((usize::MAX, 0.0));
+    }
+}
+
+/// `--script try-weapon --try-weapon <gun>` (#1039): PASS once every mount of the player's ship carries the gun and the ship has fired
+/// the gun's bullet at its target (a `Fired` naming it); exit 1 if it has not within 60 s of game time.
+fn try_weapon(
+    cfg: Res<Config>,
+    loading: Option<Res<crate::loading::Loading>>,
+    time: Res<Time>,
+    lib: Res<crate::combat::Library>,
+    me: Query<(Entity, &crate::combat::GunStates, &crate::scenario::try_weapon::TryGun), With<crate::PlayerShip>>,
+    mut fired: MessageReader<crate::combat::Fired>,
+    mut exit: MessageWriter<AppExit>,
+    (mut clock, mut shot, mut done): (Local<f32>, Local<bool>, Local<bool>),
+) {
+    if cfg.script != Some(Script::TryWeapon) || loading.is_some() || *done {
+        fired.clear();
+        return;
+    }
+    *clock += time.delta_secs();
+    let Ok((e, guns, tried)) = me.single() else { return };
+    let names = guns.names();
+    let bullet = &lib.guns[&tried.0].bullet;
+    *shot |= fired.read().filter(|m| m.shooter == e && m.target.is_some()).any(|m| &m.bullet == bullet);
+    if *shot && names.iter().all(|g| *g == tried.0) {
+        info!("try-weapon: PASS all {} mounts carry {} and fired {bullet}", names.len(), tried.0);
+        exit.write(AppExit::Success);
+        *done = true;
+    } else if *clock > 60.0 {
+        error!("try-weapon: no {bullet} fired at the target in 60 s (mounts: {names:?})");
+        exit.write(crate::exit::app_exit(1));
+        *done = true;
+    }
+}
+
 /// `--script allstop`: the player's ship is held at All Stop from frame `--shot-frame / 2` on (open sails before, then the crew
 /// furls them), to look at how a render profile folds the sails.
 fn allstop(cfg: Res<Config>, mut ships: Query<&mut crate::Ship, With<crate::ship::PlayerShip>>) {
@@ -794,6 +893,77 @@ fn allstop(cfg: Res<Config>, mut ships: Query<&mut crate::Ship, With<crate::ship
         return;
     }
     for mut ship in &mut ships {
-        ship.halt();
+        crate::helm::halt(&mut ship);
+    }
+}
+
+/// `--script journal --mission 2`: presses the journal's key from 60 frames into the battle (until the opening cutscene lets it) (the journal opens over the paused battle) and,
+/// once it has opened, its Next button; 30 frames later the second page must show over the paused battle; 570 frames on (time for a
+/// picture of it) Esc must close it and resume the battle. `--script journal-end --mission 2`: the console's `win` (Goto Next Level)
+/// at 60; once the end line has shown, the journal must open by itself over the paused battle, its exit is pressed, and the next
+/// mission must load. Each logs its PASS line and ends the run, or ends it with code 1 when a check fails.
+#[allow(deprecated)] // Interaction, see pointer.rs
+#[allow(clippy::too_many_arguments)]
+fn journal(
+    cfg: Res<Config>,
+    (mut keys, binds): (ResMut<ButtonInput<KeyCode>>, Res<crate::bindings::Bindings>),
+    (book, ig, vtime): (Res<crate::menu::journal::Journal>, crate::menu::InGame, Res<Time<Virtual>>),
+    mut buttons: Query<(&mut Interaction, &crate::menu::journal::JournalButton)>,
+    mut console: ResMut<crate::rules::console::Console>,
+    loading: Option<Res<crate::loading::Loading>>,
+    (mut frame, mut turned, mut waited): (Local<u32>, Local<Option<u32>>, Local<f32>),
+    real: Res<Time<Real>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    use crate::menu::journal::JournalButton;
+    let script = cfg.script.filter(|s| matches!(s, Script::Journal | Script::JournalEnd));
+    let Some(script) = script.filter(|_| loading.is_none()) else { return };
+    *frame += 1;
+    *waited += real.delta_secs();
+    let key = binds.key(crate::bindings::Act::Journal);
+    keys.release(key);
+    keys.release(KeyCode::Escape);
+    let open = ig.page() == Some(crate::menu::Page::Journal);
+    let mut end = |why: Option<String>| match why {
+        Some(why) => {
+            error!("{}: {why}", script.name());
+            exit.write(crate::exit::app_exit(1));
+        }
+        None => {
+            info!("{}: PASS", script.name());
+            exit.write(AppExit::Success);
+        }
+    };
+    let mut press = |which: JournalButton| buttons.iter_mut().filter(|b| *b.1 == which).for_each(|mut b| *b.0 = Interaction::Pressed);
+    if *waited > 90.0 {
+        return end(Some(format!("timed out: open {open}, page {}, ending {}", book.page, book.ending)));
+    }
+    if script == Script::JournalEnd {
+        match *frame {
+            _ if cfg.map.as_deref() != Some("mission02") && turned.is_some() => end(None),
+            1 if cfg.map.as_deref() != Some("mission02") => end(Some("run it with --mission 2".into())),
+            60 => console.submit("win"),
+            _ if open && book.ending && book.ready() && !vtime.is_paused() => end(Some("the battle runs under the journal".into())),
+            _ if open && book.ending && book.ready() => {
+                press(JournalButton::Exit);
+                *turned = Some(*frame);
+            }
+            _ => {}
+        }
+        return;
+    }
+    match (*frame, *turned) {
+        // The key does nothing under the opening cutscene: try every 10 frames until the journal opens.
+        (f, None) if f >= 60 && f % 10 == 0 && !open => keys.press(key),
+        (_, None) if open && book.ready() => {
+            press(JournalButton::Next);
+            *turned = Some(*frame);
+        }
+        (f, Some(t)) if f == t + 30 && !(open && book.page == 1 && vtime.is_paused()) => {
+            end(Some(format!("expected the second page over the paused battle: open {open}, page {}, paused {}", book.page, vtime.is_paused())))
+        }
+        (f, Some(t)) if f == t + 600 => keys.press(KeyCode::Escape),
+        (f, Some(t)) if f == t + 630 => end((open || vtime.is_paused()).then(|| "Esc did not close the journal and resume the battle".into())),
+        _ => {}
     }
 }

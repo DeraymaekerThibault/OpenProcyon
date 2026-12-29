@@ -120,6 +120,12 @@ impl Script {
         let Some(end) = self.end.as_ref().filter(|_| self.ended.is_none()) else { return };
         let winners = self.winners(&end.kind, w);
         info!("t={:.1} the rules ended the battle: winners {winners:?}", self.time);
-        self.ended = Some(Ended { winners, winner_message: end.winner_message.clone(), loser_message: end.loser_message.clone(), summary: !end.hide_summary });
+        self.ended = Some(Ended {
+            winners,
+            winner_message: end.winner_message.clone(),
+            loser_message: end.loser_message.clone(),
+            summary: !end.hide_summary,
+            next_level: end.kind == EndKind::Human,
+        });
     }
 }

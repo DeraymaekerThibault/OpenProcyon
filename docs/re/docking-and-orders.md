@@ -30,9 +30,10 @@ Docked With") only when its WOT `Is Tender` is true; islands/bases always. "Set 
 **Docks lost with their section**: every dock point of a base or island sits on one of its damage sections. When any such section is
 destroyed, all docks of that object close for good (a later "Set Group/Unit Dockable" TRUE does not reopen them) and the crane parts
 of that point stop. Ships never lose their docks this way. Remake: built; the crane parts keep playing.
-**There is no dock range.** The range check is a *sight* test (also used to enable the menu's Focus item): the AI entity's `Default SightRange` (400-600
-for most ships; crew multiplier applied elsewhere). It passes when the surface distance (centre distance minus both
-collision radii) from the selected ship, or any ship of its group, is below that ship's sight range and the object is not hidden.
+**There is no dock range.** The range check is the interface's *sight* test (also used to enable the menu's Focus item,
+[visibility.md](visibility.md) §1): a ship passes when the surface distance (centre distance minus both collision radii) from the
+human's primary ship, or any other ship of the human's fleet, is below that ship's scan range (sight x lookout factor) and no nebula
+blocks; an island or base when it is within the interface's scenery range of the camera's focus object.
 
 ### Clicks
 **Left click** on an object: an enemy → attack order; camera-focus click → focus; an own ship → select it; a dockable ally →
@@ -204,8 +205,7 @@ rules `Dock Ships`, `Set Dock Time`, `Set Group/Unit Dockable`, `Toggle Island R
 addressed by rules (`MissionBase`); left-click / menu dock gated by the sight test (no range constant); `options_menu.rs` with the three
 variants (any friendly ship gets the friendly menu), retail icons/backgrounds/slot offsets and menu sounds, Focus / Stop / Dock live and the
 rest greyed; context cursors. Camera: right-drag still rotates, a short right click opens the menu.
-PROVISIONAL in the remake: dock-point yaw sign, docked ships keeping station on a moving dockee, one repair effect at the ship centre, sight test by centre
-distance minus our hull radii and the player's ship only (no group). The rules' `Group/Unit Is Docked` does not read the relation list: it reads each docker's dock routine (state docked, dockee in the targets group, every docker must match), so a base or island dockee counts like a ship (mission 11's Cydonia shipyard). The relation list is skipped for bases but is not what that condition reads.
+PROVISIONAL in the remake: dock-point yaw sign, docked ships keeping station on a moving dockee, one repair effect at the ship centre. The rules' `Group/Unit Is Docked` does not read the relation list: it reads each docker's dock routine (state docked, dockee in the targets group, every docker must match), so a base or island dockee counts like a ship (mission 11's Cydonia shipyard). The relation list is skipped for bases but is not what that condition reads.
 Verified in Mission 1 (`--mission 1 --script dock|dock-click|dock-menu`: `Script::skip_to_tender` jumps to Objective 4 and puts the player,
 half damaged, next to RLS Bounty; `dock` sends the order like the D key, `dock-click` / `dock-menu` drive the real left click / right-click
 menu with synthetic mouse input): order accepted, approach ends on a dock point, Docked, repair to full, "Jim Has Docked With Tender" →

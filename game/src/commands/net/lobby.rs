@@ -198,6 +198,8 @@ pub struct NetLobby {
     map: Option<String>,
     /// The rows as this machine's lobby last showed them (to tell its own controls' changes from the host's).
     last: Option<SkirmishSetup>,
+    /// A joined machine: its row as it last asked the host for it, and when, until the host's lobby shows it (`hold_own_row`).
+    asked: Option<(SlotSetup, std::time::Instant)>,
     joined: bool,
     /// `--script net-join`: how far the scripted joined machine has got.
     script: u8,
@@ -236,6 +238,7 @@ impl NetLobby {
             name,
             map,
             last: None,
+            asked: None,
             joined: false,
             script: 0,
             autolaunch: false,
@@ -350,12 +353,19 @@ pub fn sync(world: &mut bevy::prelude::World) {
     publish(world);
 }
 
-/// Away from the lobby screen (the Fleet screen) while the lobby lasts: its connection is still taken in (`NetLobby::pump`), but the
-/// rows are not touched, so a fleet being assembled is not overwritten. Back on the lobby screen `sync` brings the rows up to date.
+/// Away from the lobby screen (the Fleet screen) while the lobby lasts. The host still answers what joined machines ask, or their edits
+/// would wait until it is back (`sync`: its own row and its place in the screens stay). A joined machine's connection is taken in
+/// (`NetLobby::pump`) but its rows are not touched, so a fleet being assembled is not overwritten; back on the lobby screen `sync`
+/// brings them up to date.
 pub fn pump_away(world: &mut bevy::prelude::World) {
     world.resource_scope::<NetLobby, ()>(|world, mut net| {
         // Not before the lobby has opened or joined (the lobby screen's first frame does that).
-        if net.peer.lobby().is_some() {
+        if net.peer.lobby().is_none() {
+            return;
+        }
+        if net.peer.is_host() {
+            net.sync(world);
+        } else {
             net.pump(world);
         }
     });
@@ -431,6 +441,24 @@ pub fn lobby_rows_over(mine: &SkirmishSetup, last: &SkirmishSetup, now: &Skirmis
         }
     }
     Some(merged)
+}
+
+/// How long a joined machine shows its own edit while the host has not answered it. A refused request gets no answer: after this
+/// the host's row stands. Long, because an answer that comes later than this costs the player the edit, and the rules a joined
+/// machine's screens go by refuse nearly everything the host would.
+const ASKED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Keeps the fleet and flag a joined machine asked for (`asked`) on its row `row` of the host's `setup` until the host's lobby has
+/// them. The lobby in hand is older than the request for a round trip; shown as it is, it would undo the edit, and the next edit
+/// would be made on the undone fleet. The fleet type and team are always the host's: when it changed the type, its row stands.
+pub fn hold_own_row(asked: &mut Option<(SlotSetup, std::time::Instant)>, setup: &mut SkirmishSetup, row: usize, now: std::time::Instant) {
+    let Some((want, since)) = asked else { return };
+    let waiting =
+        |is: &&mut SlotSetup| is.kind == SlotKind::Human && is.race == want.race && (is.flag, &is.fleet) != (want.flag, &want.fleet) && now.duration_since(*since) < ASKED_FOR;
+    match setup.slots.get_mut(row).filter(waiting) {
+        Some(is) => (is.flag, is.fleet) = (want.flag, want.fleet.clone()),
+        None => *asked = None,
+    }
 }
 
 /// The lobby's notices between two lobbies a machine read (`was`, `now`): who joined or left a row, not this machine (`me`). A row
@@ -630,11 +658,19 @@ impl NetLobby {
                 // This machine's controls changed its row: the host decides; its answer comes as the next lobby.
                 if let Some(want) = mine.slots.get(row) {
                     self.peer.change(want.clone());
+                    self.asked = Some((want.clone(), std::time::Instant::now()));
                 }
                 self.last = Some(mine.clone());
                 return;
             }
-            let Some(lobby) = self.peer.lobby().cloned() else { return };
+            let Some(mut lobby) = self.peer.lobby().cloned() else { return };
+            if let Some((row, _)) = self.peer.seat().filter(|_| !host) {
+                // The host takes no change of a ready row: one made while the Ready was on its way is refused.
+                if lobby.seats[row].ready {
+                    self.asked = None;
+                }
+                hold_own_row(&mut self.asked, &mut lobby.setup, row, std::time::Instant::now());
+            }
             if let (false, Some((row, _)), Some(last)) = (host, self.peer.seat(), &self.last)
                 && let (Some(was), Some(now)) = (last.slots.get(row), lobby.setup.slots.get(row))
                 && was.race != now.race

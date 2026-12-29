@@ -35,8 +35,8 @@ point of the section nearest its centre (see "Gun tower aim point").
   per ship from the captain's and first mate's Leadership, [crew.md](crew.md)) and clamped to [0, 1]. A slot nobody holds is manned
   by the captain / first-mate stand-in, and a ship with no crew at all has gunnery 0 (a factor of 1 before bonuses; #939). PROVISIONAL
   in the remake: a stand-in gains the leadership bonus like a gunner. The flat 0.5 belongs to objects that are neither ships, bases nor dragons;
-  a base reads a per-base value (the mission's gunnery level for its guns, `IslandGunnery`), a dragon's breath 0.8 (the remake gives
-  dragon breath no spread yet). NIS mode uses 0.1 (the deviation is scaled, not removed). A ship a mission rule puts in warning-shot mode fires with no deviation at all; this is tested before the NIS factor, so it wins in a cinematic too.
+  a base reads a per-base value (its `Setup Island` gunnery level: Green 0.7, Average 0.4, Elite 0.1, else 1; 0 with no setup action; `IslandGunnery`, docs/re/volcanoes.md), a dragon's breath 0.8 (docs/re/dragons.md
+  "Breath"). NIS mode uses 0.1 (the deviation is scaled, not removed). A ship a mission rule puts in warning-shot mode fires with no deviation at all; this is tested before the NIS factor, so it wins in a cinematic too.
 - The final angle is uniform in [-a, +a].
 - Remake: the cinematic factor is 0.1. The gun's `CalculateAccuracyDeviationDuringBurst` flag (set on a few retail guns) makes the angle be
   drawn for every shot instead of once per burst (`GunDef::dev_per_shot`; the exporter writes the flag, so re-import assets).
@@ -346,8 +346,12 @@ share r of its HP: over 0.75 none, 0.5 up to 0.75 Light, 0.25 up to 0.5 Medium, 
 to Heavy), swapped when the state changes, no sight test. A destroyed base section plays each of its destruct effects at once at its
 point (or `ShipExplosion_Medium` at its centre when it has none), one explosion sound, and drops its debris piece. There is no health bar
 or section readout for an enemy (PROVISIONAL: inferred from the absent HUD resources); guns aim at the clicked point, stored in the
-target's frame. Remake: `combat::damage::section_smoke` serves ships and bases; `shells::base_parts_burst`; the 300-unit camera gate is
-not applied. Not decoded: how a click picks a point on a base mesh.
+target's frame. The splinter/rock gate (#964): the upper damage on the struck material must be strictly above 10 (the lower damage does not
+matter); then one draw from the effects generator (the cosmetic one, never the battle generator), below 0.5 passes, then the squared
+camera distance to the hit point must be under 90000. The draw is made before the distance test and is spent even when the hit is out of
+range; no draw when the material or damage does not qualify. The effect sits at the hit point with the shell's orientation, attached to
+the struck object. Remake: `combat::damage::section_smoke` serves ships and bases; `shells::base_parts_burst`; the gate is
+`fx::spawn_section_fx`. Not decoded: how a click picks a point on a base mesh.
 
 ### Gun tower aim point
 Owner playtest of mission 2 (two island guns): most player shells hit the island, not the towers. Cause, measured against the exported
@@ -359,14 +363,25 @@ section's box dropped straight onto its mesh, or the nearest triangle centre whe
 is a sprawling section whose box top centre is air; aimed there, every shell flew over it. The remaining blocked
 bearings are real terrain occlusion, which the original's swept collision also applies. Remake: `combat::hit_test::base_aim_point`.
 
-Ships take the same splinter/rock rule, and a destroyed ship section also bursts into one `ShipExplosion_Medium` at its place. Hull scars
-(decals): every hit that is not a ricochet leaves one unless the target is fully invulnerable, even with no HP lost. The scar is a box
-of edge 0.25 / 0.5 / 1.0 (Small / Medium / Large, the bullet's decal size) on the struck hull. A new scar meets each older one closer than
+Ships take the same splinter/rock rule (a gravity charge bursts on the hull and plays none), and a destroyed ship section also bursts
+into one `ShipExplosion_Medium` at its place. Scars (decals, #964): every shell hit that is not a ricochet on a ship, island or base
+leaves one unless the owner is fully invulnerable (a dying object counts as fully invulnerable from the moment its kill begins), even
+with no HP lost. The scar is a box of edge 0.25 / 0.5 / 1.0 (Small / Medium / Large, the bullet's decal size) on the struck surface. Art
+buckets are per surface (cloth; wood and reinforced; iron; stone; dragon) and size, every surface has all three sizes; the texture is
+picked uniformly from the bucket with one draw from the effects generator, the only random draw a scar makes. The rules' 'Damage
+Group/Unit by X percent' taking fraction f also leaves 20 f to 40 f scars (rounded up, the count drawn uniformly) on each section,
+each of random size at a random triangle of the section's mesh. A new scar meets each older one closer than
 the sum of their radii (the same edges): overlap % = (R^2 - d^2) / R^2 x 100, R the radius sum. The older scar is merged away if its class
 is smaller or the overlap is under T[new][old] (new Small 50/20/0, Medium 75/10/0, Large 99/70/0 for old Small/Medium/Large); otherwise
-the new scar is refused. If something was merged and the new class is not larger, the new scar takes the next class up (two nearby small
-hits become a medium). No new scar once a ship carries over 150; scars never fade and go only when merged or with their destroyed
-section's mesh swap. Remake: `decals.rs` (a camera-lit quad instead of a clipped box; the repair clear-out is ours). Damage smoke (decoded, applied): each section's effect is attached at the hull origin, ship-local, and every primitive that
+the new scar is refused and nothing is merged. If something was merged and the new class is not larger, the new scar takes the next
+class up (two nearby small hits become a medium); the crowding test uses the size before growth. No new scar once the owner already
+holds more than 150 (so 151 is possible; per owner, old ones are never replaced). Scars never age; they go only when merged, when a
+swappable section is destroyed (its mesh swap; a section that does not swap keeps its scars, and a killed hull's swappable sections
+lose theirs when its break-up takes every section down), when a repair sets a section whole (a dock refit or a script heal touches
+every section, destroyed or not; passive repair one section at a time as it reaches full), and with the object. Remake: `decals.rs`
+(PROVISIONAL: a camera-lit quad facing back along the shell's path instead of the box clipped onto the struck triangles, and a
+scattered scar sits at its triangle's centre, facing out of the section, with a uniformly drawn size, and none is scattered on a
+section already at 0). Damage smoke (decoded, applied): each section's effect is attached at the hull origin, ship-local, and every primitive that
 declares the mesh-vertex variable adds a random vertex of the section's mesh to each spawn position (the invisible source primitive keeps
 10 particles for Light and 2 for the others, re-rolled when the state changes; the smoke follows them; the third primitive is a flame
 spawning at a fresh vertex). Fires (decoded, applied): several per section allowed; they change state only on the 6 s ticks: a fire that is
@@ -399,6 +414,8 @@ When a mission-vital part of an armed base (building, defence ring) drops to 0 h
 Source: unchecked against play unless noted; **[?]** = inferred, not seen in play. Remake: `combat::LobAim`/`lob_solution`, `options_menu::context_cursor`, `view::input`, `classic/world_hud.rs` (PROVISIONAL where marked).
 - **Arming**: a left click on a weapon-bar bank whose first gun is a lob gun arms it for the *primary* ship (no ammo/reload check); the weapon type
   comes from the bank's bullet (gravity charge, nova mortar, star mortar). Another bank's icon fires that bank once (next entry).
+  Remake (#257): a lobbing gun (`Is Lobbing Gun`) or one whose bullet lays mines arms; its cursor and marker are the gun's
+  `lob_cursor` / `lob_marker` keys, by default the art of its bullet's payload (gravity well, Nova, any other blast: star mortar).
 - **Other banks' icons** (remake, #703): a click fires that bank once at the command ship's target (`combat::ManualFire::bank`): each
   of its direct-fire guns holds a fire request that its first shot or the 2 s time-out ends (see the fire request time-out), and the
   rest of a burst follows. It is not a toggle. Sources: the manual's "a bank icon fires only that bank" (hud.md), the reporter's
@@ -430,9 +447,8 @@ Source: unchecked against play unless noted; **[?]** = inferred, not seen in pla
 One shell hit on a section rolls uniformly between the bullet's low and high value for the section's material (after the
 difficulty factor has scaled both) and rounds the roll to a whole number of hit points; a light carronade takes about 17 at Normal.
 Remake: the section roll is rounded to the nearest whole number. PROVISIONAL: the original's rounding mode is not confirmed
-(nearest assumed; exact halves are measure-zero for a continuous roll). The spill to neighbours still reuses the rounded roll
-x 0.4 rather than a fresh rounded roll per level (#950 plans a fresh roll per level). Island parts and lob blasts take the same rounded
-roll (#950).
+(nearest assumed; exact halves are measure-zero for a continuous roll). The spill to each neighbour is a fresh roll on that
+neighbour's material x 0.4 per level, rounded (#950; the rounding PROVISIONAL). Island parts and lob blasts take the same routine (#950).
 
 ## Unchecked against play: shell fuses, crew, requests, torpedoes, mines, rocks and counter-fire (2026-11, not yet measured in play)
 

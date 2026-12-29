@@ -1208,9 +1208,9 @@ impl Script {
 
     /// A condition asked once from outside the rule loop: the edge state the rules' own evaluation depends on is put back after it.
     fn console_cond(&mut self, c: &Value, w: &[Unit]) -> bool {
-        let saved = (self.prev_inside.clone(), self.entered.clone(), self.events.clone(), self.mortar_seen.clone());
+        let saved = (self.latches.clone(), self.entered.clone(), self.events.clone(), self.mortar_seen.clone());
         let held = self.cond(c, w, false);
-        (self.prev_inside, self.entered, self.events, self.mortar_seen) = saved;
+        (self.latches, self.entered, self.events, self.mortar_seen) = saved;
         self.consume.clear();
         held
     }
@@ -1231,7 +1231,8 @@ impl Script {
 
     /// Each condition of rule `i` with whether it holds now, and whether the rule already ran.
     fn why(&mut self, i: usize, w: &[Unit]) -> Vec<String> {
-        let (name, once, conds) = (self.rules[i].name.trim().to_string(), self.rules[i].once, self.rules[i].conds.clone());
+        // The rule's own condition objects (taken out and put back, not cloned): an edge condition's latch is keyed by its object.
+        let (name, once, conds) = (self.rules[i].name.trim().to_string(), self.rules[i].once, std::mem::take(&mut self.rules[i].conds));
         let mut lines = vec![format!(
             "{name}: {}{}",
             if self.runs[i].count > 0 { "has run" } else { "has not run" },
@@ -1254,6 +1255,7 @@ impl Script {
         } else if all && !(once && self.fired[i]) && self.ext.is_active(i) && !self.ext.busy(i) {
             lines.push("every condition holds now: the rule runs on the next step".into());
         }
+        self.rules[i].conds = conds;
         lines
     }
 }
