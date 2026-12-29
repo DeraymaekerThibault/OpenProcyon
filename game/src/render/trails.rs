@@ -365,7 +365,7 @@ fn wakes(
             Mesh3d(tube),
             MeshMaterial3d(material),
             Transform::default(),
-            Visibility::default(),
+            Visibility::Inherited,
             bevy::camera::visibility::NoFrustumCulling,
             NotShadowCaster,
         ));
