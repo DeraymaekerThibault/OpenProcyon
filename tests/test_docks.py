@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 from imported import ASSETS, needs_assets
 
-from tools.mdb_to_glb import with_layer_offset
+from tools.mdb_to_glb import place, scene_poses
 from tools.msb import Node
 
 
@@ -100,9 +100,11 @@ class DockExportTests(unittest.TestCase):
 
     def test_a_point_moves_with_its_mesh_layer(self):
         # Island_Large01: the layer's scene node sits at 0 with pivot z 29.25, so its mesh hangs 29.25 below the
-        # object; the dock under it at z 29.25 comes down to the flight plane with it.
-        nodes = {
-            3: Node(
+        # object; the dock under it at z 29.25 comes down to the flight plane with it. A point keeps its own position in its
+        # parent's frame (its pivot is not subtracted: Base_Depot's dock, pivot z 1, stays on the plane).
+        nodes = [
+            Node(0, -1, "ISLANDLARGE01 MASTER NULL", (0, 0, 0), (0, 0, 0)),
+            Node(
                 3,
                 0,
                 "IslandLarge01_Layer2",
@@ -110,8 +112,9 @@ class DockExportTests(unittest.TestCase):
                 (0, 0, 0),
                 "DamageSection",
                 "",
+                (-14.75, -33.0, 28.76),
             ),
-            1: Node(
+            Node(
                 1,
                 3,
                 "DockPoint",
@@ -119,8 +122,9 @@ class DockExportTests(unittest.TestCase):
                 (0, 0, 0),
                 "DockPoint",
                 "default",
+                (0, 0, 1.0),
             ),
-            2: Node(
+            Node(
                 2,
                 0,
                 "Top_Flag",
@@ -129,15 +133,14 @@ class DockExportTests(unittest.TestCase):
                 "FlagAttachmentPoint",
                 "Top_Flag",
             ),
-        }
-        offsets = {"islandlarge01_layer2": (19.71, -8.57, -29.24)}
-        self.assertEqual(
-            with_layer_offset(offsets, nodes, nodes[1]),
-            (-22.07 + 19.71, -65.0 - 8.57, 29.25 - 29.24),
-        )
-        self.assertEqual(
-            with_layer_offset(offsets, nodes, nodes[2]), (1.0, 2.0, 3.0)
-        )  # not under an offset layer
+        ]
+        poses = scene_poses(nodes)
+        for got, want in (
+            (place(poses, nodes[2]), (-22.07 + 19.71, -65.0 - 8.57, 29.25 - 29.24)),
+            (place(poses, nodes[3]), (1.0, 2.0, 3.0)),  # under the root
+        ):
+            for a, b in zip(got, want, strict=True):
+                self.assertAlmostEqual(a, b, places=6)
 
     @needs_assets
     def test_large_island_dock_is_at_the_flight_plane(self):

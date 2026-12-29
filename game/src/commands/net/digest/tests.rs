@@ -163,6 +163,10 @@ fn a_guns_and_a_bullets_looks_keep_their_digests_and_their_numbers_change_them()
     let mut looks = g.clone();
     looks.muzzle_fx = None;
     looks.sound = None;
+    looks.icon = "X".into();
+    looks.display_name = "X".into();
+    looks.lob_cursor = Some(["A".into(), "B".into()]);
+    looks.lob_marker = None;
     assert_eq!(finish(|h| gun(h, &looks)), gun_base);
     let mut looks = b.clone();
     looks.glb = None;
@@ -178,6 +182,13 @@ fn a_guns_and_a_bullets_looks_keep_their_digests_and_their_numbers_change_them()
     let mut s = g.clone();
     s.range[0] += 1.0;
     assert_ne!(finish(|h| gun(h, &s)), gun_base, "range");
+    // What the gun takes from its bullet is behaviour: a torpedo's launch and lead, a mine's silence.
+    let mut s = g.clone();
+    s.bullet_torpedo = !s.bullet_torpedo;
+    assert_ne!(finish(|h| gun(h, &s)), gun_base, "torpedo");
+    let mut s = g.clone();
+    s.bullet_mine = !s.bullet_mine;
+    assert_ne!(finish(|h| gun(h, &s)), gun_base, "mine");
     let mut s = b.clone();
     s.damage.values_mut().next().unwrap()[1] += 1.0;
     assert_ne!(finish(|h| bullet(h, &s)), bullet_base, "damage");

@@ -79,9 +79,9 @@ pub struct Script {
     /// Star map switches set by rules: the current objective point's visibility (PROVISIONAL default shown) and per-name map text visibility.
     pub point_on_map: bool,
     pub map_text: HashMap<String, bool>,
-    /// Skirmish `Setup Team Objective`: team name id -> (current objective point name, active task names). A setup activates its task
-    /// (older ones stay active), sets the point when the name exists in the map and clears it for "NO OBJECTIVE POINT"; any other
-    /// unknown name leaves the point as it was (decoded).
+    /// `Setup Team Objective`: team name id -> (current objective point name, active task names), kept only for the teams of the
+    /// battle's humans (each machine shows its own human's team). A setup activates its task (older ones stay active), sets the point
+    /// when the name exists in the map and clears it for "NO OBJECTIVE POINT"; any other unknown name leaves the point as it was.
     pub(in crate::rules) team_objectives: HashMap<String, (String, Vec<String>)>,
     pub(in crate::rules) hold_fire: HashSet<Owner>,
     /// The battle's alliance table while the script steps (the ECS lends it the `alliances::Alliances` resource: `lend`); a script
@@ -91,18 +91,20 @@ pub struct Script {
     /// The battle's tow links while the script steps (the ECS lends it the `docking::Tows` resource: `lend_tows`).
     pub(in crate::rules) tows: crate::docking::Tows,
     pub(in crate::rules) tow_specs: Vec<(String, String)>,
-    pub(in crate::rules) docked: HashSet<(Entity, Entity)>,
-    pub(in crate::rules) dock_times: HashMap<Entity, f32>,
     pub(in crate::rules) cam: Cam,
     pub nis: bool,
-    pub ended: Option<(String, bool)>,
-    /// A skirmish script that decides its own game (`"victory": "script"`): set by `SkirmishScript::load`, which keeps the end rules.
-    pub(in crate::rules) skirmish_decides: bool,
-    /// What the script ended the game with (only while `skirmish_decides`); victory.rs reads it.
+    /// What the end rule that fired said, while its step runs (the first rule to speak in a step decides; `edit_end`).
     pub end: Option<ScriptEnd>,
-    /// The rule that set `end` and whether the step it was set in is over: later rules do not change it.
+    /// The rule that set `end`.
     pub(in crate::rules) end_by: usize,
-    pub(in crate::rules) end_sealed: bool,
+    /// The battle the rules ended, with its winners: set at the end of the step an end rule fired in, and never changed after.
+    pub ended: Option<Ended>,
+    /// The players people play (the battle lends them each step, `set_humans`; a script outside a battle has its human player):
+    /// 'No Human Controlled Ships Remain' and 'Goto Next Level' read them.
+    pub(in crate::rules) humans: Vec<Owner>,
+    /// A mission's script (`BattleScript::load` of a `mission.json`): 'End Game' with no winner action is a defeat for everyone; elsewhere the
+    /// survivors win.
+    pub mission: bool,
     /// 'Open/Close HUD Texture Overlay': the full-screen texture (assets/hud/overlay) the views draw, e.g. the end credits.
     pub overlay: Option<String>,
     pub score: u32,
@@ -113,13 +115,19 @@ pub struct Script {
     /// The mission's placed scenery (`objects`: islands, bases, rocks), for the console's `list objects`.
     pub(in crate::rules) objects: Value,
     pub(in crate::rules) volumes: HashMap<String, Region>,
-    pub(in crate::rules) nebulae: Vec<Region>,
-    /// Ships the nebulae acted on last step (`nebula::InNebula`): a trapped ship rides its storm and counts as inside.
+    /// The objects on any nebula's inside list (`nebula::InNebula`), for 'Unit is Within any Nebula'.
     pub(in crate::rules) in_nebula: HashSet<Entity>,
     pub(in crate::rules) hits: HashMap<Entity, u32>,
     pub(in crate::rules) hits_by: HashMap<(String, Entity), u32>,
+    /// Per ship, the script time of the last gunfire hit (a bullet or shell impact), starting at the time the ship was first seen
+    /// ('Group Under Attack').
+    pub(in crate::rules) gun_hit: HashMap<Entity, f32>,
+    /// Per player name and object kind, the kills the battle statistics counted (`stats::GameStats`): 'Player World Object Kill Count'.
+    pub(in crate::rules) kill_counts: HashMap<(String, crate::stats::Kind), u32>,
     pub(in crate::rules) fired_at: HashMap<Entity, (f32, Entity)>,
-    pub(in crate::rules) prev_inside: HashMap<(String, usize), bool>,
+    /// The latch of each edge condition (Enter / Exit Volume, Team Member Enters Volume, Group Destroyed), per condition instance
+    /// (`latch_key`); absent until the condition's first evaluation.
+    pub(in crate::rules) latches: HashMap<usize, bool>,
     /// 'All Units from Group have entered trigger volume Once': members seen inside, per group|volume.
     pub(in crate::rules) entered: HashMap<Entered, HashSet<Entity>>,
     /// Every asteroid seen, with the group names it answered to (a destroyed rock leaves the unit list but still counts as attacked).
@@ -127,26 +135,30 @@ pub struct Script {
     /// TWT named groups by world object id (a unit also answers to its current owner, `matches`).
     pub(in crate::rules) groups: HashMap<i64, Vec<GroupName>>,
     pub(in crate::rules) group_names: HashSet<String>,
+    /// Each named TWT group's world object ids in the order the map lists them: the group order of 'Group/Unit has X damage'.
+    pub(in crate::rules) group_order: HashMap<String, Vec<i64>>,
+    /// Ships hit by gunfire since the last step; the step stamps them with its time (`gun_hit`).
+    pub(in crate::rules) gun_pending: Vec<Entity>,
     /// Lifeboats saved as the original tallies them: (collecting player, lifeboat owner, count). The only source of the rules'
-    /// capture counts apart from `base_captures`; boarding a ship never touches it.
+    /// capture counts: no boarding, of a ship or a base, touches it (#941).
     pub(in crate::rules) lifeboats_saved: Vec<(Owner, Owner, u32)>,
     /// Owner of every lifeboat in the world, refreshed by lifeboats.rs each frame (`Player has no lifeboats`).
     pub(in crate::rules) lifeboat_owners: Vec<String>,
-    /// PROVISIONAL bridge, bases only: boardings of a base by (capturing player, base's previous player). The original's capture count has no
-    /// writer but lifeboat pickup, yet mission 12's defeat reads 'Procs vs RoyalPalace' (the palace is a boardable base), so it is kept alive.
-    /// Ship boardings are not counted here: mission 6's 'PlayerStart vs PirateRunner' is the lifeboat route, its boarding route is 'Team has captured'.
-    pub(in crate::rules) base_captures: HashMap<(Owner, Owner), u32>,
     /// Units captured by boarding (boarding.rs) and the capturing player, for 'Team has captured a ship'.
     pub(in crate::rules) captured: Vec<(Owner, Entity)>,
+    /// The named groups each ship captured on a campaign map left (`leave_groups`): its capture still counts for them.
+    pub(in crate::rules) captured_from: HashMap<Entity, Vec<GroupName>>,
     /// Ships destroyed and the player who destroyed them, for 'Team has destroyed a ship'.
     pub(in crate::rules) destroyed: Vec<(Owner, Entity)>,
     /// Ships that were destroyed, as they last stood: a sunk ship is removed from the world a tick after its break-up, but 'Group
     /// Destroyed' and the kill counts still answer for it (`keep_sunk`).
     pub(in crate::rules) sunk: Vec<Unit>,
-    /// Skirmish teams: team name id -> its players (`set_teams`). Empty in the campaign, where a team condition counts anyone.
+    /// The map's teams: team name id -> its players (`set_teams`), on every map. A team condition naming a team not in this list holds
+    /// for nobody.
     pub(in crate::rules) teams: HashMap<String, Vec<Owner>>,
-    /// 'Grant Team X Points' totals per team name id ('Team has X points').
-    pub team_points: HashMap<String, i32>,
+    /// Each player's score: 'Grant Team X Points' adds the points shared over the team's players ('Team has X points' sums them,
+    /// 'Team With Most Points Wins' compares them).
+    pub(in crate::rules) scores: HashMap<Owner, f64>,
     /// Event conditions (kills, captures, per-unit volume entries): events seen and events already reported, per condition key.
     /// PROVISIONAL: a rule that fires reports one pending event, so a repeating rule fires once per event.
     pub(in crate::rules) events: HashMap<EventKey, (u32, u32)>,
@@ -154,11 +166,7 @@ pub struct Script {
     pub(in crate::rules) consume: Vec<EventKey>,
     /// The TWT's players (the capture conditions credit a captor's allies too).
     pub(in crate::rules) players: Vec<String>,
-    /// 'Set Current Objective Point On Ship': the objective marker follows this unit (`point_pos`).
-    pub(in crate::rules) point_on: Option<String>,
-    pub point_pos: Option<Vec3>,
     pub(in crate::rules) kills: HashMap<(String, bool), u32>,
-    pub hint: String,
     pub(in crate::rules) warned: HashSet<String>,
     /// 'Set Radar Active State': radar contacts shown.
     pub radar: bool,
@@ -202,7 +210,7 @@ impl Script {
                 None => self.sunk.push(u.clone()),
             }
         }
-        let gone: Vec<Unit> = self.sunk.iter().filter(|k| !w.iter().any(|u| u.e == k.e)).cloned().collect();
+        let gone: Vec<Unit> = self.sunk.iter().filter(|k| !w.iter().any(|u| u.e == k.e)).map(|k| Unit { removed: true, ..k.clone() }).collect();
         w.extend(gone);
     }
     /// Adds TWT groups and resolves owner/group name collisions for rule selectors.
@@ -226,9 +234,19 @@ impl Script {
         let owner_counts = !self.named_group(owner) || owner == self.player;
         selects(spec, name, primary, owner, owner_counts, || self.groups.get(&id).is_some_and(|g| g.iter().any(|g| g == spec)))
     }
+    /// The map's `media.json` (its lines, end messages, ship names and journal).
+    pub fn media(&self) -> &Value {
+        &self.media
+    }
     /// Talking-head sprite of the line being spoken: the TWT speech event's FaceTexture (media `face`), if exported.
     pub(in crate::rules) fn face(&self) -> Option<&str> {
         self.media["speech"][self.speaking.as_ref()?.0.as_str()]["face"].as_str()
+    }
+    /// Which talking head says the line being spoken: the TWT speech event's location (media `head`): 0 the floating head at the top
+    /// left, 1 the docked portal (a floating head at the bottom right while the cutscene bars are up). Without one: 1 (#913).
+    pub(in crate::rules) fn head(&self) -> u8 {
+        let head = &self.media["speech"][self.speaking.as_ref().map_or("", |s| s.0.as_str())]["head"];
+        if head.as_i64() == Some(0) { 0 } else { 1 }
     }
     /// Subtitle colour (RGBA) of the line being spoken: the TWT speech event's 'Text Color' (media `color`), if exported.
     pub fn speech_colour(&self) -> Option<[f32; 4]> {
@@ -248,29 +266,10 @@ impl Script {
     pub fn player(&self) -> &str {
         &self.player
     }
-    /// Called by docking.rs when a docker reaches or leaves its dock point.
-    pub fn set_docked(&mut self, docker: Entity, dockee: Entity, on: bool) {
-        if on {
-            self.docked.insert((docker, dockee));
-        } else {
-            self.docked.remove(&(docker, dockee));
-        }
-    }
-    /// Whether `docker` is registered as docked with `dockee` (what the rules' docked condition reads).
-    pub fn is_docked(&self, docker: Entity, dockee: Entity) -> bool {
-        self.docked.contains(&(docker, dockee))
-    }
     /// Swaps the battle's tow links in (or back out), as `lend` does the alliance table: Tow Ship, Break Tow and Is Ship In Tow work
     /// on the same list the menu's Tow and the cable physics use.
     pub fn lend_tows(&mut self, tows: &mut crate::docking::Tows) {
         std::mem::swap(&mut self.tows, tows);
-    }
-    pub fn dock_time(&self, docker: Entity) -> Option<f32> {
-        self.dock_times.get(&docker).copied()
-    }
-    /// The dock routine stores the longer of the dock time and the repair time back, so the ship's later dockings keep it.
-    pub fn keep_dock_time(&mut self, docker: Entity, secs: f32) {
-        self.dock_times.insert(docker, secs);
     }
     /// Dev shortcut (`--script dock*`): mission 1 as it stands after the nebula battle, heading for the weapons tender (Objective 4).
     /// Every story rule before "Player Reaches Tender", the earlier objectives and the black-flag rules count as fired; their end state
@@ -307,25 +306,26 @@ impl Script {
     pub fn holds_fire(&self, owner: &str) -> bool {
         self.hold_fire.contains(owner)
     }
-    /// Called by boarding.rs when `unit` (owned by `victim`) is captured by player `by`; `base`: the unit is a base, not a ship.
-    /// PROVISIONAL (bases only, see `base_captures`): the captor's allies share the credit (mission 12's loss counts the capture under
-    /// 'Procs', its ironclads belong to the allied 'Procs2').
-    pub fn record_capture(&mut self, by: &str, victim: &str, unit: Entity, base: bool) {
-        if base {
-            let credit: Vec<Owner> = std::iter::once(Owner::from(by))
-                .chain(self.players.iter().filter(|p| *p != by && *p != victim && self.alliances.players_allied(p, by)).map(|p| Owner::from(p.as_str())))
-                .collect();
-            for p in credit {
-                *self.base_captures.entry((p, victim.into())).or_default() += 1;
-            }
-        }
+    /// Called by boarding.rs when `unit` is captured by player `by`, for 'Team has captured a ship'. A boarding never feeds the
+    /// 'Player Vs Player capture count' (the lifeboat tally, #941).
+    pub fn record_capture(&mut self, by: &str, unit: Entity) {
         self.captured.push((by.into(), unit));
+    }
+    /// A campaign map's capture rule (#939, read from the original): the ship of world object `id` taken by boarding leaves every named
+    /// group but the human's starting group ("Player0 Group", the group named after the human player). Called only on a campaign map
+    /// (`scenario::Battle`); elsewhere a captured ship keeps its groups. 'Team has captured a ship from Group/Unit' still counts the
+    /// capture for the groups it left (`captured_from`). PROVISIONAL: when the original counts a capture against the groups is not read.
+    pub fn leave_groups(&mut self, unit: Entity, id: i64) {
+        let Some(groups) = self.groups.get_mut(&id).filter(|_| id >= 0) else { return };
+        let (kept, left) = std::mem::take(groups).into_iter().partition(|g| *g == self.player.as_str() || *g == PLAYER);
+        *groups = kept;
+        self.captured_from.entry(unit).or_default().extend(left);
     }
     /// A ship was destroyed by player `by` (skirmish kills, 'Team has destroyed a ship').
     pub fn record_destroyed(&mut self, by: &str, unit: Entity) {
         self.destroyed.push((by.into(), unit));
     }
-    /// A skirmish team's objective as the star map shows it: the objective point's game position (none for 'NO OBJECTIVE POINT') and
+    /// A team's objective as the star map shows it: the objective point's game position (none for 'NO OBJECTIVE POINT') and
     /// the task's text.
     pub fn team_objective(&self, team: &str) -> Option<(Option<Value>, Option<String>)> {
         let (point, tasks) = self.team_objectives.get(team)?;
@@ -334,17 +334,27 @@ impl Script {
         let text = (!texts.is_empty()).then(|| texts.join("\n"));
         Some((position, text))
     }
-    /// The skirmish team (name id) `player` plays for.
+    /// A team's points: the sum of its players' scores ('Team has X points').
+    pub fn team_score(&self, team: &str) -> f64 {
+        self.teams.get(team).into_iter().flatten().map(|p| self.scores.get(p).copied().unwrap_or(0.0)).sum()
+    }
+    /// The current objective point (an index into the mission's points, which 'Set Current Objective Point On Ship' appends to): its
+    /// name and its world position.
+    pub fn objective(&self) -> Option<(&str, Vec3)> {
+        let p = &self.points[self.point?];
+        Some((p["Name"].as_str().unwrap_or(""), crate::game_to_bevy(&p["Position"])))
+    }
+    /// The team (name id) `player` plays for.
     pub fn team_of(&self, player: &str) -> Option<&str> {
         self.teams.iter().find(|(_, p)| p.iter().any(|x| x == player)).map(|(n, _)| n.as_str())
     }
-    /// Skirmish teams: (team name id, its players).
+    /// The map's teams: (team name id, its players), as `map_teams` reads them.
     pub fn set_teams(&mut self, teams: Vec<(String, Vec<String>)>) {
         self.teams = teams.into_iter().map(|(team, players)| (team, players.into_iter().map(Owner::from).collect())).collect();
     }
-    /// Whether `player` plays for `team`; true for any player when the team is unknown or not given (campaign rules).
+    /// Whether `player` plays for `team`. A team the map does not list (or no team name) has no members, on every map (#939 step 7).
     pub(in crate::rules) fn in_team(&self, team: &str, player: &str) -> bool {
-        team.is_empty() || self.teams.get(team).is_none_or(|p| p.iter().any(|x| x == player))
+        self.teams.get(team).is_some_and(|p| p.iter().any(|x| x == player))
     }
     /// An event condition: `seen` events so far under `key`; true while some are unreported (more than `quota`), queuing one
     /// to be reported if the rule fires.
@@ -409,8 +419,13 @@ impl Script {
         }
     }
 
-    pub fn record_hit(&mut self, shooter_owner: Option<&str>, victim: Entity) {
+    /// A damaging hit on `victim` by a ship of `shooter_owner`; `gun`: a bullet or shell impact (not a blast), which restarts the
+    /// victim's 'Group Under Attack' clock.
+    pub fn record_hit(&mut self, shooter_owner: Option<&str>, victim: Entity, gun: bool) {
         *self.hits.entry(victim).or_default() += 1;
+        if gun {
+            self.gun_pending.push(victim);
+        }
         if let Some(o) = shooter_owner {
             *self.hits_by.entry((o.into(), victim)).or_default() += 1;
         }
@@ -474,7 +489,7 @@ impl Script {
                     continue;
                 }
                 for t in members(w, s(c, "Targets Group/Unit Name")) {
-                    if t.e != p.e && !self.docked.contains(&(p.e, t.e)) && !out.contains(&t.e) {
+                    if t.e != p.e && p.docked_at != Some(t.e) && !out.contains(&t.e) {
                         out.push(t.e);
                     }
                 }
@@ -626,7 +641,7 @@ impl Script {
             self.speaking = Some((name.clone(), dur));
             if !text.is_empty() {
                 let colour = self.speech_colour();
-                self.started.push((text.into(), colour));
+                self.started.push((chat_line(text, m["speaker_name"].as_str()), colour));
             }
             // The sound file of the TWT speech event (media `file`); mission 1 names its events after their files.
             return m["duration"].as_f64().map(|_| m["file"].as_str().map_or(name, String::from));
@@ -634,28 +649,78 @@ impl Script {
         None
     }
 
-    pub(super) fn group_in_volume(&mut self, c: &Value, w: &[Unit], entering: bool, repeating: bool) -> bool {
-        let key = (s(c, "Group Name").to_string() + "|" + s(c, "Volume Name"), 0);
+    /// 'Is Group In Volume' (docs/re/campaign.md "Volume conditions"): level-true while a member of the group is inside, or with
+    /// 'Entire Group' TRUE while every member is (an empty group then counts as all inside).
+    pub(super) fn group_in_volume(&self, c: &Value, w: &[Unit]) -> bool {
         let vol = self.volume(s(c, "Volume Name"));
-        let m = live_members(w, s(c, "Group Name"));
-        let all = !entering && b(c, "Entire Group");
-        let now = !m.is_empty() && if all { m.iter().all(|u| in_volume(vol, u.pos)) } else { m.iter().any(|u| in_volume(vol, u.pos)) };
-        // Hidden placement/reveal is not entry: track physical membership before applying visibility.
-        let inside = members(w, s(c, "Group Name")).into_iter().any(|u| u.alive && in_volume(vol, u.pos));
-        let armed = self.prev_inside.entry((key.0.clone(), 2)).or_insert(now);
-        *armed |= !inside;
-        let entered = *armed;
-        let was = self.prev_inside.insert(key, inside).unwrap_or(false);
-        if entering { now && if repeating { !was } else { entered } } else { now }
+        let m = present(w, s(c, "Group Name"));
+        let inside = m.iter().filter(|u| in_volume(vol, u.pos)).count();
+        if b(c, "Entire Group") { inside == m.len() } else { inside > 0 }
     }
 
-    pub(super) fn group_exited_volume(&mut self, c: &Value, w: &[Unit]) -> bool {
-        let key = (s(c, "Group Name").to_string() + "|" + s(c, "Volume Name"), 1);
-        let vol = self.volume(s(c, "Volume Name"));
-        let m = live_members(w, s(c, "Group Name"));
-        let now = !m.is_empty() && m.iter().any(|u| in_volume(vol, u.pos));
-        let was = self.prev_inside.insert(key, now).unwrap_or(false);
-        was && !now
+    /// 'Enter Volume' / 'Exit Volume' (`entering` false): whether a ship of the group is in the volume, as an edge of `latch`.
+    pub(super) fn group_volume_edge(&mut self, c: &Value, w: &[Unit], entering: bool) -> bool {
+        let name = s(c, "Volume Name");
+        if entering && !self.volumes.contains_key(name) && self.warned.insert(format!("no volume {name}")) {
+            error!("mission rules: 'Enter Volume' names no volume '{name}'; it reads as outside");
+        }
+        let vol = self.volume(name);
+        let inside = present_ships(w, s(c, "Group Name")).iter().any(|u| in_volume(vol, u.pos));
+        self.edge(c, inside, entering)
+    }
+
+    /// An edge condition's answer from this pass's `inside` (docs/re/campaign.md "Volume conditions"): its first evaluation only
+    /// latches `inside` and is false; after it, entering holds on the pass outside turns inside, leaving on the pass inside turns
+    /// outside. The latch follows `inside` every pass.
+    pub(super) fn edge(&mut self, c: &Value, inside: bool, entering: bool) -> bool {
+        match self.latches.insert(latch_key(c), inside) {
+            None => false,
+            Some(was) => was != inside && inside == entering,
+        }
+    }
+
+    /// The present ships of `spec` in group order: a named group's in the order the map lists their ids, any other ships after them by
+    /// world object id, then by entity (spawned ships), so the order never depends on the ECS's query order. PROVISIONAL: the original's
+    /// order of an owner's ships (a player's fleet) is not read.
+    pub(super) fn ships_in_order<'a>(&self, w: &'a [Unit], spec: &str) -> Vec<&'a Unit> {
+        let listed = self.group_order.get(spec);
+        let mut m = present_ships(w, spec);
+        m.sort_by_key(|u| (listed.and_then(|l| l.iter().position(|id| *id == u.id && u.id >= 0)).unwrap_or(usize::MAX), u.id < 0, u.id, u.e.index()));
+        m
+    }
+
+    /// 'Group Destroyed' (docs/re/campaign.md): the first evaluation latches whether the group has a member at all; while latched it
+    /// holds on the pass the group is empty and unlatches, so it holds once ever, and never for a group empty at its first evaluation.
+    pub(super) fn group_destroyed(&mut self, c: &Value, w: &[Unit]) -> bool {
+        let has = !present(w, s(c, "Group Name")).is_empty();
+        let key = latch_key(c);
+        match self.latches.get(&key) {
+            None => {
+                self.latches.insert(key, has);
+                false
+            }
+            Some(true) if !has => {
+                self.latches.insert(key, false);
+                true
+            }
+            Some(_) => false,
+        }
+    }
+}
+
+/// One latch per condition instance: the address of the condition's JSON object. A mission's rules (and an engine-added task's
+/// conditions) are loaded once and their lists are never reallocated, so each condition keeps its address for the battle; two rules
+/// with the same condition keep separate latches, as in the original.
+fn latch_key(c: &Value) -> usize {
+    std::ptr::from_ref(c) as usize
+}
+
+/// A speech line as the Chat History shows it: `[ speaker ] text` when the event names a speaker, else the text alone (the subtitle
+/// stays the text).
+fn chat_line(text: &str, speaker: Option<&str>) -> String {
+    match speaker.filter(|s| !s.is_empty()) {
+        Some(s) => format!("[ {s} ] {text}"),
+        None => text.into(),
     }
 }
 

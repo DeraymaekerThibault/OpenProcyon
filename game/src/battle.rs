@@ -4,7 +4,7 @@
 //!
 //! `ship::Fleets` and `collision::Shapes` are wired here only until `ship.rs` and `collision.rs` can host plugins of their own.
 use crate::{
-    BATTLE_TICK, ai, blackhole, briefing, camera, collision, combat, course, debug_kill, hud, input, leave_battle, loading, menu, outcome, restart, screenshot, scripted_kills,
+    BATTLE_TICK, ai, blackhole, briefing, camera, collision, combat, course, debug_kill, hud, input, leave_battle, menu, outcome, restart, screenshot, scripted_kills,
     scripted_steps, ship, sky, toggle_debug, view, wake,
 };
 use bevy::prelude::*;
@@ -83,6 +83,7 @@ pub enum BattleSet {
     Sense,
     /// Per-object decisions (captains, mission AI) run after movement and collision; what they decide acts in the next tick's integration.
     Ai,
+    /// Empty since the fleet's formation routine joined the helm (`helm::steer`, in `Ai`); kept so the sets' order stays as it was.
     Fleet,
     /// Ship upkeep (fire, deaths, repair) and shells, after the object's decision.
     Combat,
@@ -157,7 +158,8 @@ pub(crate) fn battle_schedule(app: &mut App) {
             BattleSet::Outcome,
         )
             .chain()
-            .run_if(loading::done)
+            // Only in a running battle: never in the menus, a network lobby or while a battle loads (#840).
+            .run_if(crate::commands::battle_running)
             .run_if(crate::commands::lockstep::open),
     );
     use Step::*;
@@ -193,10 +195,9 @@ fn systems(app: &mut App) {
             FixedUpdate,
             (
                 ship::reconcile_fleets.in_set(Step::Fleets),
-                ai.in_set(Step::Captains),
-                ship::fleet_follow.in_set(BattleSet::Fleet),
-                blackhole::pull.in_set(Step::Fields),
-                (briefing::halt_arrival, collision::sail, out_of_map).chain().in_set(Step::Ships),
+                (ai, crate::helm::steer).chain().in_set(Step::Captains),
+                (crate::field::forces, crate::field::integrate).chain().in_set(Step::Fields),
+                (briefing::halt_arrival, collision::sail, crate::environment::swim::contact, out_of_map).chain().in_set(Step::Ships),
                 outcome.in_set(Step::End),
             )
                 .in_set(BattleActive),

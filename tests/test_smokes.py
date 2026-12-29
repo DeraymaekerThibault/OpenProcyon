@@ -22,14 +22,16 @@ def table():
 class PlanTests(unittest.TestCase):
     def test_combat_runs_battles_and_the_combat_smokes(self):
         names, unmapped = smokes.plan(["game/src/combat/shells.rs"])
-        self.assertEqual(names, ["battles", "damage", "target", "course"])
+        self.assertEqual(names, ["battles", "damage", "target", "course", "opening-m4"])
         self.assertEqual(unmapped, [])
 
     def test_rows_add_up_without_repeats(self):
         names, _ = smokes.plan(
             ["game/src/docking.rs", "game/src/boarding.rs", "game/src/ship.rs"]
         )
-        self.assertEqual(names, ["dock", "battles", "damage", "target", "course"])
+        self.assertEqual(
+            names, ["dock", "battles", "damage", "target", "course", "opening-m4"]
+        )
 
     def test_non_game_files_and_unknown_game_files(self):
         self.assertEqual(smokes.plan(["docs/x.md", "tools/foo.py"]), ([], []))

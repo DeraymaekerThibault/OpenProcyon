@@ -175,6 +175,10 @@ def parse_mission(text):
     meta = {}
     for n in properties(nodes):
         meta.setdefault(n["name"], n["value"])
+    # The objective system's start state: an index into `points` (-1: none) and whether the star map shows it.
+    objective = next(
+        (fields(b["children"]) for b in blocks(nodes, "Objective System")), {}
+    )
 
     def pool(name):
         return [n["value"] for n in properties(nodes) if n["name"] == name]
@@ -184,6 +188,8 @@ def parse_mission(text):
         # The crew and arms the mission offers (the Crew/Arms Select screens): authored lists, not a save artefact.
         crew_pool=pool("World Crew List - Element"),
         arms_pool=pool("World Arms List - Element"),
+        objective_point=objective.get("Current Objective Point", -1),
+        objective_on_map=objective.get("Current Point Visible On StarMap", True),
         play_end_movie=meta.get("PlayEndMovie", False),
         journal_music=meta.get("Journal Music Name"),
         journal=journal,

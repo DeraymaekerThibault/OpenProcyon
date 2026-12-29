@@ -5,7 +5,7 @@
   ships/<Id>/model.glb      hull mesh (only in the ship that owns it)
   ships/<Id>/names.json     pool of ship names for open maps (optional)
   ships/<Id>/docks.json     dock points (optional)
-  maps/<id>/map.json        scenery, start points, nebulae; "skirmish": true when the skirmish menu lists it
+  maps/<id>/map.json        scenery, start points, nebulae; "skirmish": true on the World maps (no longer read: the menus list maps without "campaign")
   maps/<id>/mission.json    campaign rules, ships, paths (campaign maps only)
   maps/<id>/media.json      mission speech/messages (campaign maps only)
   maps/<id>/script.json     the map's own rule script, mission format (skirmish maps only)

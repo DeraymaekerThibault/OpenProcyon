@@ -3,9 +3,14 @@
 //! `shaders/sail.wesl`, which the mod ships. The engine feeds it the profile's numbers, the sun, the sail's UV
 //! stretch and its ship's speed (see `SailGlowUniform` for the contract); with `billow` the mesh is cut finer and bellies
 //! out between its edges, more with speed; with `furl` each sail folds up to its top edge (the yard) while its ship is
-//! ordered to All Stop, as the film's solar sails fold away. With `fan` a Navy sail does not fold like a roller blind but
+//! ordered to All Stop, as the film's solar sails fold away. A cut sail keeps the welded shading normal across adjacent
+//! triangles of one layer, the back layer facing the other way. The billow and the pleats still tilt that normal, and
+//! shared edges of a layer are cut to the same count and carry one fold, so the panels cannot part along a crease. The
+//! outline and the hub stay. With `fan` a Navy sail does not fold like a roller blind but
 //! like a hand fan: its ribs swing in from both sides and up onto the mast while its hub slides onto the mast, so the shut sail
 //! lies against it (side sails close flat), and the cloth between the ribs pleats.
+//! Not retail: with `glow_strength` (or `line_width`) the bolt pattern is replaced by a thin energy line in the sail's colour
+//! (a race in `colors`, else `glow`). Unset, the bolts stay as they are.
 //!
 //! The bellying and folding run on the GPU: the engine's vertex stage (`sail_vertex.wesl`, `sail_prepass.wesl` for depth and shadows,
 //! both through `sail_fold.wesl`) moves the cut mesh from per-vertex data baked once into the mesh itself (`fold_rows`, attributes
@@ -14,7 +19,7 @@
 //!
 //! Batching: what differs from sail to sail is in its mesh (the fold data) and in two shared buffers indexed by the sail's row, which
 //! the sail carries as its `MeshTag`: `STATE` (what moves) and `INFO` (its phase, size and pattern scale). So the sails of one retail
-//! texture share one material and draw as one batch in every pass. With a material of their own (their fold data in it) each
+//! texture and one glow colour share one material and draw as one batch in every pass. With a material of their own (their fold data in it) each
 //! sail was a batch of its own in the main pass and again in every shadow cascade: 2.2 ms a frame on a port with 27 ships.
 
 use bevy::asset::RenderAssetUsages;
@@ -45,8 +50,21 @@ pub struct Sails {
     pub matching: Names,
     /// Sails whose material name contains one of these billow but get glow colour 0 (patched pirate cloth, civilian canvas).
     pub plain: Names,
-    /// Glow colour (linear) times strength; black = no glow.
+    /// Glow colour (linear); black = no glow. A race in `colors` uses that colour instead.
     pub glow: Vec3,
+    /// Not retail: glow colour per ship race (the class's `race`). A race with no entry keeps `glow`. Empty unless the
+    /// profile sets `colors`.
+    pub colors: std::collections::HashMap<String, Vec3>,
+    /// Not retail: cells from one energy crest to the next. 0 unless `wave` is set beside a `params` array; without that
+    /// array `wave` stays the shader alias (`params.y`) and the shader uses its own spacing of 5.
+    pub crest: f32,
+    /// Not retail: additive energy on the honeycomb edge. 0 unless the profile sets `glow_strength`.
+    pub glow_strength: f32,
+    /// Not retail: how far each sail's energy may differ from `glow_strength`, as a share (0.25 is ±25%). 0 unless the
+    /// profile sets `glow_vary`. Stable per sail, from its entity index.
+    pub glow_vary: f32,
+    /// Not retail: how far into a cell the energy line reaches (the centre is 0.5). 0 unless the profile sets `line_width`.
+    pub line_width: f32,
     /// How fast the sail's clock runs at full speed.
     pub speed: f32,
     /// Pattern cells across the sail's longer side; the shader gets cells per UV unit, kept regular however the texture is
@@ -94,6 +112,17 @@ impl Sails {
     fn is_plain(&self, name: &GltfMaterialName) -> bool {
         self.plain.matches(&name.0)
     }
+
+    /// The energy colour for a ship's race: its `colors` entry, or `glow` when the race is missing or unknown.
+    fn glow_for(&self, race: Option<&str>) -> Vec3 {
+        let Some(race) = race else { return self.glow };
+        self.colors.iter().find(|(k, _)| k.eq_ignore_ascii_case(race)).map(|(_, c)| *c).unwrap_or(self.glow)
+    }
+
+    /// Not retail: the energy line replaces the bolt pattern. Off unless `glow_strength` or `line_width` is set.
+    fn energy_on(&self) -> bool {
+        self.glow_strength > 0.0 || self.line_width > 0.0
+    }
 }
 
 /// The `sails` block. The shader's four numbers are `params`, or one by one `line`, `wave`, `steady` and `fill`.
@@ -106,6 +135,13 @@ pub fn parse(s: &Value) -> Option<Sails> {
         matching: Names::parse_or(&s["match"], &["sail"]),
         plain: Names::parse(&s["plain"]),
         glow: rgb(&s["glow"]).unwrap_or(Vec3::ZERO),
+        colors: s["colors"].as_object().into_iter().flatten().filter_map(|(k, c)| Some((k.clone(), rgb(c)?))).collect(),
+        // Not retail: `wave` beside a `params` array is the crest spacing. Without that array `wave` is the shader
+        // alias above, and the crest spacing stays 0 so the shader keeps its own.
+        crest: if s["params"].is_array() { num(&s["wave"], 0.0).clamp(0.0, 64.0) } else { 0.0 },
+        glow_strength: num(&s["glow_strength"], 0.0).clamp(0.0, 2.0),
+        glow_vary: num(&s["glow_vary"], 0.0).clamp(0.0, 1.0),
+        line_width: num(&s["line_width"], 0.0).clamp(0.0, 0.2),
         speed: num(&s["speed"], 0.6),
         cells: num(&s["cells"], 16.0),
         params,
@@ -151,7 +187,8 @@ pub const STATE: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("2d9a6c1f-3b58
 const MAX_SAILS: usize = 1024;
 
 /// What stays the same on a sail, two rows a sail (row `2 r` and `2 r + 1` for the sail of row `r`), bound at `@binding(103)`:
-/// (phase in radians, size in mesh units, 1 when the mesh carries fold data, 0), (pattern cells per UV unit along u and v, pleats,
+/// (phase in radians, size in mesh units, 1 when the mesh carries fold data, Not retail: this sail's energy strength, else 0),
+/// (pattern cells per UV unit along u and v, pleats,
 /// pleat depth in mesh units). Written when a sail is made, at a fixed size like `STATE`.
 pub const INFO: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("8b1f4c2e-6d3a-4f59-9e70-2c5a8d1b7e46");
 
@@ -161,9 +198,21 @@ fn make_state(mut buffers: ResMut<Assets<ShaderBuffer>>) {
 }
 
 /// The per-sail numbers `INFO` holds for a sail.
-fn info(phase: f32, cut: Option<&Billow>, cells: Vec2) -> [Vec4; 2] {
+fn info(phase: f32, cut: Option<&Billow>, cells: Vec2, strength: f32) -> [Vec4; 2] {
     let (size, data, pleats, depth) = cut.map_or((0.0, 0.0, 0.0, 0.0), |b| (b.size, 1.0, b.pleats, b.depth * b.size));
-    [Vec4::new(phase, size, data, 0.0), Vec4::new(cells.x, cells.y, pleats, depth)]
+    [Vec4::new(phase, size, data, strength), Vec4::new(cells.x, cells.y, pleats, depth)]
+}
+
+/// Bits of a glow colour, so sails of one texture and one colour still share a material.
+fn color_key(c: Vec3) -> [u32; 3] {
+    [c.x.to_bits(), c.y.to_bits(), c.z.to_bits()]
+}
+
+/// Not retail: this sail's energy strength. `glow_vary` 0 is `glow_strength` on every sail. A positive vary shifts each sail
+/// by up to that share, from a stable hash of its entity index.
+fn glow_strength_for(s: &Sails, index: u32) -> f32 {
+    let signed = (index as f32 * 0.754_877_7).fract() * 2.0 - 1.0;
+    (s.glow_strength * (1.0 + s.glow_vary * signed)).max(0.0)
 }
 
 /// What the sail shader gets at `@group(MATERIAL_BIND_GROUP) @binding(100)`, besides the StandardMaterial bindings: the same for
@@ -176,6 +225,9 @@ pub struct SailGlowUniform {
     pub params: Vec4,
     /// w: `backlit` (the sun's direction is the frame data's)
     pub sun: Vec4,
+    /// Not retail: x `line_width` (0 = no energy line), y cells from one crest to the next (0 = the shader's 5).
+    /// z: the profile's `furl` (a gathered sail fades the line against it). w: 1 when the energy line replaces the bolts.
+    pub energy: Vec4,
 }
 
 /// The sail extension; see `SailGlowUniform`. A cut sail's mesh (`billow` or `furl` on) also carries `uv_b`, the cloth from where
@@ -308,7 +360,7 @@ pub(super) fn sails(
     mut meshes: ResMut<Assets<Mesh>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut next_row: Local<usize>,
-    mut shared: Local<std::collections::HashMap<(AssetId<StandardMaterial>, bool), Handle<SailMaterial>>>,
+    mut shared: Local<std::collections::HashMap<(AssetId<StandardMaterial>, bool, [u32; 3]), Handle<SailMaterial>>>,
 ) {
     let Some(s) = &look.sails else { return };
     // the new sail meshes by model node
@@ -358,6 +410,7 @@ pub(super) fn sails(
             let parts: Vec<_> = group.iter().map(|&k| &items[k]).collect();
             // one row and phase for the layers of a cloth, so they breathe and fold together
             let phase = (parts[0].0.index().index() as f32 * 0.618).fract() * std::f32::consts::TAU;
+            let strength = glow_strength_for(s, parts[0].0.index().index());
             let row = *next_row;
             *next_row = (row + 1) % MAX_SAILS;
             let fan = s.fan.as_ref().filter(|f| parts.iter().any(|p| f.applies(p.1, race)));
@@ -367,15 +420,21 @@ pub(super) fn sails(
             } else {
                 None
             };
-            // the fold data rides in the cut meshes, made once
-            let rows = cut.as_ref().map(|(_, b)| fold_rows(b));
+            // the fold data rides in the cut meshes, made once. Edge copies share a gradient too, so the
+            // tilt does not draw a line where the panels meet.
+            let rows = cut.as_ref().map(|(_, b)| {
+                let mut rows = fold_rows(b);
+                weld_fold_edges(&mut rows, b);
+                rows
+            });
             for (k, (e, name, mat, mesh)) in parts.iter().enumerate() {
                 let Some(base) = standard.get(mat) else { continue };
                 let span = meshes.get(mesh).and_then(uv_world_scale).unwrap_or(Vec2::ONE);
                 let cells = span / span.max_element().max(1e-6) * s.cells;
                 let plain = s.is_plain(name);
+                let tint = if plain { Vec3::ZERO } else { s.glow_for(race) };
                 let handle = shared
-                    .entry((mat.id(), plain))
+                    .entry((mat.id(), plain, color_key(tint)))
                     .or_insert_with(|| {
                         let mut base = StandardMaterial { diffuse_transmission: s.transmission, reflectance: 0.25, ..base.clone() };
                         base.perceptual_roughness = base.perceptual_roughness.max(0.7);
@@ -383,7 +442,12 @@ pub(super) fn sails(
                             base.alpha_mode = AlphaMode::Opaque;
                             base.base_color = base.base_color.with_alpha(1.0);
                         }
-                        let u = SailGlowUniform { color: if plain { Vec4::ZERO } else { s.glow.extend(0.0) }, params: s.params, sun: Vec4::new(0.0, 0.0, 0.0, s.backlit) };
+                        let u = SailGlowUniform {
+                            color: tint.extend(0.0),
+                            params: s.params,
+                            sun: Vec4::new(0.0, 0.0, 0.0, s.backlit),
+                            energy: Vec4::new(s.line_width, s.crest, s.furl, if s.energy_on() { 1.0 } else { 0.0 }),
+                        };
                         sail_mats.add(SailMaterial { base, extension: SailGlow { u, frame: default(), state: STATE, info: INFO } })
                     })
                     .clone();
@@ -391,7 +455,7 @@ pub(super) fn sails(
                 if let Some(mut table) = buffers.get_mut(&INFO)
                     && let Some(r) = table.cast_slice_mut::<Vec4>()
                 {
-                    [r[2 * row], r[2 * row + 1]] = info(phase, b, cells);
+                    [r[2 * row], r[2 * row + 1]] = info(phase, b, cells, strength);
                 }
                 let mut sail = Sail { ship, wind: 0.0, clock: 0.0, row, furl, size: 0.0, pleats: 0.0, depth: 0.0 };
                 if let Some(b) = b {
@@ -406,9 +470,10 @@ pub(super) fn sails(
                 match (&cut, &rows) {
                     (Some((m, b)), Some(rows)) => {
                         let mut fine = m[k].clone();
-                        // shaded by the cut cloth's own facets at rest (the fold data keeps the way the cloth bellies); the bounds
-                        // hold the sail open, bellied and shut, so culling never cuts it off
-                        fine.compute_smooth_normals();
+                        // the welded normals, the back layer turned around. The fold rows keep the
+                        // belly direction, one way for both layers. The bounds hold the sail open, bellied and shut, so culling
+                        // never cuts it off
+                        shade_normals(&mut fine, &b.leader, b.parts[k].clone());
                         add_fold(&mut fine, &rows[b.parts[k].clone()]);
                         entity.try_insert((Mesh3d(meshes.add(fine)), fold_bounds(b, s), NoAutoAabb));
                     }
@@ -423,6 +488,21 @@ pub(super) fn sails(
                 }
                 entity.try_insert(sail);
             }
+        }
+    }
+}
+
+/// Shading normals of one cut part. Keep the welded normals `subdivide` stored (one value where adjacent retail triangles
+/// of a layer meet) and turn the back layer to face the other way: its vertices follow the layer that faces the way the sail
+/// bellies (`leader`), and the cloth is one-sided. Positions stay as they are. The fold rows are separate and still carry the
+/// belly direction, one way for both layers; `sail_fold.wesl`'s `tilted` then bends this shading normal for the billow and the
+/// pleats.
+fn shade_normals(mesh: &mut Mesh, leader: &[usize], part: std::ops::Range<usize>) {
+    let Some(VertexAttributeValues::Float32x3(nor)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL) else { return };
+    for (i, n) in nor.iter_mut().enumerate() {
+        let v = part.start + i;
+        if leader[v] != v {
+            *n = n.map(|c| -c);
         }
     }
 }
@@ -587,6 +667,11 @@ fn layer_groups(meshes: &[&Mesh]) -> Vec<Vec<usize>> {
 /// same place wound the other way (the cloth's other side, in the same mesh or another); a twin moves exactly as its leader on
 /// the side the sail bellies to does (`Billow::leader`), so the layers stay together however the cloth bellies and folds. A
 /// triangle with no twin gets a reversed copy, so the one-sided sail (`sail_sides.rs`) has no holes from behind.
+///
+/// Triangles that share an edge are cut to the same count, and the copies of that edge take one position, pin and facing, so
+/// the panels cannot part along a crease. A coarser neighbour would leave a T-junction, and a UV seam would give the two copies
+/// different pins, so the billow (`sail_fold.wesl`) would pull them apart. The outline and the hub stay. The shading normals
+/// stay welded across a layer; `shade_normals` turns the back layer around.
 fn subdivide(parts: &[&Mesh], fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Vec<Mesh>, Billow)> {
     let (mut pos, mut nor, mut uv, mut own): (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<Vec<[usize; 3]>>) = (vec![], vec![], vec![], vec![]);
     for m in parts {
@@ -682,16 +767,17 @@ fn subdivide(parts: &[&Mesh], fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Vec<M
         top[sail[i]] = top[sail[i]].max(p(i).y);
     }
     // each triangle's cut (rows of its patch) and its patch's first vertex
-    let cuts: Vec<usize> = tris
+    let mut cuts: Vec<usize> = tris
         .iter()
         .map(|&[a, b, c]| {
             let edge = p(a).distance(p(b)).max(p(b).distance(p(c))).max(p(c).distance(p(a)));
             ((edge / (size / 14.0)).ceil() as usize).clamp(1, 12)
         })
         .collect();
+    match_edge_cuts(&mut cuts, &tris, &pos);
     let firsts: Vec<usize> = cuts.iter().scan(0, |next, &n| Some(std::mem::replace(next, *next + (n + 1) * (n + 2) / 2))).collect();
     // row i from corner a toward b, column j toward c
-    let at = |first: usize, n: usize, i: usize, j: usize| first + i * (2 * n + 3 - i) / 2 + j;
+    let at = |first: usize, n: usize, i: usize, j: usize| patch_at(first, n, i, j);
     let (mut out_p, mut out_n, mut out_uv, mut pin, mut idx, mut out_top, mut out_sail) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
     // where each vertex's leader is, and where each part's vertices and indices start
     let (mut leader, mut starts): (Vec<usize>, Vec<(usize, usize)>) = (vec![], vec![]);
@@ -739,6 +825,14 @@ fn subdivide(parts: &[&Mesh], fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Vec<M
     for v in 0..out_p.len() {
         let l = leader[v];
         (out_n[v], pin[v], out_sail[v]) = (out_n[l], pin[l], out_sail[l]);
+    }
+    // one position and one fold along each shared edge, then the other layer sits on that
+    seal_shared_edges(&mut out_p, &mut out_n, &mut pin, &mut out_top, &leader, &tris, &pos, &lead, &firsts, &cuts);
+    for v in 0..out_p.len() {
+        let l = leader[v];
+        if l != v {
+            (out_p[v], out_n[v], pin[v], out_top[v]) = (out_p[l], out_n[l], pin[l], out_top[l]);
+        }
     }
     while starts.len() <= parts.len() {
         starts.push((out_p.len(), idx.len()));
@@ -797,6 +891,169 @@ fn subdivide(parts: &[&Mesh], fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Vec<M
     let cut = idx.as_chunks::<3>().0.iter().map(|t| t.map(|i| i as usize)).collect();
     let parts = starts.windows(2).map(|w| w[0].0..w[1].0).collect();
     Some((meshes, Billow { rest: out_p, normal: out_n, pin, top: out_top, size, fan: fans.unwrap_or_default(), pleats, depth, leader, tris: cut, parts }))
+}
+
+/// Index of row `i` (toward corner b), column `j` (toward corner c) in a patch of `n` rows that starts at `first`.
+fn patch_at(first: usize, n: usize, i: usize, j: usize) -> usize {
+    first + i * (2 * n + 3 - i) / 2 + j
+}
+
+/// The `n + 1` output vertices along one side of a patch, from corner `from` toward the next: 0 is a→b, 1 is b→c, 2 is a→c.
+fn edge_samples(first: usize, n: usize, side: usize) -> Vec<usize> {
+    match side {
+        0 => (0..=n).map(|i| patch_at(first, n, i, 0)).collect(),
+        1 => (0..=n).map(|k| patch_at(first, n, n - k, k)).collect(),
+        _ => (0..=n).map(|j| patch_at(first, n, 0, j)).collect(),
+    }
+}
+
+/// Raise every triangle's cut to the finest cut already meeting it across an edge, so a shared edge is divided the same way
+/// on both panels. Cuts only go up, and they stay within the clamp applied when they were chosen.
+fn match_edge_cuts(cuts: &mut [usize], tris: &[[usize; 3]], pos: &[[f32; 3]]) {
+    let edge = |t: &[usize; 3], e: usize| {
+        let (a, b) = (spot(pos[t[e]]), spot(pos[t[(e + 1) % 3]]));
+        if a <= b { (a, b) } else { (b, a) }
+    };
+    loop {
+        let mut need: std::collections::HashMap<([i64; 3], [i64; 3]), usize> = std::collections::HashMap::new();
+        for (t, tri) in tris.iter().enumerate() {
+            for e in 0..3 {
+                let n = need.entry(edge(tri, e)).or_insert(0);
+                *n = (*n).max(cuts[t]);
+            }
+        }
+        let mut changed = false;
+        for (t, tri) in tris.iter().enumerate() {
+            let m = (0..3).fold(cuts[t], |m, e| m.max(need[&edge(tri, e)]));
+            if m != cuts[t] {
+                cuts[t] = m;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// One value, at every output copy of a shared edge, for the position and for what the fold displaces it by (pin, facing, top).
+/// Leader triangles only; the caller lays the other layer onto those vertices. A class is every copy of one point, joined along
+/// the edge samples so a corner shared by several panels is one class too.
+fn seal_shared_edges(
+    out_p: &mut [Vec3],
+    out_n: &mut [Vec3],
+    pin: &mut [f32],
+    top: &mut [f32],
+    leader: &[usize],
+    tris: &[[usize; 3]],
+    pos: &[[f32; 3]],
+    lead: &[Option<(usize, [usize; 3])>],
+    firsts: &[usize],
+    cuts: &[usize],
+) {
+    let degenerate = |t: &[usize; 3]| {
+        let mut s = t.map(|i| spot(pos[i]));
+        s.sort();
+        s[0] == s[1] || s[1] == s[2]
+    };
+    let mut parent: Vec<usize> = (0..out_p.len()).collect();
+    let mut edges: std::collections::HashMap<([i64; 3], [i64; 3]), Vec<Vec<usize>>> = std::collections::HashMap::new();
+    for (t, tri) in tris.iter().enumerate() {
+        if lead[t].is_some() || degenerate(tri) {
+            continue;
+        }
+        let (first, n) = (firsts[t], cuts[t]);
+        for side in 0..3 {
+            let mut samples = edge_samples(first, n, side);
+            let (a, b) = (spot(out_p[samples[0]].to_array()), spot(out_p[samples[n]].to_array()));
+            if a > b {
+                samples.reverse();
+            }
+            let key = if a <= b { (a, b) } else { (b, a) };
+            edges.entry(key).or_default().push(samples);
+        }
+    }
+    for group in edges.values() {
+        if group.len() < 2 {
+            continue;
+        }
+        for other in &group[1..] {
+            debug_assert_eq!(other.len(), group[0].len(), "a shared edge was cut to two counts");
+            if other.len() != group[0].len() {
+                continue;
+            }
+            for (&a, &b) in group[0].iter().zip(other) {
+                join(&mut parent, a, b);
+            }
+        }
+    }
+    // copies of one point of one sail that no matched edge joins (a T-junction in the art) are one point too
+    let mut at: std::collections::HashMap<([i64; 3], u32), usize> = std::collections::HashMap::new();
+    for (v, &lead_of) in leader.iter().enumerate() {
+        if lead_of == v {
+            let first = *at.entry((spot(out_p[v].to_array()), top[v].to_bits())).or_insert(v);
+            join(&mut parent, v, first);
+        }
+    }
+    let mut classes: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    for (v, &lead_of) in leader.iter().enumerate() {
+        if lead_of != v {
+            continue;
+        }
+        let r = root(&mut parent, v);
+        classes.entry(r).or_default().push(v);
+    }
+    for mut class in classes.into_values() {
+        if class.len() < 2 {
+            continue;
+        }
+        class.sort();
+        let p0 = out_p[class[0]];
+        let n0 = out_n[class[0]];
+        let top0 = top[class[0]];
+        let same_pin = class.iter().all(|&v| pin[v].to_bits() == pin[class[0]].to_bits());
+        let pin0 = if same_pin { pin[class[0]] } else { class.iter().map(|&v| pin[v]).sum::<f32>() / class.len() as f32 };
+        let same_n = class.iter().all(|&v| out_n[v] == n0);
+        let normal = if same_n {
+            n0
+        } else {
+            let s = class.iter().map(|&v| out_n[v]).sum::<Vec3>().normalize_or_zero();
+            if s == Vec3::ZERO { n0 } else { s }
+        };
+        for &v in &class {
+            (out_p[v], out_n[v], pin[v], top[v]) = (p0, normal, pin0, top0);
+        }
+    }
+}
+
+/// The pin and span gradients (`fold` rows 1 and 2) at the copies of one point, averaged, so the billow's tilt agrees across
+/// the crease. Position rows are already one value (`seal_shared_edges`); a twin keeps its leader's gradient.
+fn weld_fold_edges(rows: &mut [[Vec4; FOLD_ROWS]], b: &Billow) {
+    let mut groups: std::collections::HashMap<[i64; 3], Vec<usize>> = std::collections::HashMap::new();
+    for (i, (&lead, rest)) in b.leader.iter().zip(&b.rest).enumerate() {
+        if lead == i {
+            groups.entry(spot(rest.to_array())).or_default().push(i);
+        }
+    }
+    for mut g in groups.into_values() {
+        if g.len() < 2 {
+            continue;
+        }
+        g.sort();
+        let n = g.len() as f32;
+        let g1 = g.iter().map(|&v| rows[v][1].truncate()).sum::<Vec3>() / n;
+        let g2 = g.iter().map(|&v| rows[v][2].truncate()).sum::<Vec3>() / n;
+        for &v in &g {
+            rows[v][1] = g1.extend(rows[v][1].w);
+            rows[v][2] = g2.extend(rows[v][2].w);
+        }
+    }
+    for (v, &l) in b.leader.iter().enumerate() {
+        if l != v {
+            rows[v][1] = Vec4::new(rows[l][1].x, rows[l][1].y, rows[l][1].z, rows[v][1].w);
+            rows[v][2] = Vec4::new(rows[l][2].x, rows[l][2].y, rows[l][2].z, rows[v][2].w);
+        }
+    }
 }
 
 /// The fan a sail makes: its pivot (where the ribs meet), plane and span.

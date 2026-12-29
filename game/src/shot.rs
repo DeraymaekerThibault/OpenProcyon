@@ -7,6 +7,9 @@ use bevy::prelude::*;
 pub struct Config {
     pub(crate) groups: Vec<Group>, // from the lobby; empty = derive from --ship/--allies/--enemies
     pub(crate) player: String,
+    /// `--ship` as given on the command line (a play-test): on a mission map it replaces the class of the human's own ship
+    /// (`campaign::human_ship`). Starting a battle from the menus or the lobby clears it, so normal play never sees it.
+    pub(crate) mission_ship: Option<String>,
     pub(crate) allies: Vec<String>,
     pub(crate) enemies: Vec<String>,
     pub(crate) map: Option<String>,
@@ -22,6 +25,8 @@ pub struct Config {
     /// Every `--shot-frame` entry, ascending.
     pub(crate) shot_frames: Vec<u32>,
     pub(crate) late_frame: u32,
+    /// `--try-weapon <gun>`: the test arena's battle fits that gun to the human's ship (`scenario::try_weapon`).
+    pub(crate) try_weapon: Option<String>,
 }
 
 /// `--shot-frame 100,200`: the frames to save, ascending. Nothing parsable (or no flag) means frame 500.

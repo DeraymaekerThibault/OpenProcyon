@@ -116,9 +116,42 @@ to the point ([skirmish-setup.md](skirmish-setup.md)). Not resolved: the choice 
   a ship; which slots are filled (the spread) is not resolved. Measured speed factors are relative to the uncrewed ship (c(1) = 1), whose saved factor
   is 1.125, so speed follows the saved factor itself (see "Saved crew factors" above).
   Computer skirmish ships ran in at 1.267 × Emergency, between this curve's Average (1.219) and Elite (1.296).
-  Remake: mission ships take the middle of their crew level's saved range / 1.125 for speed and rudder
-  (`boarding::Skill::handling`); computer skirmish ships use the measured 1.267.
+  Remake: placed computer ships take the middle of their crew level's saved range / 1.125 for speed and rudder
+  (`boarding::Skill::handling`); computer skirmish fleets carry their named crew (above), whose factors follow from their posts.
 - Spotting range. (Repair Rate: refit-resupply.md 3.4; rate of fire: gunnery.md#gunners.)
+
+## One crew and arms record (#939, read from the original)
+The original keeps one crew-and-arms record per ship (the named crew of each post, the gun of each weapon bank) and applies it through one
+routine at every launch, whatever it came from: the campaign roster, the lobby (a human's picks or the computer's fleet roll). A map's Setup
+Ship then adjusts it. A ship's gunners come from its own crew posts: an empty gunner slot is manned by the captain / first-mate stand-in,
+and a ship with an empty roster has gunnery 0 (full torpedo reload time, the widest spread). There is no roster-wide or per-mode fallback.
+Remake: `crew_arms::CrewArms` is the record; every ship carries one (`spawn_ship` gives an empty one) and `crew_arms::apply` turns a
+changed record into posts, handling, sight, boarding crews and guns. The sources: the campaign outfit for the human's ships
+(`crew_arms::campaign_records`, also rerun when the Crew & Arms screen or the command ship changes it), the lobby's crew and gun picks
+(`scenario::spawn`), and a Setup Ship's generic crew on a computer's placed ship that brings no named crew (`scenario::setup`). A
+computer's placed ship without a Setup Ship (and a computer's `OP Spawn Ship`) has the Average generic crew, as a mission ship without
+one does; this replaces the measured 1.267 run-in factor, which belonged to computer fleets carrying named crew (above), not to ships
+without any. PROVISIONAL: the captain before the first mate as a gunner's stand-in; a generic crew keeps its level's saved handling and
+sight (`boarding::Skill::handling`, `scan`) rather than the per-crewman values; a ship the human captures keeps its generic crew (the
+original gives it a fresh generic crew of unread level).
+
+## The campaign command ship's fixed captain and first mate (read from the original, unchecked against play, 2026-12)
+Nothing in the crew data marks Jim Hawkins or Mister Onyx as fixed: the rule lives in the in-battle Crew & Arms screen (the one a
+campaign mission opens with 'Open Crew and Arms Screens'; mission 3 is the first). Every time that screen opens, before it is shown:
+1. Each slot of every post of every own ship that holds one of the two is given the Navy default hand (rating 1 in every skill,
+   costing nothing), and the man goes back to the hiring pool. A ship they leave therefore has a rating-1 captain or first mate, not an
+   empty post.
+2. Jim is seated as captain and Onyx as first mate of the first ship of the screen's list, the command ship. This costs no points. The
+   man they replace goes back to the pool; his cost is not given back.
+3. Everyone seated on any ship is taken out of the pool, so neither of the two can be picked for another post or ship.
+Inside a battle the screen refuses, without any message, to dismiss Jim from a captain post or Onyx from a first-mate post, and to hire
+someone onto those posts while they hold them. Dismissing anyone else gives his cost back and puts a default hand in his slot.
+Every Navy hull has one captain slot and at most one first-mate slot, so "seated" means alone at the post.
+Remake (#986): `crew_arms::Outfit::pinned` (the screen and every own ship's record), the silent refusals in `crew_arms::screen`. A slot
+the two leave holds `Crew_Navy_ZeroValue` (`crew_arms::DEFAULT_CREWMAN`), which is never hired, offered or paid, and a hire onto its post
+takes its seat; the man Jim or Onyx replace leaves `hired` without a refund; the two are offered for no other post. PROVISIONAL: all
+of this is unchecked against play. Not built: a dismissal's refund and default hand (the remake's Reserve keeps the man hired, unpaid,
+and empties the slot).
 
 ## Engineers lower the critical-hit chance of their own ship (unchecked against play, 2026-11, not yet measured in play)
 For every section a hit reaches, including the neighbours that take the 0.4 spill, the chance of a critical on that section is
@@ -126,6 +159,7 @@ For every section a hit reaches, including the neighbours that take the 0.4 spil
 of the per-crewman skill factor (the factor in "Per crewman" above, 1.125 for an empty slot up to 1.5) minus 1.0. A default crew gives E
 of about 0.125 (chance x 0.875), a top engineer crew 0.5 (chance x 0.5). Criticals only feed a tally and crew speech (movement.md,
 "Critical hits"), so the effect is on speech frequency. The factor belongs to the struck ship's own engineers, for any attacker, and
-applies to scripted and nebula hits as well. Remake: criticals are not rolled (speech tags fire at section death, `crew.rs`), so there is
-nothing to scale. Build: small once a critical roll exists (`combat/shells.rs`, `combat/gunnery.rs` hit rules); not built before then.
-UNSURE: an engineer post with no slots (count 0) would give E = -1 (chance x 2, clamped); not read to the end.
+applies to scripted and nebula hits as well. Remake (#950): `combat::shells::crew_critical` reads E from the engineers' speed factor
+(`Ship::crew_speed` x 1.125 - 1) for every ship hit; speech tags still fire at section death (`crew.rs`).
+UNSURE: an engineer post with no slots (count 0) would give E = -1 (chance x 2, clamped); not read to the end. The remake takes the
+speed rule's captain stand-in there instead (PROVISIONAL).

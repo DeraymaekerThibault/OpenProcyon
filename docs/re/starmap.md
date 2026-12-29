@@ -12,6 +12,9 @@ The original's star map is its `MapBackdrop` overlay. Implemented in `game/src/s
   (0.1 s/frame), enemy/allied ship, whale, tender, base/town static. Each is drawn at its world position turned by its orientation.
 - Map text points (`MapText System`: Name, DisplayedText, Position, Visible) are exported as `map_text`; rules
   `Set Map Text Visibility` and `Set Current Objective Point Visible On Starmap` switch them (`Script::map_text`, `point_on_map`).
+- The objective system's start state (`Objective System`: `Current Objective Point`, an index into the points, -1 none; `Current Point
+  Visible On StarMap`) is set at load, before any rule runs: missions 2, 3, 5 (point 0) and 7 (point 1) start with one, so the arrow and
+  the map ring show from the start (static reading, #290). Exported as `objective_point` / `objective_on_map`.
 - Sounds: `HUD_Map_Open`, `HUD_Map_Close`, `HUD_Map_BackgroundLoop` (while open), `HUD_Map_MouseOver` (radar hover).
 - Opening also pauses the game when the world's "pause when starmap opens" setting is on (tutorial rule `Pause when starmap opens`, gate at
   ). Not modelled.

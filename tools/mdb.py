@@ -15,7 +15,7 @@ class Vertex:
     pos: tuple
     uv: tuple
     unk: tuple  # packed vertex normal (azimuth, elevation) radians, see normal()
-    color: int  # 0xFFFFFFFF in every file seen so far
+    color: int  # bytes R, G, B, A (the u32 is 0xAABBGGRR): the vertex's diffuse colour (baked shading in 729 of 1395 files)
 
 
 def normal(v):
@@ -40,6 +40,16 @@ class Mdb:
     models: list
     textures: list  # texture names exactly as stored (.tga)
     trailing: bytes = field(repr=False, default=b"")
+    # Per material (as `textures`): the texture addressing for U and V, 0 wrap, 1 mirror, 2 clamp. The material's four colours
+    # (diffuse, ambient, specular, emissive) are not kept: world meshes take their colours from the vertices.
+    address: list = field(default_factory=list)
+    # The mesh is translucent: drawn after the opaque world, blended, sorted farthest first (53 retail files).
+    translucent: bool = False
+
+
+def vertex_rgba(color):
+    """A vertex colour's (R, G, B, A) bytes."""
+    return tuple(color.to_bytes(4, "little"))
 
 
 class _R:
@@ -89,12 +99,27 @@ def parse(data):
             faces.append(f)
         frames = m.u32()
         models.append(Model(mid, verts, faces, frames))
-    textures = []
+    textures, address = [], []
     for _ in range(r.u32()):
         p = _sized(r, 76)
         n = struct.unpack_from("<I", p, 0)[0]
         textures.append(p[4 : 4 + n].split(b"\0")[0].decode("latin-1"))
-    return Mdb(header, models, textures, data[r.o :])
+        # The name, then four RGBA float colours (64 bytes), then the U and V addressing.
+        address.append(
+            struct.unpack_from("<2I", p, 4 + n + 64) if len(p) >= n + 76 else (0, 0)
+        )
+    trailing = data[r.o :]
+    return Mdb(header, models, textures, trailing, address, _translucent(trailing))
+
+
+def _translucent(trailing):
+    """The mesh record's last field, the byte just before the record stream's tag table: 1 for a translucent mesh."""
+    i = trailing.rfind(b"MeshData")
+    return (
+        i >= 9
+        and struct.unpack_from("<I", trailing, i - 4)[0] == 8
+        and trailing[i - 9] == 1
+    )
 
 
 # Tag names of the record stream. Each file ends with its own table (tag number = position in the list), and the numbers shift

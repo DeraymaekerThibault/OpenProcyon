@@ -57,10 +57,12 @@ def pack(assets):
                 "entity",
                 "scene",
                 "race",
+                "engine",
                 "lifeboats",
                 "is_lifeboat",
                 "response",
                 "sphere",
+                "render_radius",
             )
             if k in j
         }

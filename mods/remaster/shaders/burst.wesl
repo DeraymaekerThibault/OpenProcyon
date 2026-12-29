@@ -58,7 +58,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     } else if kind < 1.5 {
         // spark: a streak bright at its head, white-hot cooling to the spark's colour, then red
         let across = exp(-q.y * q.y * 5.0);
-        let along = pow(u, 1.6) * smoothstep(0.0, 0.15, 1.0 - u + 0.15);
+        let along = pow(max(u, 0.0), 1.6) * smoothstep(0.0, 0.15, 1.0 - u + 0.15);
         let hot = mix(vec3<f32>(1.2, 1.1, 0.9), colour, smoothstep(0.0, 0.5, age));
         let c = mix(hot, colour * vec3<f32>(1.0, 0.4, 0.15), smoothstep(0.5, 1.0, age));
         light = c * across * along * 2.5 * (1.0 - age * age);

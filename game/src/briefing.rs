@@ -1,11 +1,6 @@
 //! Mission one's in-engine opening; retail paths/voices and provisional camera interpolation. Its line is shown through
 //! `rules::MissionScreen` (the retail layout's `briefing` messages draw it).
-use crate::EngineOrder;
-use crate::{
-    Scenario,
-    campaign::{Mission, MissionShip},
-    game_to_bevy,
-};
+use crate::{Scenario, campaign::MissionShip, game_to_bevy, rules::BattleScript};
 use bevy::prelude::*;
 use serde_json::Value;
 
@@ -21,7 +16,7 @@ pub struct Voice;
 
 /// What the scripted opening (mission 1's NIS) reads from the mission data: four speech cues with a name, text and duration, the
 /// camera paths and landmark it flies, and the ships it frames. `None` when all are there; else what is missing. A mod that replaces
-/// `mission01` without them starts without the opening (`campaign::load_id` logs why) instead of panicking in `update`.
+/// `mission01` without them starts without the opening (`rules::BattleScript::load` logs why) instead of panicking in `update`.
 pub fn opening_problem(data: &Value) -> Option<String> {
     let cues = data["opening_speech"].as_array().filter(|c| c.len() == 4).ok_or("`opening_speech` must list 4 speech cues");
     let cues = match cues {
@@ -48,7 +43,7 @@ pub fn opening_problem(data: &Value) -> Option<String> {
     None
 }
 
-pub fn active(mission: Option<&Mission>) -> bool {
+pub fn active(mission: Option<&BattleScript>) -> bool {
     mission.is_some_and(|m| m.opening.is_some())
 }
 
@@ -91,11 +86,11 @@ fn path_position(points: &[Value], mut distance: f32) -> Vec3 {
     game_to_bevy(points.last().unwrap())
 }
 
-pub(crate) fn halt_arrival(mission: Option<Res<Mission>>, mut ships: Query<&mut crate::Ship, With<crate::PlayerShip>>) {
+pub(crate) fn halt_arrival(mission: Option<Res<BattleScript>>, mut ships: Query<&mut crate::Ship, With<crate::PlayerShip>>) {
     if active(mission.as_deref()) {
         for mut sh in &mut ships {
             if sh.waypoints.is_empty() {
-                sh.order = EngineOrder::Stop;
+                crate::helm::stop(&mut sh);
             }
         }
     }
@@ -116,7 +111,7 @@ const AUTOPLAY_SKIP_AT: f32 = 11.0;
 /// frame times, which made two runs of one mission diverge from the first rule on.
 pub fn autoplay_skip(
     mut commands: Commands,
-    mut mission: Option<ResMut<Mission>>,
+    mut mission: Option<ResMut<BattleScript>>,
     time: Res<Time>,
     cfg: Res<crate::Config>,
     mut elapsed: Local<f32>,
@@ -140,7 +135,7 @@ pub fn autoplay_skip(
 
 fn finish(
     commands: &mut Commands,
-    mission: &mut Mission,
+    mission: &mut BattleScript,
     skip: bool,
     voices: &Query<Entity, With<Voice>>,
     ships: &mut Query<(&mut Transform, &MissionShip, &mut crate::Ship, Has<crate::PlayerShip>), Without<Camera3d>>,
@@ -152,9 +147,9 @@ fn finish(
     for (mut tf, _, mut sh, primary) in ships {
         if let (true, Some(&end)) = (primary, sh.waypoints.last()) {
             tf.translation = end;
-            sh.waypoints.clear();
+            crate::helm::drop_course(&mut sh);
             sh.speed = 0.0;
-            sh.order = EngineOrder::Stop;
+            crate::helm::stop(&mut sh);
         }
     }
     // Rules 'END Opening NIS' (music, command-ship focus at 60 / 10 degrees, throttle) run in rules.rs once these are marked played.
@@ -165,7 +160,7 @@ fn finish(
 
 pub fn update(
     mut commands: Commands,
-    mut mission: Option<ResMut<Mission>>,
+    mut mission: Option<ResMut<BattleScript>>,
     (time, loading): (Res<Time<Real>>, Option<Res<crate::loading::Loading>>),
     keys: Res<ButtonInput<KeyCode>>,
     assets: Res<AssetServer>,
@@ -283,7 +278,7 @@ mod tests {
         assert_eq!(path_position(&path, 0.0), Vec3::ZERO);
         assert_eq!(path_position(&path, 5.0), Vec3::new(5.0, 0.0, 0.0));
         assert_eq!(path_position(&path, 100.0), Vec3::new(10.0, 0.0, 0.0));
-        let m = crate::campaign::load();
+        let m = crate::rules::BattleScript::load_id("mission01");
         for name in ["Opening NIS", "Opneing NIS 2c", "Opening NIS 2d"] {
             assert!(path_position(m.data["paths"][name].as_array().unwrap(), 0.0).is_finite());
         }
