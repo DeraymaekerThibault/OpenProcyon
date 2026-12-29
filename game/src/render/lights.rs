@@ -125,10 +125,10 @@ fn effect_lights(
         // short effects can be gone by the time commands apply
         commands.entity(e).queue_silenced(move |mut fx: EntityWorldMut| match spot {
             Some(spot) => {
-                fx.with_child((spot, glow, at));
+                fx.with_child((spot, glow, at, Visibility::Inherited));
             }
             None => {
-                fx.with_child((point, glow, at));
+                fx.with_child((point, glow, at, Visibility::Inherited));
             }
         });
     }

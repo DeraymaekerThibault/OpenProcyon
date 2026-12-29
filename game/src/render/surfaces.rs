@@ -145,7 +145,7 @@ pub fn plugin(app: &mut App, look: &Look) {
 
 /// A mesh the profile gave a material of its own: its retail material and its own, and the ship it belongs to.
 #[derive(Component)]
-pub(super) struct Restyled<M: Material> {
+pub(crate) struct Restyled<M: Material> {
     pub original: Handle<StandardMaterial>,
     pub styled: Handle<M>,
     pub ship: Option<Entity>,

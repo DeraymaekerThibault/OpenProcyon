@@ -361,7 +361,14 @@ fn spawn_discs(
             let flat = Transform::from_xyz(0.0, -b.drop * pull.radius, 0.0).with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
             (Circle::new(pull.radius).mesh().resolution(64).build(), flat)
         };
-        commands.entity(e).insert(HoleLook).with_child((HoleDisc { flash: 0.0, shown: 0.0 }, Mesh3d(meshes.add(mesh)), MeshMaterial3d(material), tf, bevy::light::NotShadowCaster));
+        commands.entity(e).insert(HoleLook).with_child((
+            HoleDisc { flash: 0.0, shown: 0.0 },
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(material),
+            tf,
+            Visibility::Inherited,
+            bevy::light::NotShadowCaster,
+        ));
     }
 }
 
