@@ -297,8 +297,9 @@ pub fn asteroid_demo(
     mut commands: Commands,
     mut orbit: ResMut<crate::Orbit>,
     player: Single<Entity, With<crate::PlayerShip>>,
-    mut rocks: Query<(Entity, &mut Asteroid, &Transform)>,
+    mut rocks: Query<(Entity, &mut Asteroid, &Transform, Option<&BreakShard>)>,
     mut selected: Local<Option<Entity>>,
+    mut child: Local<Option<Entity>>,
     mut killed: MessageWriter<Destroyed>,
 ) {
     let damage_only = cfg.script == Some(crate::smoke::Script::AsteroidDamage);
@@ -306,17 +307,34 @@ pub fn asteroid_demo(
         return;
     }
     if cfg.frame == 90
-        && let Some((e, _, tf)) = rocks.iter().find(|(_, a, _)| a.group == "Asteroid Belt" && a.kind == "Asteroid_Large")
+        && let Some((e, _, tf, _)) = rocks.iter().find(|(_, a, _, _)| a.group == "Asteroid Belt" && a.kind == "Asteroid_Large")
     {
         *selected = Some(e);
         orbit.focus = Some(commands.spawn((crate::Scenario, *tf)).id());
         orbit.dist = 95.0;
         orbit.pitch = 0.35;
     }
+    // After the break, frame one child rock so a later shot can show cracks on the split-off piece.
+    if !damage_only
+        && cfg.frame == 210
+        && let Some((e, _, tf, _)) = rocks.iter().find(|(_, a, _, shard)| shard.is_some() && a.hp > 0.0)
+    {
+        *child = Some(e);
+        orbit.focus = Some(commands.spawn((crate::Scenario, *tf)).id());
+        orbit.dist = 55.0;
+    }
+    if !damage_only
+        && cfg.frame == 230
+        && let Some(e) = *child
+        && let Ok((_, mut rock, _, _)) = rocks.get_mut(e)
+    {
+        let half = (rock.hp * 0.5).max(0.0);
+        let _ = rock.strike(half, *player, Some(Side::Player), e);
+    }
     if damage_only
         && cfg.frame == 120
         && let Some(e) = *selected
-        && let Ok((_, mut rock, _)) = rocks.get_mut(e)
+        && let Ok((_, mut rock, _, _)) = rocks.get_mut(e)
     {
         let half = (rock.hp * 0.5).max(0.0);
         let _ = rock.strike(half, *player, Some(Side::Player), e);
@@ -324,7 +342,7 @@ pub fn asteroid_demo(
     if !damage_only
         && cfg.frame == 180
         && let Some(e) = *selected
-        && let Ok((_, mut rock, _)) = rocks.get_mut(e)
+        && let Ok((_, mut rock, _, _)) = rocks.get_mut(e)
         && let Some(d) = rock.strike(f32::MAX, *player, Some(Side::Player), e)
     {
         killed.write(d);

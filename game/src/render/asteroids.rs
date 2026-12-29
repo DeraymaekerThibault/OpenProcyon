@@ -1006,7 +1006,8 @@ fn damage_cracks(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut started: MessageReader<crate::fx::EffectStarted>,
-    mut rocks: Query<(Entity, &crate::combat::Asteroid, Option<&mut CrackMem>), Without<crate::combat::BreakShard>>,
+    // Child rocks spawned when a parent breaks carry `BreakShard` and still take weapon hits, so they crack like any other rock.
+    mut rocks: Query<(Entity, &crate::combat::Asteroid, Option<&mut CrackMem>)>,
     children: Query<&Children>,
     mesh_ids: Query<&Mesh3d>,
     styled: Query<(), With<RockLook>>,
@@ -2583,6 +2584,82 @@ mod tests {
         app.world_mut().get_mut::<crate::combat::Asteroid>(root).unwrap().hp = 44.0;
         app.update();
         assert_eq!(app.world().get::<CrackMem>(root).unwrap().impacts.len(), 2);
+    }
+
+    #[test]
+    fn a_split_off_child_rock_cracks_when_it_is_hit() {
+        let carve = super::super::asteroid_mesh::RockCarve {
+            seed: 11,
+            lumpiness: 0.2,
+            craters: 1,
+            crater_depth: 0.1,
+            subdiv: 2,
+            crease: 55.0,
+            fracture_roughness: 0.0,
+            fracture_scale: 1.0,
+            fracture_tint: 0.0,
+        };
+        let mut app = app(serde_json::json!({
+            "surfaces": {"default": {"roughness": 0.8}},
+            "asteroids": {
+                "crack_glow": 0.7, "crack_onset": 0.05, "fracture_glow": 1.4,
+                "mesh": {"enable": true, "variants": 1, "seed": 11, "subdiv": 2, "shards": true}
+            }
+        }));
+        app.add_plugins(bevy::transform::TransformPlugin);
+        app.add_systems(Update, damage_cracks.after(style_classic));
+        let (rock, shard, glow) = {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            let rock = meshes.add(super::super::asteroid_mesh::build_rock(carve, 0));
+            let (piece, caps, glow_mesh) = super::super::asteroid_mesh::build_shard(carve, 0, 0);
+            assert!(caps > 0);
+            (rock, meshes.add(piece), meshes.add(glow_mesh))
+        };
+        let mat_handle = {
+            let image = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+            app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { base_color_texture: Some(image), unlit: true, ..default() })
+        };
+        let chunk = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
+        app.insert_resource(RockLibrary { handles: vec![rock], shards: vec![vec![shard]], glows: vec![vec![glow]], chunk: chunk.clone(), puff: chunk, puff_mat: mat_handle });
+        // The child exists before its scene mesh, the same order as a breakup spawn.
+        let child = app
+            .world_mut()
+            .spawn((
+                crate::combat::Asteroid::new_for_test(),
+                crate::combat::BreakShard { slot: 0, at: Vec3::ZERO, extent: 8.0, parent: Entity::PLACEHOLDER },
+                Transform::from_xyz(3.0, 0.0, 0.0),
+                GlobalTransform::from_xyz(3.0, 0.0, 0.0),
+            ))
+            .id();
+        app.world_mut().get_mut::<crate::combat::Asteroid>(child).unwrap().hp = 30.0;
+        app.world_mut().get_mut::<crate::combat::Asteroid>(child).unwrap().radius = 4.0;
+        app.update();
+        assert!(app.world().get::<CrackMem>(child).is_some(), "a late child rock gets crack state");
+        // A hit can arrive before the drawn mesh. It must be kept and applied once the host exists.
+        app.world_mut().get_mut::<crate::combat::Asteroid>(child).unwrap().hp = 27.0;
+        hit_rock(&mut app, child, Vec3::new(7.0, 0.0, 0.0));
+        app.update();
+        let mat = textured(app.world_mut(), false, AlphaMode::Opaque);
+        let host = {
+            let w = app.world_mut();
+            let mesh = w.resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::from_size(Vec3::splat(8.0))));
+            let host = w.spawn((Mesh3d(mesh), MeshMaterial3d(mat), GltfMaterialName("rock.tga".into()), Transform::default())).id();
+            w.entity_mut(child).add_child(host);
+            host
+        };
+        app.update();
+        app.update();
+        let w = app.world();
+        let mem = w.get::<CrackMem>(child).expect("child crack state");
+        assert_eq!(mem.host, Some(host), "cracks parent to the child's drawn mesh");
+        assert_eq!(mem.impacts.len(), 1, "the hit that named the child becomes a site");
+        assert!(mem.impacts[0].dir.dot(Vec3::X) > 0.7, "the site sits on the struck side, got {:?}", mem.impacts[0].dir);
+        assert_ne!(mem.mesh, Handle::<Mesh>::default(), "the child draws a crack mesh");
+        let crack = mem.crack.expect("crack entity");
+        assert_eq!(w.get::<ChildOf>(crack).map(|c| c.parent()), Some(host));
+        let glow_ent = w.get::<Children>(host).into_iter().flatten().copied().find(|&e| w.get::<FractureHot>(e).is_some());
+        assert!(glow_ent.is_some(), "the split face still gets its fracture glow");
+        assert_ne!(glow_ent.and_then(|e| w.get::<Visibility>(e).copied()), Some(Visibility::Hidden));
     }
 
     #[test]
