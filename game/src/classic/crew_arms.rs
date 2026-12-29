@@ -311,7 +311,7 @@ fn arms(ctx: &Ctx, c: &mut ChildSpawnerCommands, fit: &FitView, lib: &Library, s
         let mut b = c.spawn((Interaction::None, Action::SelectPost(i), ctx.node(at.x, at.y, 31.0, 31.0)));
         b.with_children(|c| {
             piece(ctx, c, "WeaponBar_GunBankCanHitTarget", [0.0, 0.0, 31.0, 31.0]);
-            piece(ctx, c, &crate::combat::gun_icon(gun), [0.0, 0.0, 31.0, 31.0]);
+            piece(ctx, c, &crate::combat::gun_icon(lib, gun), [0.0, 0.0, 31.0, 31.0]);
             if i == fit.post {
                 let mut ring = ctx.node(-2.0, -2.0, 35.0, 35.0);
                 ring.border = UiRect::all(Val::Px(2.0 * ctx.scale));

@@ -1137,6 +1137,85 @@ fn fleet_orders_as_commands_do_what_the_buttons_did() {
     assert!(sent.get::<PlayerShip>(ids[2]).is_some() && sent.get::<PlayerShip>(ids[0]).is_none());
 }
 
+/// Fleet attack does the same on every machine of a match, whichever fleet is the local player's: a human's command ship passes on an
+/// ordered target, never one its captain picked.
+#[test]
+fn fleet_attack_does_not_depend_on_the_local_player() {
+    let slots = |local: Side, can_override: bool| {
+        let mut w = World::new();
+        let class = crate::fixed_tests::synthetic_class();
+        let ids: [Entity; 6] = std::array::from_fn(|i| {
+            w.spawn((Ship { heading: 0.0, ..Ship::new(0, fleet_side(i)) }, Health::new(&class), Transform::from_xyz(i as f32 * 50.0, 0.0, 0.0), FleetMember(i))).id()
+        });
+        w.entity_mut(ids[0]).insert(PlayerShip);
+        w.insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() });
+        w.insert_resource(Orbit { yaw: 0.0, pitch: 0.0, dist: 60.0, focus: None });
+        w.insert_resource(Fleets { local: Side::Player, ..default() });
+        w.insert_resource(fleet_table());
+        reconcile_fleets(&mut w);
+        assert!(w.get::<crate::commands::Commander>(ids[0]).is_some());
+        w.resource_mut::<Fleets>().local = local;
+        w.entity_mut(ids[0]).insert(TargetSlot(Some(Held { target: ids[5], age: 1.0, aim: None, can_override })));
+        fleet_help(&mut w, Side::Player, true);
+        ids[1..4].iter().map(|e| ordered(&w, *e)).collect::<Vec<_>>()
+    };
+    for can_override in [true, false] {
+        let own = slots(Side::Player, can_override);
+        assert_eq!(own, slots(Side::Enemy, can_override), "picked by the captain: {can_override}");
+        assert!(own.iter().all(|t| t.is_some() != can_override), "picked by the captain: {can_override}: {own:?}");
+    }
+}
+
+/// A fleet's leader carries `Commander` on every machine of a match alike (what `fleet_help` asks), after a promotion, a lost command
+/// ship and a player leaving. A leaver's fleet has none anywhere: its leader is a captain, whose own pick counts.
+#[test]
+fn the_leaders_command_mark_does_not_depend_on_the_local_player() {
+    use crate::commands::{Player, Players};
+    let machine = |local: u8| {
+        let mut w = World::new();
+        let class = crate::fixed_tests::synthetic_class();
+        // Three humans with two ships each, and a target of nobody's fleet.
+        let sides = [Side::Player, Side::Enemy, Side(2)];
+        let ids: [Entity; 7] = std::array::from_fn(|i| {
+            let side = sides.get(i / 2).copied().unwrap_or(Side(9));
+            w.spawn((
+                Ship { heading: 0.0, ..Ship::new(0, side) },
+                Health::new(&class),
+                Transform::from_xyz(i as f32 * 50.0, 0.0, 0.0),
+                crate::scenario::SpawnIndex(i as u32),
+                FleetMember(i),
+            ))
+            .id()
+        });
+        w.insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() });
+        w.insert_resource(Orbit { yaw: 0.0, pitch: 0.0, dist: 60.0, focus: None });
+        let list = sides.iter().enumerate().map(|(i, side)| (PlayerId(i as u8), Player { side: *side, human: true })).collect();
+        w.insert_resource(Players { list, local: PlayerId(local), ..default() });
+        w.insert_resource(Fleets { local: sides[local as usize], ..default() });
+        w.init_resource::<Time>();
+        reconcile_fleets(&mut w);
+        let mut seen = vec![];
+        let mut look = |w: &World| seen.push(sides.map(|s| w.resource::<Fleets>().groups[&s].members.first().and_then(|e| w.get::<Commander>(*e)).map(|c| c.0)));
+        look(&w);
+        assert!(promote(&mut w, PlayerId(0), ids[1], false));
+        look(&w);
+        w.get_mut::<Health>(ids[4]).unwrap().destroyed = true;
+        reconcile_fleets(&mut w);
+        look(&w);
+        crate::commands::lockstep::hand_to_computer(&mut w, 0, PlayerId(1), "Bob");
+        reconcile_fleets(&mut w);
+        look(&w);
+        w.entity_mut(ids[2]).insert(TargetSlot(Some(Held { target: ids[6], age: 1.0, aim: None, can_override: true })));
+        fleet_help(&mut w, Side::Enemy, true);
+        assert_eq!(ordered(&w, ids[3]), Some(ids[6]), "machine {local}: the leaver's leader is a captain");
+        seen
+    };
+    let (here, there) = (machine(0), machine(2));
+    assert_eq!(here, there);
+    let all = [0, 1, 2].map(|p| Some(PlayerId(p)));
+    assert_eq!(here, [all, all, all, [all[0], None, all[2]]]);
+}
+
 /// Each stance's own pick (PROVISIONAL): Aggressive the nearest ship or dragon in scan range, else a base (any range in a skirmish,
 /// scan range in a campaign); Persistent, Defensive and Neutral only a hostile in scan range whose target is this ship; Dummy nothing.
 #[test]

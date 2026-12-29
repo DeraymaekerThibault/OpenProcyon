@@ -265,7 +265,7 @@ fn scripted(s: &mut HelmedItem, lib: &Library, tows: &[(Entity, Entity)], kin: &
         return; // Movement/turning come from the shared tow constraint, not a rigid teleport.
     }
     if helmsman.towed_course.is_some() && !h.destroyed {
-        // The course it was given before the tow (clamped then) is taken up again as it was.
+        // The course it was given before the tow is taken up again as it was.
         ship.waypoints = helmsman.towed_course.take().unwrap_or_default();
         ship.order = EngineOrder::Full;
     }
@@ -282,7 +282,7 @@ fn scripted(s: &mut HelmedItem, lib: &Library, tows: &[(Entity, Entity)], kin: &
     if !in_formation && (target.is_none() || path) && ship.throttle != ms.throttle {
         ship.throttle = ms.throttle;
     }
-    // loops: restart an exhausted path (its points were clamped when the path was given)
+    // loops: restart an exhausted path (its whole path again)
     if !in_formation
         && ship.waypoints.is_empty()
         && let Some(p) = order.looping().cloned()

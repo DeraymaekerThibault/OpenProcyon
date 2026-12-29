@@ -271,6 +271,16 @@ pub struct Skirmish {
     pub seat: Option<usize>,
 }
 
+/// See [`Skirmish::place`].
+pub(super) struct Place {
+    /// `ship_pick`, `fleet_pick`, `scroll`, `slot_scroll`.
+    picks: (usize, usize, usize, usize),
+    /// `ship_chosen`, `view_slot`, `arms_open`.
+    shown: (bool, bool, bool),
+    seat_names: Vec<String>,
+    seat: Option<usize>,
+}
+
 /// Victory points a fleet costs: its hulls, the weapon swaps per hull and the named crew (what the lobby shows as spent).
 pub fn fleet_points(lib: &Library, fleet: &[String], weapons: &[std::collections::BTreeMap<usize, String>], crew: &[[Vec<String>; 8]]) -> i64 {
     fleet
@@ -702,6 +712,15 @@ pub(super) fn new_slots(map: &MapDoc) -> Vec<Slot> {
     if let Some(h) = slots.first_mut() {
         h.kind = Kind::Human;
     }
+    if !open {
+        // Historical rows open on the flag with the row's own number among its type's ten, the same index `choose` gives a
+        // computer. On Ambush the pirate fleets each fly a flag different from the pirates' base flag (observed in the
+        // original); the exact number per row is inferred from that computer-row rule and not yet checked on the original.
+        // A player who takes a row keeps that flag until picking another. Open maps still open every row on flag 0.
+        for (row, s) in slots.iter_mut().enumerate() {
+            s.flag = (row % 10) as u8;
+        }
+    }
     if open {
         // Retail: you alone, every other slot Open until a pull-down turns it into a Computer. Free-for-all maps start you as Navy, Team 1.
         for s in slots.iter_mut().skip(1) {
@@ -742,6 +761,20 @@ impl Skirmish {
         self.arms_open = false;
         self.seat_names.clear();
         self.seat = None;
+    }
+    /// Where this machine's player is in the lobby and fleet screens: what `opening_rows` resets and a lobby update must not.
+    pub(super) fn place(&self) -> Place {
+        Place {
+            picks: (self.ship_pick, self.fleet_pick, self.scroll, self.slot_scroll),
+            shown: (self.ship_chosen, self.view_slot, self.arms_open),
+            seat_names: self.seat_names.clone(),
+            seat: self.seat,
+        }
+    }
+    pub(super) fn put_place(&mut self, place: Place) {
+        (self.ship_pick, self.fleet_pick, self.scroll, self.slot_scroll) = place.picks;
+        (self.ship_chosen, self.view_slot, self.arms_open) = place.shown;
+        (self.seat_names, self.seat) = (place.seat_names, place.seat);
     }
     /// The hull the Ship Information panel and the preview show: the picked fleet slot after clicking it (or adding a ship), else the
     /// clicked type, else nothing. Retail: the fleet screen opens blank.
@@ -1005,14 +1038,15 @@ impl Skirmish {
                     None if open => (s.weapons.clone(), s.crew.clone()),
                     None => (vec![], vec![]),
                 };
+                let race = if s.race == Race::Unchosen { crate::scenario::faction(&s.name).unwrap_or(Race::Unchosen) } else { s.race };
                 crate::Group {
                     player: s.player,
                     slot: u8::try_from(slot).ok(),
                     side,
                     human: s.kind == Kind::Human,
-                    race: if s.race == Race::Unchosen { crate::scenario::faction(&s.name).unwrap_or(Race::Unchosen) } else { s.race },
+                    race,
                     team: s.team,
-                    row: Some((matches!(s.kind, Kind::Human).then(|| s.name.clone()), flag_icon(s.race, s.flag))),
+                    row: Some((matches!(s.kind, Kind::Human).then(|| s.name.clone()), flag_icon(race, s.flag))),
                     ids,
                     ships,
                     weapons,
@@ -1050,11 +1084,14 @@ fn rivals(a: &Slot, b: &Slot) -> bool {
     !(a.team >= 0 && a.team == b.team) && a.player != b.player
 }
 
-/// What the skirmish lobby makes of a map (`map.json` of a folder without a `mission.json`; a mission is never listed), read with
-/// the lobby's own rules (`skirmish_entry`, `new_slots`, `launch_error`): whether it lists, its rows, and why a listed map cannot start.
+/// What the skirmish lobby makes of a map (`map.json`, and whether its folder has a `mission.json`: a mission is never listed), read
+/// with the lobby's own rules (`skirmish_entry`, `new_slots`, `launch_error`): whether it lists, its rows, and why a listed map cannot start.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LobbyCheck {
-    /// The map is no campaign map (`campaign` not `true`): the lobby lists it.
+    /// The map is a campaign map (`MapDoc::is_campaign`): its `campaign`, else whether the folder has a `mission.json`.
+    pub campaign: bool,
+    /// The lobby lists the map: it is no campaign map and its folder has no `mission.json` (a mission is played from the Custom
+    /// Missions list).
     pub listed: bool,
     /// The lobby's rows: the indices into `players` of the playable players, in order; the first is the human's.
     pub rows: Vec<usize>,
@@ -1070,15 +1107,22 @@ pub struct LobbyCheck {
     pub problems: Vec<(crate::rules::check::JsonPath, String)>,
 }
 
-/// The [`LobbyCheck`] of a map's `map.json` value. Needs no assets.
+/// The [`LobbyCheck`] of a map's `map.json` value in a folder without a `mission.json` ([`lobby_check_folder`] with `false`).
+/// Needs no assets.
 pub fn lobby_check(map: &Value) -> LobbyCheck {
+    lobby_check_folder(map, false)
+}
+
+/// The [`LobbyCheck`] of a map's `map.json` value whose folder has a `mission.json` when `mission`. Needs no assets.
+pub fn lobby_check_folder(map: &Value, mission: bool) -> LobbyCheck {
     use crate::rules::check::JsonPath;
     let doc = MapDoc::from_value(map);
     let slots = new_slots(&doc);
     let rows: Vec<usize> = slots.iter().map(|s| s.player).collect();
     let opponent = slots.first().is_some_and(|h| slots.iter().skip(1).any(|s| rivals(h, s)));
     let without_ships: Vec<usize> = if doc.assemble.unwrap_or(false) { vec![] } else { rows.iter().copied().filter(|&i| ships_of(&doc, i).is_empty()).collect() };
-    let listed = !doc.is_campaign(false);
+    let campaign = doc.is_campaign(mission);
+    let listed = !mission && !campaign;
     let mut problems = vec![];
     if listed {
         let players = JsonPath::default().key("players");
@@ -1109,7 +1153,7 @@ pub fn lobby_check(map: &Value) -> LobbyCheck {
             }
         }
     }
-    LobbyCheck { listed, rows, opponent, without_ships, problems }
+    LobbyCheck { campaign, listed, rows, opponent, without_ships, problems }
 }
 
 /// The skirmish list: every map that is not a campaign map (the original filters its map lists by the map's campaign flag, #939),

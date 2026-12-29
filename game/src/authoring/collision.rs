@@ -18,9 +18,13 @@ use serde_json::{Value, json};
 use crate::data::derive::{self, is_damage_layer};
 
 /// The `data/collision.json` entry for a scenery model (the bytes of its `.glb`), to store under the scenery `type`:
-/// `{"min", "max", "vertices", "indices"}` in Bevy axes, four decimals, shared corners written once. An `Err` says why there is none:
-/// not a binary glTF, or no triangles in the meshes it would use.
-pub fn scenery_collision(glb: &[u8]) -> Result<Value, String> {
+/// `{"min", "max", "vertices", "indices"}` in Bevy axes, four decimals, shared corners written once. An `Err` (a [`super::Finding`]
+/// about no file: it has only the bytes) says why there is none: not a binary glTF, or no triangles in the meshes it would use.
+pub fn scenery_collision(glb: &[u8]) -> Result<Value, super::Finding> {
+    entry(glb).map_err(|e| super::failure("", e))
+}
+
+fn entry(glb: &[u8]) -> Result<Value, String> {
     let facts = derive::read(glb).ok_or("not a binary glTF (.glb) model with a scene")?;
     let own = |name: &str| name.to_ascii_lowercase().starts_with("collision");
     let chosen: Vec<&derive::Layer> = if facts.layers.iter().any(|l| own(&l.name)) {
@@ -121,6 +125,6 @@ mod tests {
     fn a_file_that_is_no_model_or_has_no_triangles_is_an_error() {
         assert!(scenery_collision(b"not a model").is_err());
         let empty = glb(json!({"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"name": "Empty"}]}), &[]);
-        assert!(scenery_collision(&empty).unwrap_err().contains("no triangles"));
+        assert!(scenery_collision(&empty).unwrap_err().message.contains("no triangles"));
     }
 }

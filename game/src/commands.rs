@@ -21,7 +21,7 @@
 //!
 //! Routed so far: engine orders, target picks, move, course and cancel orders, the right-click menu's Stop, Hold, Cloak, Dock,
 //! Tow, Board and Grapple, Backspace's dock and grapple cancels, the Fleet Commands (formations, attack, cease fire), P,
-//! panic fire, indirect (lob) shots, a gun-bank click's single volley and auto fire. The other orders still change the battle directly and are not in a recording yet
+//! panic fire, indirect (lob) shots, a gun-bank click's single volley, auto fire and a click that sets shells off (`Detonate`). The other orders still change the battle directly and are not in a recording yet
 //! (later PRs, one group each). PROVISIONAL: the file format (version 2; version 1, without the skirmish setup, still reads).
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -221,6 +221,9 @@ pub enum Kind {
     FireBank { ship: Entity, bank: usize },
     /// Not retail: the command ship's auto fire on or off (`combat::ManualFire::auto`; off by default).
     AutoFire { ship: Entity, on: bool },
+    /// Not retail: a click on the icon of a bank with a shell in flight the player may set off: those shells of the command
+    /// ship's bank go off in their next step (`combat::fuse`, #257).
+    Detonate { ship: Entity, bank: usize },
     /// A press on player `with`'s alliance icon in the player list (`alliance::apply_alliance`): offer, withdraw, accept or break.
     Alliance { with: PlayerId },
 }
@@ -247,7 +250,8 @@ impl Kind {
             | Kind::PanicFire { ship }
             | Kind::Lob { ship, .. }
             | Kind::FireBank { ship, .. }
-            | Kind::AutoFire { ship, .. } => Some(ship),
+            | Kind::AutoFire { ship, .. }
+            | Kind::Detonate { ship, .. } => Some(ship),
             Kind::Formation { .. } | Kind::FleetAttack | Kind::CeaseFire | Kind::Alliance { .. } => None,
         }
     }
@@ -262,7 +266,7 @@ pub struct PlayerCommand {
 
 /// Commands sent this frame and not applied yet.
 #[derive(Resource, Default)]
-pub struct Outbox(Vec<PlayerCommand>);
+pub struct Outbox(pub(crate) Vec<PlayerCommand>);
 
 /// What input systems take to give orders.
 #[derive(bevy::ecs::system::SystemParam)]
@@ -410,6 +414,11 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
                 && let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship)
             {
                 f.auto = on;
+            }
+        }
+        Kind::Detonate { ship, bank } => {
+            if direct(world, ship, player) {
+                crate::combat::fuse::light(world, ship, bank);
             }
         }
         Kind::Engine { ship, engine } => {
@@ -894,6 +903,10 @@ pub enum Saved {
         ship: NetId,
         on: bool,
     },
+    Detonate {
+        ship: NetId,
+        bank: usize,
+    },
     /// The other player, by lobby slot.
     Alliance {
         with: PlayerId,
@@ -961,7 +974,7 @@ pub fn recorded_setup(args: &[String]) -> Option<crate::menu::SkirmishSetup> {
 
 /// Whether these scenario arguments set up a battle by themselves.
 fn sets_up_battle(args: &[String]) -> bool {
-    args.iter().any(|a| matches!(a.as_str(), "--map" | "--lobby" | "--mission"))
+    args.iter().any(|a| matches!(a.as_str(), "--map" | "--lobby" | "--mission" | "--try-weapon"))
 }
 
 /// Most frames a recording may hold (about six hours at 240 frames a second): a damaged file cannot ask for unbounded memory.
@@ -1035,6 +1048,7 @@ impl Saved {
             Kind::Lob { ship, shot } => Saved::Lob { ship: id(ship)?, shot: shot.map(|(bank, at)| (bank, game_axes(at))) },
             Kind::FireBank { ship, bank } => Saved::FireBank { ship: id(ship)?, bank },
             Kind::AutoFire { ship, on } => Saved::AutoFire { ship: id(ship)?, on },
+            Kind::Detonate { ship, bank } => Saved::Detonate { ship: id(ship)?, bank },
             Kind::Alliance { with } => Saved::Alliance { with },
         })
     }
@@ -1070,6 +1084,7 @@ impl Saved {
             Saved::Lob { ship, shot } => Kind::Lob { ship: ship.find(world)?, shot: shot.map(|(bank, at)| (bank, bevy_axes(at))) },
             Saved::FireBank { ship, bank } => Kind::FireBank { ship: ship.find(world)?, bank },
             Saved::AutoFire { ship, on } => Kind::AutoFire { ship: ship.find(world)?, on },
+            Saved::Detonate { ship, bank } => Kind::Detonate { ship: ship.find(world)?, bank },
             Saved::Alliance { with } => Kind::Alliance { with },
         })
     }
@@ -1110,8 +1125,8 @@ pub(crate) fn mod_names() -> Vec<String> {
 #[derive(Resource)]
 struct Recorder {
     out: std::io::BufWriter<std::fs::File>,
-    /// The run's seed and arguments until the header goes out, once the first battle has loaded (`write_header`).
-    pending: Option<(u64, Vec<String>)>,
+    /// The run's arguments until the header goes out, once the first battle has loaded (`write_header`).
+    pending: Option<Vec<String>>,
     /// Frames not written yet, run-length packed.
     frames: Vec<Vec<u64>>,
     warned: bool,
@@ -1151,13 +1166,15 @@ impl Drop for Recorder {
     }
 }
 
-/// The recording's first line, once its battle has loaded: by then the lobby (if it launched the battle) holds the setup.
+/// The recording's first line, once its battle has loaded: by then the lobby (if it launched the battle) holds the setup, and the
+/// battle has its seed (#1064: a network match's comes with the host's Launch, long after the start of the run).
 fn write_header(world: &mut World) {
-    let Some((seed, args)) = world.get_resource_mut::<Recorder>().and_then(|mut r| r.pending.take()) else { return };
+    let Some(args) = world.get_resource_mut::<Recorder>().and_then(|mut r| r.pending.take()) else { return };
     let skirmish = match (world.get_resource::<crate::menu::Skirmish>(), world.get_resource::<crate::combat::Library>()) {
         (Some(sk), Some(lib)) if sk.map.is_some() => crate::menu::SkirmishSetup::capture(sk, lib),
         _ => None,
     };
+    let seed = world.get_resource::<crate::combat::SimRng>().map_or_else(crate::combat::SimRng::configured_seed, |r| r.seed);
     let mut header = Header::new(seed, &args, skirmish, world.get_resource::<crate::scenario::Difficulty>().map(|d| d.0));
     header.tick_clock = lockstep::tick_clock(world);
     if header.from_menu {
@@ -1401,17 +1418,19 @@ pub fn plugin(app: &mut App) {
         .add_systems(PostUpdate, apply_paused)
         .add_systems(Last, record_frame);
     let args = crate::cli::args();
-    let seed = crate::combat::SimRng::configured_seed();
     if let Some(path) = args.iter().position(|a| a == "--replay").and_then(|i| args.get(i + 1)) {
         let read = std::fs::File::open(path).map_err(|e| e.to_string()).and_then(|f| Replay::read(std::io::BufReader::new(f)));
         let (header, replay, unrecorded) = read.unwrap_or_else(|e| {
             eprintln!("error: --replay {path}: {e}");
             crate::exit::quit(2)
         });
+        // Without a seed of its own the run takes the recording's: a network match's was never on a command line.
+        let seed = crate::combat::SimRng::given_seed().unwrap_or(header.seed);
         if let Some(why) = mismatch(&header, args, seed, &mod_names()) {
             eprintln!("error: --replay {path}: {why}");
             crate::exit::quit(2);
         }
+        crate::combat::set_match_seed(Some(seed));
         if header.version != env!("CARGO_PKG_VERSION") {
             warn!("--replay: recorded with version {}, this is {}; the battle may differ", header.version, env!("CARGO_PKG_VERSION"));
         }
@@ -1455,7 +1474,7 @@ pub fn plugin(app: &mut App) {
     }
     if let Ok(path) = std::env::var("PROCYON_COMMANDS") {
         let file = std::fs::File::create(&path).unwrap_or_else(|e| panic!("PROCYON_COMMANDS: cannot write {path}: {e}"));
-        app.insert_resource(Recorder { out: std::io::BufWriter::new(file), pending: Some((seed, args.to_vec())), frames: vec![], warned: false });
+        app.insert_resource(Recorder { out: std::io::BufWriter::new(file), pending: Some(args.to_vec()), frames: vec![], warned: false });
     }
     net::plugin(app);
 }

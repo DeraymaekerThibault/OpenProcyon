@@ -492,6 +492,7 @@ fn a_command_keeps_its_meaning_through_the_file() {
         Kind::Lob { ship: me, shot: None },
         Kind::FireBank { ship: me, bank: 4 },
         Kind::AutoFire { ship: me, on: false },
+        Kind::Detonate { ship: me, bank: 5 },
         Kind::Alliance { with: PlayerId(2) },
     ];
     for kind in kinds {
@@ -554,6 +555,7 @@ fn a_lobby_battle_keeps_its_setup_and_replays_without_arguments() {
     assert!(!menu.from_menu, "a skirmish set up by hand in the menus replays");
     assert!(Header::new(0, &a(&["game"]), None, None).from_menu, "a campaign mission from the menus is still refused");
     assert_eq!(Header::new(0, &a(&["game", "--map", "x"]), None, None).args, ["--map", "x"]);
+    assert!(!Header::new(0, &a(&["game", "--try-weapon", "Gun_X"]), None, None).from_menu, "a try-weapon battle replays (#1039)");
     // The header line round-trips, and `recorded_setup` finds the setup for the launch.
     let path = std::env::temp_dir().join(format!("openprocyon-commands-setup-{}.jsonl", std::process::id()));
     std::fs::write(&path, format!("{}\n{{\"frames\":[]}}\n", serde_json::to_string(&header).unwrap())).unwrap();
@@ -581,6 +583,27 @@ fn a_damaged_recording_cannot_ask_for_unbounded_frames() {
 "
     );
     assert!(Replay::read(text.as_bytes()).unwrap_err().contains("frames"));
+}
+
+/// #1064: the recorder starts with the run, a network match's seed comes with the host's Launch: the header has the battle's own.
+#[test]
+fn the_header_holds_the_seed_the_battle_plays_with() {
+    let path = std::env::temp_dir().join(format!("openprocyon-commands-seed-{}.jsonl", std::process::id()));
+    // How the machine reached the match is not the battle's, nor for a file meant for bug reports.
+    let args: Vec<String> = ["game", "--map", "m", "--relay", "host:1", "--join-code", "K7QXM", "--name", "Bob"].map(Into::into).into();
+    let mut app = battle();
+    let file = std::fs::File::create(&path).unwrap();
+    app.insert_resource(Recorder { out: std::io::BufWriter::new(file), pending: Some(args.clone()), frames: vec![], warned: false });
+    app.insert_resource(crate::combat::SimRng::new(1064));
+    loaded(&mut app);
+    frame(&mut app, 16);
+    drop(app);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let header: Header = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    assert_eq!(header.seed, 1064);
+    assert_eq!(header.args, ["--map", "m"]);
+    assert_eq!(mismatch(&header, &args, header.seed, &header.mods), None);
 }
 
 #[test]

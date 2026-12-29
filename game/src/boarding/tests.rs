@@ -484,7 +484,7 @@ fn harpoon_gun() -> std::collections::HashMap<String, crate::data::GunDef> {
         "VerticalRotationSpeed": 1.0, "VerticalMinAngle": 0.0, "VerticalMaxAngle": 1.0,
         "visual": { "muzzles": [], "pivot": [0.0, 0.0, 0.0] },
     }));
-    [("Gun_Harpoon".to_string(), crate::data::GunDef { family: crate::data::GunFamily::Harpoon, ..g })].into()
+    [("Gun_Harpoon".to_string(), g)].into()
 }
 
 /// Two ships 40 units apart, `a` (side Player) with or without a harpoon, `b` (side `foe`) a boardable hull.

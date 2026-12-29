@@ -29,6 +29,8 @@ use ai::ai_boarding;
 pub use fight::Boarders;
 use fight::{fights, handle_messages, per_tick, say, set_flags, settled};
 pub use grapple::Ropes;
+#[cfg(test)]
+pub(crate) use grapple::fires_harpoon;
 use grapple::{
     Body, cancel_grapple_order, fire_hook, grapple_limit, grapple_orders, harpoon_bears, has_harpoon, hook_flight, in_range, radius, ropes, velocity, winch_pull, winch_upkeep,
 };

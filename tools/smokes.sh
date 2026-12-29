@@ -52,6 +52,8 @@ defeat|visual|--script defeat --shot-frame 300 --late-frame 0
 restart|visual|--script restart --shot-frame 300 --late-frame 0
 course|visual|--script course --shot-frame 200 --late-frame 0
 target|visual|--script target --shot-frame 200 --late-frame 0
+try-weapon|asserts|--try-weapon Gun_CannonBall_Heavy --script try-weapon --shot-frame 1800 --late-frame 0
+try-weapon-mod|asserts|--mod mods/canister-shot --try-weapon Gun_Canister_Heavy --script try-weapon --shot-frame 1800 --late-frame 0
 damage|visual|--script damage --shot-frame 300 --late-frame 0
 dock|visual|--script dock --shot-frame 600 --late-frame 0
 journal|asserts|--mission 2 --script journal --shot-frame 3000 --late-frame 0

@@ -39,8 +39,18 @@ pub(super) fn cursor(
     // Arms screen (#984) either, which are drawn above it: the system pointer shows there.
     let covered = crate::menu::covered(dialog.as_deref(), crew.as_deref());
     let in_battle = crate::menu::battle_owns_pointer(*state.get(), ig.page(), covered) && loading.is_none();
-    let pick = match hover.0 {
-        Some((sprite, at)) => hl::cursor_key(sprite).and_then(|k| cursors.get(k).map(|c| (k, c, at))),
+    // A sprite no cursor key stands for (a mod gun's `lob_cursor`): drawn at its own size, centred on the pointer (PROVISIONAL); the
+    // plain pointer when the art set lacks it, so the player is never left without one.
+    let own;
+    let pick = match &hover.0 {
+        Some((sprite, at)) => match hl::cursor_key(sprite) {
+            Some(k) => cursors.get(k).map(|c| (k, c, *at)),
+            None if crate::sprites::sprite_in(&assets, snap.skin, sprite, crate::sprites::IDLE).is_some() => {
+                own = hl::CursorPic { image: String::new(), sprite: Some(sprite.to_string()), units: Some("ref".into()), size: [0.0, 0.0], hot: None };
+                Some((sprite.as_ref(), &own, *at))
+            }
+            None => cursors.get(hl::DEFAULT_CURSOR).map(|c| (hl::DEFAULT_CURSOR, c, *at)),
+        },
         None if in_battle => window.cursor_position().and_then(|at| cursors.get(hl::DEFAULT_CURSOR).map(|c| (hl::DEFAULT_CURSOR, c, at))),
         None => None,
     };
@@ -220,7 +230,7 @@ mod tests {
         app.world_mut().get_mut::<Window>(win).unwrap().set_cursor_position(Some(Vec2::new(640.0, 360.0)));
         app.update();
         assert_eq!(seen(&mut app), Some("drawn"), "the battle's own pointer");
-        app.insert_resource(crate::options_menu::HoverCursor(Some((hl::cursor_sprite("attack").unwrap(), Vec2::new(640.0, 360.0)))));
+        app.insert_resource(crate::options_menu::HoverCursor(Some((hl::cursor_sprite("attack").unwrap().into(), Vec2::new(640.0, 360.0)))));
         app.insert_resource(crate::crew_arms::ScreenModel { open: true, ..default() });
         app.update();
         assert_eq!(seen(&mut app), Some("system"), "over the Crew & Arms screen");

@@ -522,6 +522,12 @@ fn unset_key(doc: &mut Value, ptr: &str) -> Option<String> {
 /// The file-format version of `mod.json` and of the mod layout this engine reads. A `mod.json` without `format` is version 1.
 pub const MOD_FORMAT: u32 = 1;
 
+/// The top folders of an asset tree the game reads files from: a mod's files lie at the same paths as the imported game's, so these
+/// are the folders a mod's files go in (besides `mod.json`). Taken from what the engine loads: `data`, `fx`, `hud`, `maps`, `menu`,
+/// `models`, `ships`, `sound` and `voice` of the import, the decals and flags it draws, `content/`'s `fonts`, and a graphics mod's
+/// `shaders` and `textures`. A file in any other top folder is laid over the import too, but nothing reads it.
+pub const MOD_FOLDERS: [&str; 14] = ["data", "decals", "flags", "fonts", "fx", "hud", "maps", "menu", "models", "shaders", "ships", "sound", "textures", "voice"];
+
 /// `mod.json` (docs/modding.md "Sharing a mod"). Every field is read leniently: a value of the wrong type counts as absent, and
 /// unknown keys are allowed and ignored, so a hand-written file never stops a mod from loading.
 #[derive(Clone, Debug, Default, serde::Deserialize, schemars::JsonSchema)]

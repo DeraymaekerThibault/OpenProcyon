@@ -355,6 +355,12 @@ pub fn is_campaign(id: &str) -> bool {
     id.strip_prefix("mission").is_some_and(|n| n.len() == 2 && n.parse::<u32>().is_ok())
 }
 
+/// A mission id of the retail game: a campaign mission ([`is_campaign`]) or a tutorial (`tutorial`, `basic_tutorial`). A mod's folder
+/// of that id changes the retail mission; it is never one of the mod's own missions ([`custom_missions_in`]).
+pub fn is_retail_mission(id: &str) -> bool {
+    is_campaign(id) || matches!(id, "tutorial" | "basic_tutorial")
+}
+
 /// The mission after `id`, if it is exported: the next retail mission ("mission02" -> "mission03"), or the next custom mission of
 /// the same mod campaign (`custom_missions`).
 pub fn next(id: &str) -> Option<String> {
@@ -425,7 +431,7 @@ pub fn custom_missions_in(mods: &[std::path::PathBuf], maps: &std::path::Path) -
             .flatten()
             .filter(|e| e.path().join("mission.json").is_file())
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|id| !is_campaign(id) && !matches!(id.as_str(), "tutorial" | "basic_tutorial"))
+            .filter(|id| !is_retail_mission(id))
             .collect();
         ids.sort_by_key(|id| (order.iter().position(|o| o == id).unwrap_or(usize::MAX), id.clone()));
         for id in ids {

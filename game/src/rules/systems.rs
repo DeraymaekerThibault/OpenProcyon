@@ -165,7 +165,7 @@ pub struct RuleShip {
 
 /// The simulation position of a ship whose drawn pose is `tf` (interpolated between ticks when it has an `Interp`).
 pub fn sim_pos(tf: &Transform, interp: Option<&crate::interpolate::Interp>) -> Vec3 {
-    interp.map_or(tf.translation, |i| i.sim_pose(tf).translation)
+    crate::interpolate::tick_pose(tf, interp).translation
 }
 
 /// A mission base as a rule unit: its damage, its per-kind section damage (none without a class of sections) and whether it is alive.

@@ -86,6 +86,10 @@ VIEW_STATE_OK = {
     ("docking.rs", "hostile_base"): "click picking of the local player's dock (input)",
     ("docking.rs", "viewer"): "click picking of the local player's dock (input)",
     ("combat/asteroid.rs", "asteroid_demo"): "dev hook",
+    (
+        "combat/fuse.rs",
+        "fused_banks",
+    ): "the banks whose icon pulses and sets shells off for the local player (HUD state, #257)",
     ("combat/mod.rs", "draw"): "the view's target marker",
     ("commands.rs", "commander_set"): "the marker follows the local Commander",
     ("commands.rs", "commander_removed"): "the marker follows the local Commander",

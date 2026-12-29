@@ -160,8 +160,8 @@ pub fn weapon_detail(lib: &Library, gun: &str) -> Option<Detail> {
         format!("{lo:.0} - {hi:.0}")
     });
     Some(Detail {
-        title: gun_label(gun),
-        icon: crate::combat::gun_icon(gun),
+        title: gun_label(lib, gun),
+        icon: crate::combat::gun_icon(lib, gun),
         cost: g.points,
         lines: [
             (s("IDGS_TPFRONTENDTEXT01_GUN_MAXIMUM_RANGE"), format!("{:.0} {unit}", g.range[2])),
@@ -216,16 +216,16 @@ pub fn bank_note(lib: &Library, class: &crate::data::Class, bank: usize, equippe
     if !size.is_empty() {
         note += &format!(" · {size}");
     }
-    note += &format!(" · {}", gun_label(equipped));
+    note += &format!(" · {}", gun_label(lib, equipped));
     if let Some(g) = carried.filter(|g| *g != equipped) {
-        note += &format!(" → {}", gun_label(g));
+        note += &format!(" → {}", gun_label(lib, g));
     }
     note
 }
 
-/// A weapon's list label: its name without the 'Gun_' prefix.
-fn gun_label(gun: &str) -> String {
-    gun.trim_start_matches("Gun_").replace('_', " ")
+/// A weapon's list label: its `display_name` (by default its name without the 'Gun_' prefix).
+fn gun_label(lib: &Library, gun: &str) -> String {
+    lib.guns.get(gun).map_or_else(|| crate::data::default_display_name(gun), |g| g.display_name.clone())
 }
 
 /// Every weapon bank the Arms screen lists and the gunner slots follow, fixed ones (torpedoes, mines) included so crew can be
@@ -289,12 +289,7 @@ pub(super) fn campaign_screen_model(
             choice.post = choice.post.min(banks.len().saturating_sub(1));
             if let Some((bank, first)) = banks.get(choice.post) {
                 let equipped = fit.and_then(|s| s.banks.get(bank)).unwrap_or(&class.mounts[*first].gun);
-                next.detail = format!(
-                    "{} — Bank {}\nEquipped: {}\nPrices are for the entire bank; no trade-in refund.",
-                    ms.name,
-                    bank,
-                    equipped.trim_start_matches("Gun_").replace('_', " ")
-                );
+                next.detail = format!("{} — Bank {}\nEquipped: {}\nPrices are for the entire bank; no trade-in refund.", ms.name, bank, gun_label(lib, equipped));
                 rows = weapon_rows(lib, class, *bank, equipped, points.offered_arms(), true);
             } else {
                 next.detail = "This hull has no editable weapon banks.".into();
@@ -317,7 +312,7 @@ pub(super) fn campaign_screen_model(
             .iter()
             .filter_map(|(_, a)| match a {
                 Action::Assign(id) | Action::Recruit(id) => Some((name(id).to_string(), a.clone())),
-                Action::Upgrade(g) => Some((gun_label(g), a.clone())),
+                Action::Upgrade(g) => Some((gun_label(lib, g), a.clone())),
                 _ => None,
             })
             .collect();
@@ -397,7 +392,7 @@ pub(super) fn weapon_rows(lib: &Library, class: &crate::data::Class, bank: usize
                 return None;
             }
             let price = if paid { format!(" — {} VP", bank_cost(lib, class, bank, gun)?) } else { String::new() };
-            Some((format!("Equip {}{}", gun.trim_start_matches("Gun_").replace('_', " "), price), Action::Upgrade(gun.clone())))
+            Some((format!("Equip {}{}", gun_label(lib, gun), price), Action::Upgrade(gun.clone())))
         })
         .collect()
 }
@@ -431,7 +426,7 @@ pub(super) fn skirmish_screen_model(
             choice.post = choice.post.min(banks.len().saturating_sub(1));
             if let Some((bank, equipped)) = banks.get(choice.post) {
                 let mut guns: Vec<&String> = lib.guns.keys().filter(|g| bank_compatible(lib, class, *bank, g)).collect();
-                guns.sort_by_key(|g| gun_label(g));
+                guns.sort_by_key(|g| gun_label(lib, g));
                 let want = match carry {
                     Some(Carry::Gun(g)) => g,
                     _ => equipped,
@@ -449,7 +444,7 @@ pub(super) fn skirmish_screen_model(
                         RowInfo { extra: range, value: damage, price: signed(delta), grey: delta > points }
                     })
                     .collect();
-                list = guns.into_iter().map(|g| (gun_label(g), Action::PickWeapon(g.clone()))).collect();
+                list = guns.into_iter().map(|g| (gun_label(lib, g), Action::PickWeapon(g.clone()))).collect();
                 let carried = match carry {
                     Some(Carry::Gun(g)) => Some(g.as_str()),
                     _ => None,
@@ -509,7 +504,7 @@ pub(super) fn skirmish_screen_model(
             sort_open: sort_open && !choice.arms,
             carrying: carry.as_ref().map(|c| match c {
                 Carry::Crew(id) => portrait(id).unwrap_or_default().to_string(),
-                Carry::Gun(g) => crate::combat::gun_icon(g),
+                Carry::Gun(g) => crate::combat::gun_icon(lib, g),
             }),
             scroll: choice.page,
             slot_scroll: sk.slot_scroll,

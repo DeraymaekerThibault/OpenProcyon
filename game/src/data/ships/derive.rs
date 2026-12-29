@@ -279,7 +279,7 @@ pub(super) fn complete(j: &mut ShipDoc, facts: &Facts, root: &Path) {
     // over it; guns that do name one keep it. One bank per gun: a mod that wants guns to fire together names the same bank on each.
     if j.guns.iter().any(|(_, m)| m.bank.is_none()) {
         let (slots, outline) = (crate::shipart::slot_centres(root), crate::shipart::TopDown::of(&facts.layers));
-        let mut taken: Vec<usize> = j.guns.iter().filter_map(|(_, m)| m.bank.as_deref()?.trim_start_matches("Bank").parse().ok()).collect();
+        let mut taken: Vec<usize> = j.guns.iter().filter_map(|(_, m)| super::bank_number(m.bank.as_deref()?)).collect();
         for (_, m) in j.guns.iter_mut().filter(|(_, m)| m.bank.is_none()) {
             let want = m.pos.zip(outline.as_ref()).map(|(p, o)| o.panel(p[0], p[1]));
             let d2 = |i: usize| {

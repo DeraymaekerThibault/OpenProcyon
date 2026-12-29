@@ -128,8 +128,8 @@ works because rules hide dragons that enter a removal volume.
 
 **Movement (#951).** A dragon moves on the waypoint follower ships use, with its own flight (full speed 12 toward its goal, stopping within
 the arrival radius 2): its scripted path (`Group to follow path`), the attack pass and the flee point are its waypoints. Its border zone is a
-ship's (docs/re/movement.md "Border zone"): `Set/Clear Group/Unit Border Zone` and the return point act on it, and the path and the attack
-waypoints are clamped to it when given, until its first flee. Nothing steers a dragon outside its zone back except that every waypoint it is
+ship's (docs/re/movement.md "Border zone"): `Set/Clear Group/Unit Border Zone` and the return point act on it, and the attack
+waypoints are clamped to it when given, until its first flee; its scripted path is not. Nothing steers a dragon outside its zone back except that every attack waypoint it is
 then given becomes the return point (the fixed one, else its last inside point). Its path points are taken as a ship's (docs/re/movement.md
 "Path following", #979): by crossing the line through each, the last of a path to its end within 3 (PROVISIONAL: it halts at its goal);
 any point also within the arrival radius 2, where its flight halts (PROVISIONAL).

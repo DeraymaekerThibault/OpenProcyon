@@ -151,13 +151,14 @@ impl Ship {
     }
 
     /// Gives the ship a new course from `pos`: every waypoint is clamped to its border zone as it is given (`border::Zone::clamp`).
-    /// The one way a course is set, except a fleet follower's formation slot (`follow_station`), which skips the clamp.
+    /// The one way a course is set, except a script's path (`helm::path`), the collision avoider's detour and a fleet follower's
+    /// formation slot (`follow_station`), which skip the clamp.
     pub fn set_course(&mut self, pos: Vec3, points: impl IntoIterator<Item = Vec3>) {
         self.waypoints = points.into_iter().map(|p| self.zone.clamp(pos, p)).collect();
     }
 
-    /// Adds one waypoint, clamped as `set_course`, at `index` of the course (the end: an appended move order; the front: the collision
-    /// avoider's detour). Returns the point stored.
+    /// Adds one waypoint, clamped as `set_course`, at `index` of the course (the end: an appended move order). Returns the point
+    /// stored.
     pub fn add_waypoint(&mut self, pos: Vec3, index: usize, p: Vec3) -> Vec3 {
         let p = self.zone.clamp(pos, p);
         self.waypoints.insert(index.min(self.waypoints.len()), p);
@@ -1142,11 +1143,6 @@ pub fn reconcile_fleets(world: &mut World) {
         for e in pilots {
             world.get_mut::<TargetSlot>(e).unwrap().0 = None;
         }
-        if let Some(actor) = fleets.primary()
-            && world.get::<TargetSlot>(actor).and_then(TargetSlot::ordered).is_some_and(|(t, _)| !captain_target_valid(world, actor, t))
-        {
-            world.get_mut::<TargetSlot>(actor).unwrap().0 = None;
-        }
         let stale_focus = world.resource::<Orbit>().focus.is_some_and(|e| world.get_entity(e).is_err() || world.get::<Health>(e).is_some_and(|h| h.destroyed));
         if stale_focus {
             world.resource_mut::<Orbit>().focus = None;
@@ -1274,7 +1270,9 @@ pub fn aggressive(world: &mut World, e: Entity) {
 
 pub fn fleet_help(world: &mut World, owner: Side, attack: bool) {
     let Some(fleet) = world.resource::<Fleets>().groups.get(&owner).cloned() else { return };
-    let target = if fleet.members.first().copied() == world.resource::<Fleets>().primary() {
+    // A human's command ship passes on only a target its player ordered. `Commander`, not the local player's ship (`Fleets::primary`):
+    // every machine of a match must answer alike (lock-step).
+    let target = if fleet.members.first().is_some_and(|e| world.get::<Commander>(*e).is_some()) {
         fleet.members.first().and_then(|e| world.get::<TargetSlot>(*e)).and_then(TargetSlot::ordered).map(|o| o.0)
     } else {
         fleet.members.first().and_then(|e| world.get::<TargetSlot>(*e).and_then(TargetSlot::target))

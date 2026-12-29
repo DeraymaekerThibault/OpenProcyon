@@ -414,6 +414,8 @@ When a mission-vital part of an armed base (building, defence ring) drops to 0 h
 Source: unchecked against play unless noted; **[?]** = inferred, not seen in play. Remake: `combat::LobAim`/`lob_solution`, `options_menu::context_cursor`, `view::input`, `classic/world_hud.rs` (PROVISIONAL where marked).
 - **Arming**: a left click on a weapon-bar bank whose first gun is a lob gun arms it for the *primary* ship (no ammo/reload check); the weapon type
   comes from the bank's bullet (gravity charge, nova mortar, star mortar). Another bank's icon fires that bank once (next entry).
+  Remake (#257): a lobbing gun (`Is Lobbing Gun`) or one whose bullet lays mines arms; its cursor and marker are the gun's
+  `lob_cursor` / `lob_marker` keys, by default the art of its bullet's payload (gravity well, Nova, any other blast: star mortar).
 - **Other banks' icons** (remake, #703): a click fires that bank once at the command ship's target (`combat::ManualFire::bank`): each
   of its direct-fire guns holds a fire request that its first shot or the 2 s time-out ends (see the fire request time-out), and the
   rest of a burst follows. It is not a toggle. Sources: the manual's "a bank icon fires only that bank" (hud.md), the reporter's

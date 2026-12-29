@@ -11,7 +11,7 @@ use super::*;
 #[test]
 fn a_nova_splits_into_one_straight_and_four_turned_secondaries() {
     let v = Vec3::new(30.0, 0.0, -40.0);
-    let out = nova_split(v);
+    let out = spread(v, &Separation::nova());
     assert_eq!(out[0], v);
     for w in &out[1..] {
         assert!((w.length() - 50.0).abs() < 1e-3);
@@ -19,6 +19,65 @@ fn a_nova_splits_into_one_straight_and_four_turned_secondaries() {
         assert!((w.angle_between(v) - 0.1414).abs() < 2e-3, "{}", w.angle_between(v));
     }
     assert!(out[1].y < 0.0 && out[4].y > 0.0, "two dip and two rise");
+}
+
+/// A separation of `count` children in `shape`, `angle` apart, aimed `aim`.
+fn sep(count: u32, shape: Spread, angle: f32, aim: ClusterAim) -> Separation {
+    Separation { count, shape, angle, aim, ..Separation::nova() }
+}
+
+/// Not retail: the spread patterns beyond the Nova mortar's five.
+#[test]
+fn spreads_square_fan_and_ring() {
+    let v = Vec3::new(0.0, 0.0, -50.0);
+    let off = |w: &Vec3| w.angle_between(v);
+    // Square: past the first ring of four, the next four at twice the angle.
+    let sq = spread(v, &sep(9, Spread::Square, 0.1, ClusterAim::Path));
+    assert_eq!(sq[..5], spread(v, &Separation::nova())[..], "the first five are the Nova mortar's");
+    assert!(sq[5..].iter().all(|w| (off(w) - 2.0 * off(&sq[1])).abs() < 2e-3), "{sq:?}");
+    // Fan: level, evenly from one side to the other, the middle one straight on.
+    let fan = spread(v, &sep(5, Spread::Fan, 0.2, ClusterAim::Path));
+    assert!(fan.iter().all(|w| w.y.abs() < 1e-4 && (w.length() - 50.0).abs() < 1e-3));
+    assert!((off(&fan[0]) - 0.2).abs() < 1e-4 && (off(&fan[1]) - 0.1).abs() < 1e-4 && off(&fan[2]) < 1e-4 && fan[0].x * fan[4].x < 0.0);
+    assert_eq!(spread(v, &sep(1, Spread::Fan, 0.2, ClusterAim::Path)), [v], "one child flies on");
+    // Ring: one straight on, the rest the same angle off, all round.
+    let ring = spread(v, &sep(7, Spread::Ring, 0.15, ClusterAim::Path));
+    assert_eq!(ring[0], v);
+    assert!(ring[1..].iter().all(|w| (off(w) - 0.15).abs() < 2e-3), "{ring:?}");
+    assert!(ring[1].x * ring[4].x < 0.0, "opposite sides of the ring");
+}
+
+/// Not retail: when a separation goes off.
+#[test]
+fn a_separation_goes_off_at_the_apex_a_time_or_near_the_aim_point() {
+    let at = |at: SplitAt| Separation { at, ..Separation::nova() };
+    let aim = Some(Vec3::new(0.0, 0.0, 100.0));
+    assert!(separates(&at(SplitAt::Apex), true, -0.1, 0.0, Vec3::ZERO, None), "the step it starts to fall");
+    assert!(!separates(&at(SplitAt::Apex), false, -0.1, 0.0, Vec3::ZERO, None) && !separates(&at(SplitAt::Apex), true, 0.1, 0.0, Vec3::ZERO, None));
+    assert!(separates(&at(SplitAt::Time(1.0)), true, 1.0, 1.0, Vec3::ZERO, None) && !separates(&at(SplitAt::Time(1.0)), true, 1.0, 0.99, Vec3::ZERO, None));
+    assert!(separates(&at(SplitAt::Distance(30.0)), false, 0.0, 0.0, Vec3::new(0.0, 0.0, 75.0), aim));
+    assert!(!separates(&at(SplitAt::Distance(30.0)), false, 0.0, 0.0, Vec3::new(0.0, 0.0, 65.0), aim));
+    assert!(!separates(&at(SplitAt::Distance(1e9)), false, 0.0, 0.0, Vec3::ZERO, None), "no aim point: never");
+}
+
+/// Not retail: where the children fly. Without a target the target aims fly on along the path.
+#[test]
+fn cluster_children_fly_on_down_or_at_the_target() {
+    let (p0, v, g, aim) = (Vec3::new(0.0, 50.0, 0.0), Vec3::new(30.0, 0.0, -40.0), 10.0, Some(Vec3::new(10.0, 0.0, -10.0)));
+    let one = |a: ClusterAim, target: Option<Vec3>| children(&sep(1, Spread::Square, 0.0, a), p0, v, g, aim, target)[0];
+    assert_eq!(one(ClusterAim::Path, None), (p0, v, g, aim));
+    assert_eq!(one(ClusterAim::Down, None), (p0, Vec3::NEG_Y * 50.0, g, aim));
+    for a in [ClusterAim::Target, ClusterAim::Lob] {
+        assert_eq!(one(a, None), (p0, v, g, aim), "{a:?} without a target");
+    }
+    let t = Vec3::new(100.0, 0.0, -100.0);
+    let (_, w, gw, aw) = one(ClusterAim::Target, Some(t));
+    assert!((w.normalize() - (t - p0).normalize()).length() < 1e-5 && (w.length() - 50.0).abs() < 1e-3 && gw == 0.0 && aw.is_none(), "straight at it");
+    let (_, w, gw, aw) = one(ClusterAim::Lob, Some(t));
+    assert_eq!((Some(w), gw, aw), (gunnery::lob_velocity(t - p0, std::f32::consts::FRAC_PI_4, g), g, Some(t)), "an arc to it, bursting at its height");
+    assert_eq!(one(ClusterAim::Lob, Some(p0 + Vec3::Y)), (p0, v, g, aim), "no arc reaches a point overhead: on along the path");
+    let flat = children(&sep(1, Spread::Square, 0.0, ClusterAim::Lob), p0, v, 0.0, None, Some(t))[0];
+    assert_eq!(flat, (p0, v, 0.0, None), "no gravity, no lob: on along the path");
 }
 
 #[test]
@@ -30,7 +89,7 @@ fn a_star_blast_strikes_every_section_once_as_its_ring_passes_and_spares_nobody(
     let data = crate::testutil::lib();
     let c = &data.classes[class];
     let bullet = "Bullet_StarMortar";
-    let Payload::Blast { radius, .. } = lib.bullets[bullet].payload else { panic!("star mortar is a blast") };
+    let Some(BlastDef { radius, .. }) = lib.bullets[bullet].payload.blast else { panic!("star mortar is a blast") };
     let damage = lib.bullets[bullet].damage.clone();
     let mut app = App::new();
     app.insert_resource(lib)
@@ -78,7 +137,7 @@ fn a_blast_rolls_its_damage_in_creation_order_not_query_order() {
         let lib = crate::testutil::lib();
         let class = lib.index("Ship_Navy_Cutter");
         let bullet = "Bullet_StarMortar";
-        let Payload::Blast { radius, .. } = lib.bullets[bullet].payload else { panic!("star mortar is a blast") };
+        let Some(BlastDef { radius, .. }) = lib.bullets[bullet].payload.blast else { panic!("star mortar is a blast") };
         let mut app = App::new();
         app.insert_resource(lib)
             .insert_resource(SimRng::new(5))
@@ -237,4 +296,57 @@ fn a_blast_walks_ships_then_islands_then_dragons() {
     let ship = world.spawn((Transform::default(), Health::new(&crate::fixed_tests::synthetic_class()), Ship::new(0, Side::Player), SpawnIndex(5))).id();
     let order = world.run_system_once(|spawn_order: Query<&SpawnIndex>, bodies: Bodies| walk_order(&spawn_order, &bodies)).unwrap();
     assert_eq!(order, vec![ship, island, dragon]);
+}
+
+/// A shell spawned without a gun mount (a Nova mortar's secondaries) draws its bullet's model, like a gun's shell does.
+#[test]
+fn a_shot_without_a_gun_mount_draws_its_bullets_model() {
+    let mut app = crate::testutil::asset_app();
+    let bullet =
+        |glb: Option<&str>| crate::data::bullet_def(&serde_json::json!({"glb": glb, "lifetime": 5.0, "impact_vol": 1.0, "impact_max": 600.0, "impact_snd": {}, "damage": {}}));
+    let bullets = [("Modelled".to_string(), bullet(Some("Shell.glb"))), ("Bare".to_string(), bullet(None))].into();
+    app.add_message::<Shoot>()
+        .init_resource::<FxLib>()
+        .insert_resource(Library { classes: default(), guns: default(), bullets, names: default(), clips: default() })
+        .add_systems(Update, shoot);
+    let shooter = app.world_mut().spawn_empty().id();
+    for bullet in ["Modelled", "Bare"] {
+        let (from, vel, side) = (Vec3::ZERO, Vec3::Y, Side::Player);
+        app.world_mut().write_message(Shoot { bullet: bullet.into(), from, vel, side, shooter, target: None, gravity: 0.0, aim: None, ricochet: 0.0, tether: None });
+    }
+    app.update();
+    let w = app.world_mut();
+    let drawn: Vec<_> = w.query::<(&Shell, Has<WorldAssetRoot>)>().iter(w).map(|(s, m)| (s.bullet.clone(), m)).collect();
+    assert_eq!(drawn.len(), 2);
+    for (bullet, model) in drawn {
+        assert_eq!(model, bullet == "Modelled", "{bullet}");
+    }
+}
+
+/// Not retail (#257 step 5): a bullet with a blast and a gravity well leaves both where it bursts; one with neither (a Nova) leaves
+/// nothing.
+#[test]
+fn a_combined_payload_leaves_a_blast_and_a_gravity_well() {
+    let bullet = |extra: serde_json::Value| {
+        let mut b = serde_json::json!({"lifetime": 5.0, "impact_vol": 1.0, "impact_max": 600.0, "impact_snd": {}, "damage": {}});
+        b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        crate::data::bullet_def(&b)
+    };
+    let left = |b: BulletDef| {
+        let mut app = App::new();
+        app.insert_resource(Library { classes: vec![], guns: default(), bullets: [("Bullet_X".to_string(), b)].into(), names: default(), clips: default() })
+            .init_resource::<FxLib>()
+            .insert_resource(SimRng::new(7))
+            .add_message::<Detonate>()
+            .add_message::<Sfx>()
+            .add_systems(Update, detonate);
+        app.world_mut().write_message(Detonate { bullet: "Bullet_X".into(), at: Vec3::ZERO, shooter: None, owner: None });
+        app.update();
+        let blasts = app.world_mut().query::<&Blast>().iter(app.world()).map(|b| b.radius).collect::<Vec<_>>();
+        let wells = app.world_mut().query::<&GravWell>().iter(app.world()).map(|w| w.radius).collect::<Vec<_>>();
+        (blasts, wells)
+    };
+    assert_eq!(left(bullet(serde_json::json!({"blast": {"radius": 9, "duration": 1}, "gravity": {"radius": 40, "duration": 5}}))), (vec![9.0], vec![40.0]));
+    assert_eq!(left(bullet(serde_json::json!({"kind": "GravCharge", "blast": {"radius": 40, "duration": 5}}))), (vec![], vec![40.0]), "a gravity charge");
+    assert_eq!(left(bullet(serde_json::json!({"kind": "NovaMortar"}))), (vec![], vec![]), "a Nova");
 }

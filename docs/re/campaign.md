@@ -422,6 +422,8 @@ Retail data now used (static review of all 13 rule lists, `rules/tests.rs` `late
 - **Speech list.** Rules name an event of the TWT `Speech Event List`; its sound file, subtitle string id and FaceTexture may differ from
   the event name (mission 3+ use names like 'Opening Monologue'; mission 1's M01AMELIA13A plays M01AMELIA13b, so it has audio after all).
   Exported per event as media `file`/`face`; the talking head uses `face`.
+- A **Dummy** stance silences a ship under a computer captain only (PROVISIONAL): mission 9 hands the derelict StarHammer, placed as a
+  Dummy, to the player with `Captain_Human`, changes no stance, and then asks for its mortar.
 - **Setup Ship** stance (137 placements are Stance_Dummy) and placement path (mission 13) are applied at world init.
 - **NIS Focus camera on Point** names a point set (its first point), not a path.
 

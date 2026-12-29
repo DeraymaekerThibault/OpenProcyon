@@ -30,7 +30,7 @@ pub fn check_mod(dir: &Path, base: Option<&Path>) -> Vec<Finding> {
 }
 
 /// `check_mod` with the installed mods given (the `requires` of the mod are looked up among them).
-pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) -> Vec<Finding> {
+pub(super) fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) -> Vec<Finding> {
     check(dir, base, installed, None)
 }
 
@@ -397,7 +397,7 @@ impl Checker<'_> {
         }
     }
 
-    /// Every map the mod brings: a skirmish map (no campaign map, no `mission.json`) against what the lobby needs to start it (`menu::lobby_check`),
+    /// Every map the mod brings: a skirmish map (no campaign map, no `mission.json`) against what the lobby needs to start it (`menu::lobby_check_folder`),
     /// and what any `map.json` points at ([`map_index_findings`]); warnings the base game's own map has too are marked inherited.
     fn skirmish_maps(&mut self) {
         let maps = self.dir.join("maps");
@@ -408,7 +408,7 @@ impl Checker<'_> {
             let Some(map) = crate::data::try_json(&self.root.join("maps").join(&id).join("map.json")) else { continue };
             let file = format!("maps/{id}/map.json");
             let mission = self.root.join("maps").join(&id).join("mission.json").is_file();
-            for (path, message) in if mission { vec![] } else { crate::menu::lobby_check(&map).problems } {
+            for (path, message) in crate::menu::lobby_check_folder(&map, mission).problems {
                 self.error(&file, path, message);
             }
             let mut found = map_index_findings(&self.root, &id, &map, self.have_base);
@@ -476,6 +476,11 @@ impl Checker<'_> {
                     fx(&name, JsonPath::default().key(bullet.as_str()).key("travel_snd").index(0), b["travel_snd"][0].as_str(), true);
                     for (material, n) in b["ricochet_snd"].as_object().into_iter().flatten() {
                         fx(&name, JsonPath::default().key(bullet.as_str()).key("ricochet_snd").key(material.as_str()), n.as_str(), true);
+                    }
+                    for (i, c) in b["cluster"].as_array().into_iter().flatten().enumerate() {
+                        let at = JsonPath::default().key(bullet.as_str()).key("cluster").index(i);
+                        fx(&name, at.clone().key("effect"), c["effect"].as_str().filter(|e| !e.is_empty()), false);
+                        fx(&name, at.key("sound"), c["sound"].as_str().filter(|e| !e.is_empty()), true);
                     }
                 }
             }
@@ -567,6 +572,7 @@ impl Checker<'_> {
             let Some(ship) = crate::data::try_json(&self.root.join(&file)).filter(Value::is_object) else { continue };
             let before = self.out.iter().filter(|f| f.level == Level::Error).count();
             self.ship_names(&id, &file, &ship);
+            self.mixed_banks(&file, &ship);
             self.ship_listing(&id, &file, &ship);
             self.ship_kind(&id, &file);
             let new = self.base.as_ref().is_some_and(|b| !b.join(&file).is_file()) && !crate::data::try_json(&self.dir.join(&file)).is_some_and(|m| m.get("extends").is_some());
@@ -776,6 +782,15 @@ impl Checker<'_> {
                 let best = nearest(gun, guns.iter().map(String::as_str)).map(String::from);
                 self.with_hint(Level::Error, file, JsonPath::from("guns").key(label.as_str()).key("gun"), format!("gun '{gun}' is not in data/weapons/guns.json"), best.as_deref());
             }
+            let path = JsonPath::from("guns").key(label.as_str()).key("bank");
+            if !g["bank"].is_null() && !g["bank"].is_string() {
+                self.error(file, path.clone(), format!("{} is no bank: write it as a string, such as \"Bank03\" (the game cannot load the ship)", g["bank"]));
+            } else if let Some(bank) = g["bank"].as_str().filter(|b| !crate::data::bank_well_formed(b)) {
+                match crate::data::bank_number(bank) {
+                    None => self.error(file, path, format!("'{bank}' is no bank: write `Bank` and its number, such as \"Bank03\" (the game takes it as bank 0)")),
+                    Some(n) => self.warn(file, path, format!("'{bank}' is read as bank {n}; write it \"Bank{n:02}\"")),
+                }
+            }
             if g["pos"].is_array() && g["rot"].is_array() {
                 continue;
             }
@@ -797,6 +812,27 @@ impl Checker<'_> {
                     let tail = like.map_or_else(String::new, |p| format!(" (the node '{}' only contains the name; the match is by the whole name, ignoring case)", p.name));
                     self.error(file, JsonPath::from("guns").key(label.as_str()), format!("has no pos/rot and the model has no hardpoint node named '{label}'{tail}"));
                 }
+            }
+        }
+    }
+
+    /// A bank whose mounts name different guns: a warning at the first mount whose gun differs from the bank's first. The original
+    /// keeps one gun per bank (docs/re/skirmish-setup.md "Arms tab"; unchecked against play), and the Arms screen swaps a whole bank.
+    /// `ship` is the merged file; only banks the mounts name are compared (a derived bank holds one mount), read as the loader reads
+    /// them (one it cannot read is bank 0).
+    fn mixed_banks(&mut self, file: &str, ship: &Value) {
+        let mut first: Vec<(usize, &str, &str)> = vec![];
+        for (label, g) in ship["guns"].as_object().into_iter().flatten() {
+            let (Some(bank), Some(gun)) = (g["bank"].as_str().map(|b| crate::data::bank_number(b).unwrap_or(0)), g["gun"].as_str()) else { continue };
+            match first.iter().find(|f| f.0 == bank) {
+                None => first.push((bank, label, gun)),
+                Some(&(_, other, stock)) if stock != gun => {
+                    let message = format!(
+                        "bank {bank} mixes guns: '{gun}' here, '{stock}' on '{other}'; the original gives every mount of a bank the same gun and its Arms screen swaps the whole bank (PROVISIONAL)"
+                    );
+                    self.warn(file, JsonPath::from("guns").key(label.as_str()).key("gun"), message);
+                }
+                Some(_) => {}
             }
         }
     }
@@ -854,7 +890,7 @@ impl Checker<'_> {
 /// Everything `--check-mod` says about the map folder `dir` (`maps/<id>` under `root`, which is where ships, sounds and models are looked
 /// up; `sounds`/`models` are `None` without imported assets): the mission checker's findings and the extra warnings.
 fn map_findings(root: &Path, dir: &Path, id: &str, rules_name: &str, sounds: Option<&HashSet<String>>, models: Option<&HashSet<String>>) -> Result<Vec<Finding>, String> {
-    let have_sound = |f: &str| sounds.is_some_and(|s| s.contains(&f.to_lowercase()));
+    let have_sound = |f: &str| sounds.is_some_and(|s| crate::rules::cli::has_sound(root, s, f));
     let lookups: Option<(&Path, &dyn Fn(&str) -> bool)> = sounds.map(|_| (root, &have_sound as &dyn Fn(&str) -> bool));
     let (problems, docs) = crate::rules::cli::check_map_docs(dir, lookups)?;
     let mut out: Vec<Finding> = problems
@@ -927,7 +963,7 @@ fn mark_inherited(found: &mut [Finding], base: &[Finding]) {
 /// What the `map.json` of map `id` (`map`, merged, under `root`) points at: a player's `team` that is no index of `teams` and the
 /// `player` of an object that takes an owner (`scenario::ClassKind`) that is no index of the owners (the map's `players`, or its
 /// `mission.json` `players` when it has one) are errors. With `lookups` (the imported assets are there): a mine `type` that is no
-/// bullet of the merged `bullets.json` is an error; a base (an object that takes an owner) whose type is no ship class, or a class
+/// bullet of the merged `bullets.json` is an error; a base (an object that takes an owner) whose type is no ship class (exact case), or a class
 /// with no guns, stays plain scenery (it never fires and cannot be boarded), and one with no `id` cannot be named by a script:
 /// warnings (PROVISIONAL: retail has gunless bases).
 fn map_index_findings(root: &Path, id: &str, map: &Value, lookups: bool) -> Vec<Finding> {
@@ -948,6 +984,7 @@ fn map_index_findings(root: &Path, id: &str, map: &Value, lookups: bool) -> Vec<
         None => (players.len(), "the map's `players`"),
     };
     let objects = list(&map["objects"]);
+    let classes = std::cell::OnceCell::<std::collections::HashSet<String>>::new();
     for (i, o) in objects.iter().enumerate() {
         let ty = o["type"].as_str().unwrap_or_default();
         if !crate::scenario::ClassKind::in_root(root, ty).takes_owner {
@@ -960,12 +997,17 @@ fn map_index_findings(root: &Path, id: &str, map: &Value, lookups: bool) -> Vec<
         if !lookups {
             continue;
         }
-        let class = crate::data::try_json(&root.join("ships").join(ty).join("ship.json"));
+        // The class ids, matched exactly: a case-insensitive file system would open the `ship.json` of a `type` that differs only in
+        // case, which a case-sensitive one (Linux, a peer in a network battle) does not.
+        let exact = classes.get_or_init(|| crate::data::ship_ids(root).into_iter().collect()).contains(ty);
+        let class = exact.then(|| crate::data::try_json(&root.join("ships").join(ty).join("ship.json"))).flatten();
         match class {
             None => push(
                 Level::Warning,
                 JsonPath::from("objects").index(i).key("type"),
-                format!("'{ty}' is no ship class (no ships/{ty}/ship.json): this base stays plain scenery, never fires and cannot be boarded"),
+                format!(
+                    "'{ty}' is no ship class (no ships/{ty}/ship.json; a class id matches its folder's name in exact case): this base stays plain scenery, never fires and cannot be boarded"
+                ),
             ),
             Some(c) if c["guns"].as_object().is_none_or(serde_json::Map::is_empty) => push(
                 Level::Warning,
@@ -1311,6 +1353,31 @@ mod tests {
     }
 
     #[test]
+    fn a_malformed_bank_is_an_error_and_a_bank_of_mixed_guns_a_warning() {
+        let mod_dir = scratch("banks");
+        put_json(&mod_dir, "mod.json", json!({"id": "m"}));
+        let at = |gun: &str, bank: Value| json!({"gun": gun, "arc_deg": 30, "pos": [0, 0, 0], "rot": [0, 0, 0], "bank": bank});
+        let guns = json!({"Bad": at("G", "B3".into()), "Number": at("G", 3.into()), "Trailing": at("G", "Bank3 ".into()), "Fine": at("G", "Bank03".into()),
+            "Same": at("G", "Bank3".into()), "Other": at("H", "Bank03".into()), "Lone": at("H", "Bank04".into()), "Free": at("H", Value::Null), "Bare": at("H", "7".into())});
+        put_json(&mod_dir, "ships/Ship_Banks/ship.json", new_ship(json!({"guns": guns})));
+        let found = check_mod_with(&mod_dir, None, &[]);
+        let all = lines(&found).join("\n");
+        let ship = "ships/Ship_Banks/ship.json";
+        for bad in ["Bad", "Trailing"] {
+            assert!(has(&found, Level::Error, ship, &format!("guns.{bad}.bank"), "is no bank"), "{bad}: {all}");
+        }
+        assert!(has(&found, Level::Warning, ship, "guns.Bare.bank", "'7' is read as bank 7; write it \"Bank07\""), "{all}");
+        assert!(has(&found, Level::Error, ship, "guns.Number.bank", "write it as a string"), "{all}");
+        for fine in ["Fine", "Same", "Other", "Lone", "Free"] {
+            assert!(found.iter().all(|f| f.pointer != format!("/guns/{fine}/bank")), "{fine}: {all}");
+        }
+        // Bank03 and Bank3 are one bank: its first mount has G, so H on `Other` is the one reported
+        assert!(has(&found, Level::Warning, ship, "guns.Other.gun", "bank 3 mixes guns: 'H' here, 'G' on 'Fine'"), "{all}");
+        assert_eq!(found.iter().filter(|f| f.message.contains("mixes guns")).count(), 1, "{all}");
+        std::fs::remove_dir_all(mod_dir).unwrap();
+    }
+
+    #[test]
     fn mounts_lobby_rows_fleet_races_and_indices_are_checked_without_assets() {
         let mod_dir = scratch("lobby");
         put_json(&mod_dir, "mod.json", json!({"id": "m"}));
@@ -1480,7 +1547,7 @@ mod tests {
             &mod_dir,
             "maps/field/map.json",
             json!({"mines": [{"type": "Bullet_StarMine_Tset", "id": 1}, {"type": "Bullet_StarMine_Test", "id": 2}],
-                "objects": [{"type": "Base_Armed", "id": 3}, {"type": "Base_Bare", "id": 4}, {"type": "Base_None", "id": 5}, {"type": "Base_Armed"}]}),
+                "objects": [{"type": "Base_Armed", "id": 3}, {"type": "Base_Bare", "id": 4}, {"type": "Base_None", "id": 5}, {"type": "Base_Armed"}, {"type": "Base_armed", "id": 6}]}),
         );
         let found = check_mod_with(&mod_dir, Some(&base), &[]);
         let all = lines(&found).join("\n");
@@ -1492,6 +1559,8 @@ mod tests {
         assert!(has(&found, Level::Warning, map, "objects[1].type", "has no `guns`"), "{all}");
         assert!(has(&found, Level::Warning, map, "objects[2].type", "no ship class"), "{all}");
         assert!(has(&found, Level::Warning, map, "objects[3]", "no `id`"), "{all}");
+        // only the case differs from `Base_Armed`: no class on a case-sensitive file system, so flagged on every platform
+        assert!(has(&found, Level::Warning, map, "objects[4].type", "exact case"), "{all}");
         assert!(has(&found, Level::Warning, "ships/Ship_Named/ship.json", "display_name", "'IDS_UNKNOWN' has no text"), "{all}");
         assert!(has(&found, Level::Warning, "ships/Ship_Named/ship.json", "display_name", "\"Named\""), "the name shown instead: {all}");
         assert!(found.iter().all(|f| f.file != "ships/Ship_Known/ship.json" || f.pointer != "/display_name"), "{all}");

@@ -227,11 +227,12 @@ pub fn cancel_course(ship: &mut crate::Ship, order: &mut Order, captain: bool) {
 }
 
 /// A script's path order (`Group to follow path`, `rules::systems::mission_ai::follow_path`) for a ship at `pos`: its course is the
-/// path, each point clamped to its border zone as it is given, from the point nearest the ship when `closest`; it sails at Ahead
-/// Full at its own speed (a manual throttle ends) and, unless `looping` (the whole clamped path, restarted once the course runs out),
+/// path as it is (a script's path is never clamped to the border zone: mission 9's ironclads retreat out of theirs), from the point
+/// nearest the ship when `closest`; it sails at Ahead Full at its own speed (a manual throttle ends) and, unless `looping` (the whole
+/// path, restarted once the course runs out),
 /// halts at the path's end.
 pub fn path(ship: &mut crate::Ship, helmsman: &mut Helmsman, order: &mut Order, pos: Vec3, points: &[Vec3], closest: bool, looping: bool) {
-    let full: Vec<Vec3> = points.iter().map(|p| ship.zone.clamp(pos, *p)).collect();
+    let full = points.to_vec();
     let from = if closest { crate::nearest(0..full.len(), pos, |i| full[*i]).unwrap_or(0) } else { 0 };
     ship.throttle = None;
     sail(ship, full[from..].to_vec(), crate::EngineOrder::Full);

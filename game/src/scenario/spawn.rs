@@ -235,7 +235,7 @@ pub fn spawn_scenario(commands: &mut Commands, assets: &AssetServer, lib: &Libra
     commands.insert_resource(MapLighting(map.as_ref().and_then(lighting_of)));
     // The world box every ship's border zone defaults to (`border::Zone`), set before any ship is created.
     commands.insert_resource(crate::border::Playable(map.as_ref().map_or_else(default, |m| crate::border::WorldBox::of_map(&data::MapDoc::from_value(m)))));
-    let sky = map.as_ref().and_then(|m| m["sky"].as_str()).map_or_else(|| "skybox_07".into(), |s| s.rsplit_once("_Layer").map_or(s, |x| x.0).to_string());
+    let sky = map_sky(map.as_ref());
     let mut sky_entity = commands.spawn((Scenario, Sky, Transform::from_scale(Vec3::splat(8000.0)), Visibility::default()));
     match view::hd_sky_file(assets_dir(), &sky) {
         Some(file) => sky_entity.insert(view::HdSky(assets.load(file))),
@@ -880,11 +880,15 @@ fn spawn_arena(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl
     let mut namer = Namer::new();
     let test = matches!(cfg.script, Some(crate::smoke::Script::FxTest | crate::smoke::Script::Target));
     let ring = |i: usize| {
+        if cfg.try_weapon.is_some() {
+            return super::try_weapon::target_spot(i);
+        }
         let (a, d) = if test { (0.0, 70.0) } else { (0.9 + i as f32 * 0.9, 130.0 + 25.0 * i as f32) };
         Vec3::new(ops::cos(a) * d, 0.0, ops::sin(a) * d)
     };
     let fleet = ours.iter().enumerate().map(|(i, name)| (name, Side::Player, Vec3::new(40.0 * i as f32, 0.0, 0.0), 0.0, Some(i)));
     let enemies = cfg.enemies.iter().enumerate().map(|(i, name)| (name, Side::Enemy, ring(i), ops::atan2(ring(i).x, ring(i).z), None));
+    let (mut command, mut first_target) = (None, None);
     for (name, side, pos, heading, slot) in fleet.chain(enemies).collect::<Vec<_>>() {
         let banner = namer.pick(lib, name);
         // Its unit name for the console: the banner's, as on a map without a script. A computer's ship placed without crew has the
@@ -906,7 +910,26 @@ fn spawn_arena(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl
             colour: None,
             summary: None,
         };
-        spawn_fleet_ship(commands, assets, lib, fxl, &super::setup::Setups::default(), ship);
+        let unit = ship.unit.clone();
+        let e = spawn_fleet_ship(commands, assets, lib, fxl, &super::setup::Setups::default(), ship);
+        if cfg.try_weapon.is_some() {
+            match (side, slot) {
+                (Side::Player, Some(0)) => command = Some(e),
+                // A try-weapon target (`try_weapon`): its Dummy stance keeps it from firing and from moving.
+                (Side::Enemy, _) => {
+                    commands.entity(e).insert(campaign::MissionShip { stance: crate::rules::Stance::Dummy, ..campaign::MissionShip::placed(-1, unit) });
+                    first_target = first_target.or(Some(e));
+                }
+                _ => {}
+            }
+        }
+    }
+    // A try-weapon battle: the gun on every mount of the human's ship, which opens fire on the first target (`try_weapon::open_fire`).
+    if let (Some(gun), Some(e)) = (&cfg.try_weapon, command) {
+        commands.entity(e).insert(super::try_weapon::TryGun(gun.clone()));
+        if let Some(t) = first_target {
+            commands.entity(e).insert(super::try_weapon::FirstTarget(t));
+        }
     }
 }
 
@@ -934,6 +957,13 @@ pub fn load_scenery() -> serde_json::Value {
 /// `load_scenery` of the asset root `root`.
 pub fn load_scenery_in(root: &std::path::Path) -> serde_json::Value {
     data::try_json(&root.join("data/scenery.json")).unwrap_or_default()
+}
+
+/// The sky a battle on `map` (its `map.json`) draws: its `sky` without the retail `_LayerN` ending (`skybox_05_Layer1` ->
+/// `skybox_05`; everything from the last `_Layer` on is dropped), `skybox_07` when the map names none. The battle draws the baked
+/// cube `models/sky/<sky>_cube.png` when there is one (`view::hd_sky_file`), else the model `<sky>.glb`.
+pub fn map_sky(map: Option<&serde_json::Value>) -> String {
+    map.and_then(|m| m["sky"].as_str()).map_or_else(|| "skybox_07".into(), |s| s.rsplit_once("_Layer").map_or(s, |x| x.0).to_string())
 }
 
 /// TWT stores native matrix columns without reordering; B = C M Cᵀ, C(x,y,z) = (x,z,-y).

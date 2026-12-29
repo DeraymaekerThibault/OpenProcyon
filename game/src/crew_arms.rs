@@ -9,7 +9,7 @@ use crate::{campaign::CampaignPoints, combat::Library};
 mod fitting;
 mod posts;
 mod view;
-pub use fitting::{COMMAND_CREW, CrewArms, DEFAULT_CREWMAN, Outfit, bank_compatible, bank_cost, fitting_delta, is_command_crew};
+pub use fitting::{COMMAND_CREW, CrewArms, DEFAULT_CREWMAN, Outfit, bank_compatible, bank_cost, fitting_delta, is_command_crew, swaps_for};
 use fitting::{Carry, apply, bank_delta, banks_for, campaign_records, fit_guns, fit_message, ship_key, signed, upgrade};
 pub use posts::{CrewPosts, ability, auto_post, best_post, crew_points, generic_posts, leadership_bonus, portrait, post_skill_name, skill_factor, sort_for_post, species};
 use posts::{member, name, place_crew, recruit, spend, unpost};
@@ -534,7 +534,8 @@ fn skirmish_screen(
         crate::menu::auto_assign(&mut sk, &lib);
     }
     let points = sk.points_left(&lib);
-    let Some(slot) = sk.slots.iter_mut().find(|s| s.kind == crate::menu::Kind::Human) else { return };
+    // This machine's own row: in a network lobby the first human row is the host's.
+    let Some(slot) = sk.human_mut() else { return };
     session.choice.ship = session.choice.ship.min(slot.fleet.len().saturating_sub(1));
     let mut sk_slots = None;
     if let Some(action) = action {
@@ -548,7 +549,7 @@ fn skirmish_screen(
         session.origin = None;
     }
     let points = sk.points_left(&lib); // the budget after this frame's changes
-    let Some(slot) = sk.slots.iter().find(|s| s.kind == crate::menu::Kind::Human) else { return };
+    let Some(slot) = sk.human() else { return };
     let Session { choice, carry, sort, sort_open, .. } = &mut *session;
     let next = skirmish_screen_model(&sk, slot, &lib, choice, carry, *sort, *sort_open, points);
     sk.fleet_pick = choice.ship;

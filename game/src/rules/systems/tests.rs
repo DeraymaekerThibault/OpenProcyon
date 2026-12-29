@@ -1253,10 +1253,10 @@ fn damage_acts_on_a_dragon_and_destroy_does_nothing() {
     assert!(units.iter().find(|u| u.e == dragon).expect("still a unit").alive, "still alive for the rules");
 }
 
-/// `Set Group/Unit Border Zone` gives a ship its polygon on any map: a path given afterwards is clamped to it point by point, and
-/// `Clear Group/Unit Border Zone` returns it to the world box, where an unknown volume also leaves it.
+/// `Set Group/Unit Border Zone` gives a ship its polygon on any map; a script's path leads out of it all the same (mission 9's ironclads
+/// are sent off before their zone is cleared), and `Clear Group/Unit Border Zone` returns it to the world box.
 #[test]
-fn a_border_zone_rule_clamps_the_path_given_after_it_and_clearing_it_returns_to_the_world_box() {
+fn a_scripts_path_leads_out_of_the_border_zone_and_clearing_it_returns_to_the_world_box() {
     let mut app = order_app(serde_json::json!({
         "players": ["Player0 Group"],
         "groups": {"Fleet": [1]},
@@ -1272,18 +1272,16 @@ fn a_border_zone_rule_clamps_the_path_given_after_it_and_clearing_it_returns_to_
     app.update();
     let s = app.world().get::<Ship>(ship).unwrap();
     assert!(s.zone.polygon.is_some());
-    assert_eq!(s.waypoints[0], Vec3::new(50.0, 0.0, -50.0), "inside: kept");
-    assert!((s.waypoints[1] - Vec3::new(100.0, 0.0, -50.0)).length() < 1e-3, "outside: where the line leaves the zone: {}", s.waypoints[1]);
+    assert_eq!(s.waypoints, [Vec3::new(50.0, 0.0, -50.0), Vec3::new(300.0, 0.0, -50.0)], "the path as it is");
     app.world_mut().resource_mut::<BattleScript>().script.flags.insert("Clear".into(), true);
     app.update();
     assert_eq!(app.world().get::<Ship>(ship).unwrap().zone.polygon, None, "back to the world box");
 }
 
 /// #951: a dragon moves on the ship follower. `Set Group/Unit Border Zone` and `Follow Path` reach it as they reach a ship: its scripted
-/// path is clamped to the zone when it is given. Its flee to the zone's return point is not clamped: past its threshold it flies out
-/// of the zone to that point.
+/// path is not clamped to the zone. Nor is its flee to the zone's return point: past its threshold it flies out of the zone to that point.
 #[test]
-fn a_dragons_path_is_clamped_to_its_zone_but_its_flee_to_the_return_point_is_not() {
+fn a_dragons_path_and_its_flee_to_the_return_point_lead_out_of_its_zone() {
     let mut app = order_app(serde_json::json!({
         "players": ["Reds"],
         "volumes": {"Zone": [[0, 0], [100, 0], [100, 100], [0, 100]]},
@@ -1301,8 +1299,7 @@ fn a_dragons_path_is_clamped_to_its_zone_but_its_flee_to_the_return_point_is_not
     let dragon = app.world_mut().spawn((animal, d, hp, Transform::from_xyz(20.0, 30.0, -50.0), Visibility::Inherited)).id();
     app.update();
     let d = app.world().get::<crate::dragons::Dragon>(dragon).unwrap();
-    assert_eq!(d.waypoints[0], Vec3::new(50.0, 0.0, -50.0), "inside: kept");
-    assert!((d.waypoints[1] - Vec3::new(100.0, 0.0, -50.0)).length() < 1e-3, "outside: where the line leaves the zone: {}", d.waypoints[1]);
+    assert_eq!(d.waypoints, [Vec3::new(50.0, 0.0, -50.0), Vec3::new(300.0, 0.0, -50.0)], "the path as it is");
     assert_eq!(d.zone.return_point, Some(Vec3::new(50.0, 0.0, -200.0)));
     app.add_message::<crate::audio::Sfx>().add_message::<crate::combat::Shoot>().init_resource::<crate::combat::SimRng>();
     app.add_systems(Update, (crate::dragons::think, crate::dragons::fly).chain().after(update));
