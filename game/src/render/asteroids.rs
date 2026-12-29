@@ -981,12 +981,14 @@ fn damage_cracks(
     styled: Query<(), With<RockLook>>,
     skip: Query<(), Or<(With<FractureHot>, With<Billboard>, With<Glint>, With<Scorch>, With<Debris>)>>,
     poses: Query<&GlobalTransform>,
+    cams: Query<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>,
 ) {
     let Some(rock) = look.asteroids.as_ref().filter(|a| a.crack_glow > 0.0) else {
         started.read().for_each(|_| {});
         return;
     };
     let hits: Vec<(Entity, Vec3)> = started.read().filter_map(|ev| ev.host.map(|host| (host, ev.at))).collect();
+    let cam = cams.iter().next().map(|c| c.translation());
     let wants_mesh = rock.mesh.as_ref().is_some_and(|m| m.enable);
     for (e, body, mem) in &mut rocks {
         let max_hp = mem.as_ref().map(|m| m.max_hp).unwrap_or(body.hp).max(body.hp).max(1e-3);
@@ -1041,12 +1043,18 @@ fn damage_cracks(
         if mem.impacts.len() != before || (mem.impacts.iter().map(|s| s.weight).sum::<f32>() - weight_before).abs() > 0.01 {
             mem.revision = mem.revision.wrapping_add(1);
         }
-        // Damage with no recorded hit (area damage, or a script that writes hit points) still gets a seeded site.
+        // Damage with no recorded hit (a script that writes hit points, or area damage with no blast message) still gets a seeded site.
+        // The camera bias is applied once, in the rock's local frame, and the site is not re-aimed later.
         if mem.impacts.is_empty() && (strength > 0.0 || damage > 0.0) {
             let seed = e.to_bits() as u32;
-            note_impact(&mut mem.impacts, hash_dir(seed, 1), seed);
+            let face = cam.and_then(|cam| {
+                let gt = host_gt?;
+                let local = gt.affine().inverse().transform_point3(cam) - centre;
+                (local.length_squared() > 1e-6).then(|| local.normalize())
+            });
+            note_impact(&mut mem.impacts, facing_site(hash_dir(seed, 1), face), seed);
             if damage > 0.35 {
-                note_impact(&mut mem.impacts, hash_dir(seed, 4), seed ^ 0x51);
+                note_impact(&mut mem.impacts, facing_site(hash_dir(seed, 4), face), seed ^ 0x51);
             }
             mem.revision = mem.revision.wrapping_add(1);
         }
@@ -1109,11 +1117,14 @@ fn crack_mesh(strength: f32, rock: &DrawnRock, sites: &[ImpactSite], tint: Vec3)
     let lift = (extent * 0.008).max(0.01);
     for site in sites {
         let arms = (3.0 + site.weight + strength * 1.5).clamp(3.0, 5.0) as u32;
-        let segs = (3.0 + strength * 3.0 + site.weight * 0.4).clamp(3.0, 6.0) as u32;
-        let reach = 0.16 + 0.22 * strength + 0.04 * site.weight;
         let width = extent * (0.010 + 0.008 * strength) * (0.75 + 0.15 * site.weight);
         for arm in 0..arms {
-            let yaw = super::beams::hash(site.seed, arm) * std::f32::consts::TAU;
+            let yaw = super::beams::hash(site.seed, arm.wrapping_mul(3).wrapping_add(1)) * std::f32::consts::TAU;
+            let vary = 0.62 + 0.7 * super::beams::hash(site.seed, arm ^ 0x2b);
+            // One or two arms run farther across the face so the mark is not a star of equal spokes.
+            let long = if arm < 2 { 1.55 } else { 1.0 };
+            let reach = (0.14 + 0.20 * strength + 0.04 * site.weight) * vary * long;
+            let segs = (3.0 + strength * 2.0 + vary * 2.0 + if arm < 2 { 1.0 } else { 0.0 }).clamp(3.0, 6.0) as u32;
             push_crack_arm(&mut pos, &mut col, &mut nrm, &mut ix, rock, centre, site.dir, yaw, segs, reach, width, lift, tint, site.seed, arm);
             if arm < 2 {
                 let fork_at = 1 + (super::beams::hash(site.seed, arm ^ 3) * (segs.saturating_sub(2) as f32)) as u32;
@@ -1209,6 +1220,13 @@ fn crack_tint(tint: Vec3, t: f32) -> [f32; 4] {
     let tip = Vec3::new(0.45, 0.12, 0.04);
     let rgb = (core.lerp(tip, t) * tint.max(Vec3::splat(0.15))).min(Vec3::splat(1.4));
     [rgb.x, rgb.y, rgb.z, 0.95 - 0.55 * t]
+}
+
+/// Not retail: pull a fallback site onto the camera-facing half, once, when the site is created.
+fn facing_site(dir: Vec3, face: Option<Vec3>) -> Vec3 {
+    let dir = dir.normalize_or(Vec3::Y);
+    let Some(face) = face else { return dir };
+    if dir.dot(face) >= 0.35 { dir } else { (dir * 0.25 + face).normalize_or(face) }
 }
 
 fn hash_dir(seed: u32, i: u32) -> Vec3 {
@@ -2480,6 +2498,25 @@ mod tests {
         app.update();
         let after = app.world().get::<CrackMem>(root).unwrap().impacts[0].dir;
         assert!(before.abs_diff_eq(after, 1e-4), "sites stay in the rock's local frame: {before:?} vs {after:?}");
+    }
+
+    #[test]
+    fn fallback_cracks_face_the_camera_once_and_then_stay_put() {
+        let mut app = app(serde_json::json!({"asteroids": {"crack_glow": 0.7, "crack_onset": 0.2}}));
+        app.add_plugins(bevy::transform::TransformPlugin);
+        app.add_systems(Update, damage_cracks);
+        let cam = app.world_mut().spawn((crate::MainCamera, Camera3d::default(), Transform::from_xyz(0.0, 0.0, 18.0), GlobalTransform::from_xyz(0.0, 0.0, 18.0))).id();
+        let root = app.world_mut().spawn((crate::combat::Asteroid::new_for_test(), Transform::default(), GlobalTransform::IDENTITY)).id();
+        app.world_mut().get_mut::<crate::combat::Asteroid>(root).unwrap().hp = 50.0;
+        app.update();
+        app.world_mut().get_mut::<crate::combat::Asteroid>(root).unwrap().hp = 20.0;
+        app.update();
+        let dir = app.world().get::<CrackMem>(root).expect("fallback site").impacts[0].dir;
+        assert!(dir.dot(Vec3::Z) > 0.35, "a fallback crack starts on the camera-facing side, got {dir:?}");
+        app.world_mut().get_mut::<Transform>(cam).unwrap().translation = Vec3::new(0.0, 0.0, -18.0);
+        app.update();
+        let again = app.world().get::<CrackMem>(root).unwrap().impacts[0].dir;
+        assert!(dir.abs_diff_eq(again, 1e-4), "the fallback site is not re-aimed when the camera moves: {dir:?} vs {again:?}");
     }
 
     #[test]
