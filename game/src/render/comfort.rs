@@ -179,7 +179,7 @@ mod tests {
         settings.step(Setting::Comfort(ComfortToggle::Flashes));
         let mut app = App::new();
         app.add_plugins(MinimalPlugins).insert_resource(AuthoredProfile { json: profile, shaders: None }).insert_resource(authored).insert_resource(settings);
-        let ship = app.world_mut().spawn(Health { sections: vec![3.0], core: 9.0, destroyed: false }).id();
+        let ship = app.world_mut().spawn(Health { sections: vec![3.0], core: 9.0, destroyed: false, struck: false }).id();
         assert!(app.world().resource::<Look>().sky.as_ref().unwrap().flash.strength > 0.0, "the click has not applied");
         super::super::on_battle(app.world_mut());
         let look = app.world().resource::<Look>();
