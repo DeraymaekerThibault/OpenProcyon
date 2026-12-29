@@ -335,6 +335,15 @@ pub fn blasts(
             if let Some(d) = rock.strike(rng.range(lo, hi) * f, by, owner, re) {
                 destroyed.write(d);
             }
+            // Not retail: presentation only. The crack dressing reads the blast point the same way a gun hit names its rock.
+            let toward = (c - rtf.translation).normalize_or(Vec3::Y);
+            let at = rtf.translation + toward * rock.radius.max(0.2);
+            let started = crate::fx::EffectStarted { entity: re, effect: 0, at, forward: toward, shell: None, host: Some(re), material: Some("Stone") };
+            commands.queue(move |world: &mut World| {
+                if let Some(mut messages) = world.get_resource_mut::<Messages<crate::fx::EffectStarted>>() {
+                    messages.write(started);
+                }
+            });
         }
         for (pe, mut shell, ptf) in crate::scenario::in_spawn_order(&spawn_order, shells.iter_mut(), |x| x.0) {
             // A blast shell is not struck by blasts; a mine that also carries one is (#257).

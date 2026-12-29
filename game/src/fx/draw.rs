@@ -118,7 +118,7 @@ pub(super) fn render_fx(
                 }
                 let (pos, vel) = if prim.world { (pos, p.vel) } else { (gt.transform_point(pos), gt.affine().transform_vector3(p.vel)) };
                 let size = particle_size(prim, age, cam_pos.distance(pos)) * f.size_scale;
-                let col = [prim.rgb[0].at(age, 1.0), prim.rgb[1].at(age, 1.0), prim.rgb[2].at(age, 1.0), prim.alpha.at(age, 1.0)];
+                let col = [prim.rgb[0].at(age, 1.0), prim.rgb[1].at(age, 1.0), prim.rgb[2].at(age, 1.0), prim.alpha.at(age, 1.0)].map(|c| c * f.opacity);
                 let tag = [p.seed, age / p.life];
                 if prim.to_prev {
                     // A band `size` wide from the previous particle to this one, facing the camera; the first particle draws nothing.
