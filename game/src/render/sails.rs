@@ -10,7 +10,8 @@
 //! like a hand fan: its ribs swing in from both sides and up onto the mast while its hub slides onto the mast, so the shut sail
 //! lies against it (side sails close flat), and the cloth between the ribs pleats.
 //! Not retail: with `glow_strength` (or `line_width`) the bolt pattern is replaced by a thin energy line in the sail's colour
-//! (a race in `colors`, else `glow`). Unset, the bolts stay as they are.
+//! (a race in `colors`, else `glow`). Unset, the bolts stay as they are. Not retail: `motion` adds a slow ripple that only
+//! lifts the cloth outward and eases out as it furls; unset, the fold is unchanged.
 //!
 //! The bellying and folding run on the GPU: the engine's vertex stage (`sail_vertex.wesl`, `sail_prepass.wesl` for depth and shadows,
 //! both through `sail_fold.wesl`) moves the cut mesh from per-vertex data baked once into the mesh itself (`fold_rows`, attributes
@@ -65,6 +66,12 @@ pub struct Sails {
     pub glow_vary: f32,
     /// Not retail: how far into a cell the energy line reaches (the centre is 0.5). 0 unless the profile sets `line_width`.
     pub line_width: f32,
+    /// Not retail: travelling ripple as a share of the sail's size. 0 unless the profile sets `motion`. It only lifts the
+    /// cloth outward, and it eases out as the sail furls.
+    pub motion: f32,
+    /// Not retail: how fast that ripple advances, in radians per second of the sail clock. 0 unless the profile sets
+    /// `motion_speed`.
+    pub motion_speed: f32,
     /// How fast the sail's clock runs at full speed.
     pub speed: f32,
     /// Pattern cells across the sail's longer side; the shader gets cells per UV unit, kept regular however the texture is
@@ -142,6 +149,8 @@ pub fn parse(s: &Value) -> Option<Sails> {
         glow_strength: num(&s["glow_strength"], 0.0).clamp(0.0, 2.0),
         glow_vary: num(&s["glow_vary"], 0.0).clamp(0.0, 1.0),
         line_width: num(&s["line_width"], 0.0).clamp(0.0, 0.2),
+        motion: num(&s["motion"], 0.0).clamp(0.0, 0.15),
+        motion_speed: num(&s["motion_speed"], 0.0).clamp(0.0, 12.0),
         speed: num(&s["speed"], 0.6),
         cells: num(&s["cells"], 16.0),
         params,
@@ -226,8 +235,11 @@ pub struct SailGlowUniform {
     /// w: `backlit` (the sun's direction is the frame data's)
     pub sun: Vec4,
     /// Not retail: x `line_width` (0 = no energy line), y cells from one crest to the next (0 = the shader's 5).
-    /// z: the profile's `furl` (a gathered sail fades the line against it). w: 1 when the energy line replaces the bolts.
+    /// z: the profile's `furl` (a gathered sail fades the line against it; the ripple eases out against it too).
+    /// w: 1 when the energy line replaces the bolts.
     pub energy: Vec4,
+    /// Not retail: x `motion` as a share of the sail's size (0 = no ripple), y `motion_speed`. zw unused.
+    pub ripple: Vec4,
 }
 
 /// The sail extension; see `SailGlowUniform`. A cut sail's mesh (`billow` or `furl` on) also carries `uv_b`, the cloth from where
@@ -414,7 +426,7 @@ pub(super) fn sails(
             let row = *next_row;
             *next_row = (row + 1) % MAX_SAILS;
             let fan = s.fan.as_ref().filter(|f| parts.iter().any(|p| f.applies(p.1, race)));
-            let cut = if s.billow > 0.0 || s.furl > 0.0 {
+            let cut = if s.billow > 0.0 || s.furl > 0.0 || s.motion > 0.0 {
                 let found: Option<Vec<&Mesh>> = parts.iter().map(|p| meshes.get(&p.3)).collect();
                 found.and_then(|m| subdivide(&m, fan, &mast))
             } else {
@@ -447,6 +459,7 @@ pub(super) fn sails(
                             params: s.params,
                             sun: Vec4::new(0.0, 0.0, 0.0, s.backlit),
                             energy: Vec4::new(s.line_width, s.crest, s.furl, if s.energy_on() { 1.0 } else { 0.0 }),
+                            ripple: Vec4::new(s.motion, s.motion_speed, 0.0, 0.0),
                         };
                         sail_mats.add(SailMaterial { base, extension: SailGlow { u, frame: default(), state: STATE, info: INFO } })
                     })
@@ -582,13 +595,15 @@ fn fold_rows(b: &Billow) -> Vec<[Vec4; FOLD_ROWS]> {
 /// Bounds holding the sail in every shape it takes: at rest, bellied out as far as it goes either way, and shut.
 fn fold_bounds(b: &Billow, s: &Sails) -> Aabb {
     let bulge = s.billow * b.size * BELLY_MAX;
+    // Not retail: the ripple only lifts outward, so only that side grows. With `motion` 0, `outward` is `bulge`.
+    let outward = bulge + s.motion * b.size;
     let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
     for i in 0..b.rest.len() {
         let shut = match b.fan.get(i).copied().flatten() {
             Some(p) => fanned(&p, s.furl, b.pleats, b.depth * b.size),
             None => furled(b.rest[i], b.top[i], s.furl),
         };
-        for q in [b.rest[i] + b.normal[i] * bulge, b.rest[i] - b.normal[i] * bulge, shut] {
+        for q in [b.rest[i] + b.normal[i] * outward, b.rest[i] - b.normal[i] * bulge, shut] {
             (lo, hi) = (lo.min(q), hi.max(q));
         }
     }
@@ -1302,6 +1317,23 @@ fn furled(p: Vec3, top: f32, amount: f32) -> Vec3 {
 /// The most `belly` gives (full wind, both waves at their crest): the sail's bounds allow for it. The three terms are the
 /// shader's steady bulge and the amplitudes of its two waves (`shaders/sail.wesl`); engine choice, not the original's.
 const BELLY_MAX: f32 = 0.65 + 0.25 + 0.12;
+
+/// Not retail: the travelling ripple's lift at a rest point, 0 at a trough and 1 at a crest, only outward of the cloth.
+/// `sail_fold.wesl` repeats this when the profile sets `motion`. A signed sine would push a trough through the rest plane.
+#[cfg(test)]
+fn ripple_lift(rest: Vec3, size: f32, phase: f32, clock: f32, speed: f32) -> f32 {
+    let size = size.max(1e-3);
+    let kr = std::f32::consts::TAU / size;
+    0.5 * (1.0 + ops::sin(phase + clock * speed - kr * (rest.y + 0.6 * rest.x)))
+}
+
+/// Not retail: share of the ripple still left at fold amount `amount` (0 open .. the profile's `furl`). It is gone once the
+/// fold reaches `furl`. `sail_fold.wesl` repeats this.
+#[cfg(test)]
+fn ripple_open(amount: f32, furl: f32) -> f32 {
+    let open = if furl > 1e-4 { 1.0 - amount / furl } else { 1.0 - amount };
+    open.max(0.0)
+}
 
 /// How fast a sail's wind follows its ship's share of full speed, per second. Engine choice, not the original's.
 const WIND_RATE: f32 = 1.2;

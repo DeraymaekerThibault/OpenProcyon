@@ -29,6 +29,8 @@ struct SailGlow {
     // Not retail. x: line width in cell units (0 = no energy line). y: cells from one crest to the next (0 = 5 below).
     // z: the profile's `furl`. w: 1 when the energy line replaces the bolts.
     energy: vec4<f32>,
+    // Not retail: x `motion` (a share of the sail's size; the vertex stage reads it), y `motion_speed`. zw unused.
+    ripple: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> glow: SailGlow;
