@@ -1,6 +1,7 @@
 // Not retail: how a sail of the render profile bellies out and folds, on the GPU (game/src/render/sails.rs, our own work under the
 // project licence). The engine ships this stage, since it moves the mesh the engine cut (`subdivide`); the mod's `shaders/sail.wesl`
-// only draws the cloth. The math repeats `belly`, `furled` and `fanned` in sails.rs, which stay the tested reference: keep them alike.
+// only draws the cloth. The math repeats `belly`, `furled` and `fanned` in sails.rs, and `ripple_lift` / `ripple_open` when
+// `motion` is set. Those stay the tested reference: keep them alike.
 //
 // Per vertex (mesh-local space, rest shape = the mesh's own position and normal) the cut mesh carries eight rows of fold data
 // (`fold_rows`, at shader locations 8 to 15, `SailFoldIn`):
@@ -18,9 +19,19 @@
 // What moves, a row for every sail (`STATE` in sails.rs): x the ship's smoothed share of full speed, y the sail's clock, z how far
 // the cloth bellies (mesh units, already eased out while folding), w how far it is folded (0 open .. `furl`)
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var<storage, read> sail_state: array<vec4<f32>>;
-// What stays, two rows for every sail (`INFO` in sails.rs): (phase, size in mesh units, 1 when the mesh carries fold data, 0),
-// (pattern cells per UV unit along u and v, pleats, pleat depth in mesh units)
+// What stays, two rows for every sail (`INFO` in sails.rs): (phase, size in mesh units, 1 when the mesh carries fold data,
+// this sail's energy strength), (pattern cells per UV unit along u and v, pleats, pleat depth in mesh units)
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var<storage, read> sail_info: array<vec4<f32>>;
+// The profile's numbers (`SailGlowUniform`). The vertex stage reads `ripple` (x `motion`, y `motion_speed`) and `energy.z`
+// (`furl`, so the ripple can ease out). With `motion` 0 the shape below is unchanged.
+struct SailGlow {
+    color: vec4<f32>,
+    params: vec4<f32>,
+    sun: vec4<f32>,
+    energy: vec4<f32>,
+    ripple: vec4<f32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> sail: SailGlow;
 
 struct SailFoldIn {
     @location(8) r0: vec4<f32>,
@@ -90,8 +101,28 @@ fn fold(p: vec3<f32>, rest_normal: vec3<f32>, f: SailFoldIn, row: u32) -> Folded
     let w = 0.3 + 0.7 * wind;
     let belly = (0.65 + 0.25 * sin(1.1 * clock + phase) + 0.12 * sin(arg)) * w;
     let d_belly = w * 0.12 * cos(arg) * -k * vec3<f32>(0.6, 1.0, 0.0);
-    let billow = n * (amp * pin * belly);
-    let bent = tilted(rest_normal, amp * (belly * r1.xyz + pin * d_belly));
+    // With `ripple.x` at 0 these two stand, so a profile that does not set `motion` is unchanged. Not retail: one slow
+    // wave on top of `belly`, only on the outward side (`ripple_lift` in sails.rs), easing out as the sail furls
+    // (`ripple_open`). The same billow direction, so a seam does not open. Edges stay pinned (`pin` is 0 there).
+    var billow = n * (amp * pin * belly);
+    var bent = tilted(rest_normal, amp * (belly * r1.xyz + pin * d_belly));
+    if (sail.ripple.x > 0.0) {
+        let peak = sail.energy.z;
+        // `ripple_open`: gone at `furl`. The divide stays inside the test so a sail that never furls (`furl` 0) does not divide by it.
+        var open = 1.0 - a;
+        if (peak > 1e-4) {
+            open = 1.0 - a / peak;
+        }
+        let travel = sail.ripple.x * size * max(open, 0.0);
+        let kr = 6.2831853 / size;
+        let rarg = phase + clock * sail.ripple.y - kr * (p.y + 0.6 * p.x);
+        let rs = sin(rarg);
+        let rc = cos(rarg);
+        let ripple = 0.5 * (1.0 + rs);
+        let along = amp * belly + travel * ripple;
+        billow = n * (pin * along);
+        bent = tilted(rest_normal, along * r1.xyz + pin * (amp * d_belly + 0.5 * travel * rc * (-kr) * vec3<f32>(0.6, 1.0, 0.0)));
+    }
 
     if r1.w > 0.5 {
         // sails.rs `fanned`: the point swings about its fan's pivot onto the closing line, the pivot slides onto the mast and
